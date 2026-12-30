@@ -1,0 +1,179 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% set heading = test.short_title if test else overview.short_title if overview else "Research" %}
+{% block title %}{{ heading }} · Lab notebooks{% endblock %}
+
+{% macro champions(track) %}
+  {% for winner in track.champions %}
+    <div class="row spread">
+      {% set source = track.tests|selectattr("recipe", "equalto", winner.recipe)|first %}
+      <a href="{{ test_url(winner.recipe) }}">{{ source.short_title }} · {{ winner.row }} · {{ winner.window }}</a>
+      <strong>{{ score_label(winner.metric, winner.score) }}</strong>
+      <a class="small" href="/lab#run-{{ winner.run }}">Winning run</a>
+    </div>
+  {% else %}
+    <p class="small muted">No model has qualified as champion yet.</p>
+  {% endfor %}
+{% endmacro %}
+
+{% macro score_label(metric, value) -%}
+  {% if metric == "args" %}tool and input accuracy {{ "%.1f"|format(value * 100) }}%{% else %}SNR gain {{ "%.4g"|format(value) }}{% endif %}
+{%- endmacro %}
+
+{% macro counts(item) %}
+  <span class="small muted">{{ item.completed_count }} completed · {{ item.failed_count }} failed</span>
+{% endmacro %}
+
+{% macro run_link(run) %}
+  <a class="small" href="{{ run.lab_url }}">Lab run {{ run.run_id }}</a>
+  <span class="small muted">{{ run.when }}</span>
+{% endmacro %}
+
+{% block content %}
+{% set crumbs = (("Lab", "/lab"), ("Research", "/research")) if overview else (("Studio", "/apps/issues"), ("Lab", "/lab")) %}
+{% if test %}{% set crumbs = crumbs + ((overview.short_title, overview.url),) %}{% endif %}
+{% call ui.page_header(heading, crumbs=crumbs, wide=true,
+    sub=test.summary if test else "Track overview" if overview else "Lab notebooks",
+    tabs=(("Calcium", "/research/calcium"), ("Kiwi", "/research/kiwi")) if overview else (),
+    current=overview.url if overview else none) %}
+  {% if overview and overview.download %}<a class="button" href="{{ overview.download }}">Download .md</a>{% endif %}
+  <form method="post" action="/research/sync">
+    <input type="hidden" name="next" value="{{ page_url }}">
+    <button type="submit">Sync from Lab</button>
+  </form>
+  <a class="button quiet" href="/lab">Open Lab</a>
+{% endcall %}
+
+<main class="wrap wide stack">
+  {% if overview %}
+  <nav class="research-tabs" aria-label="Tests">
+    <a class="button{% if not test %} primary{% endif %}" href="{{ overview.url }}"{% if not test %} aria-current="page"{% endif %}>Overview</a>
+    {% for item in overview.tests %}
+    <a class="button{% if test and test.recipe == item.recipe %} primary{% endif %}" href="{{ item.url }}"{% if test and test.recipe == item.recipe %} aria-current="page"{% endif %}>{{ item.short_title }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+
+  {% if not overview %}
+  <div class="card row">
+    <strong>Bertha</strong>
+    {% if lab.paired %}<span class="small">CPU · {{ lab.research.cpu }}</span><span class="small">GPU · {{ lab.research.gpu }}</span>
+    {% else %}{{ ui.tag("Not paired", "info") }}{% endif %}
+  </div>
+  <div class="cols">
+    {% for track in tracks %}
+    <section class="card stack">
+      <h2><a href="{{ track.url }}">{{ track.short_title }}</a></h2>
+      <div class="row spread">{{ ui.tag(track.status_label, track.status_tone) }}{{ counts(track) }}</div>
+      <h3>Champions</h3>
+      {{ champions(track) }}
+      <h3>Tests</h3>
+      {% for item in track.tests %}
+      <a class="list-row" href="{{ item.url }}">{{ item.short_title }} {{ ui.tag(item.status, item.tone) }}</a>
+      {% endfor %}
+      <div class="row spread">
+        <a class="button primary" href="{{ track.url }}">Track overview →</a>
+        {% if track.updated_when %}<span class="small muted">Updated {{ track.updated_when }}</span>{% endif %}
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+
+  {% elif not test %}
+  {% call ui.section("Leading results") %}
+    <div class="card stack">
+      <div class="row spread">{{ ui.tag(overview.status_label, overview.status_tone) }}{{ counts(overview) }}</div>
+      {{ champions(overview) }}
+    </div>
+  {% endcall %}
+  {% call ui.section("Tests") %}
+    <div class="cols">
+      {% for item in overview.tests %}
+      <a class="card stack research-test" href="{{ item.url }}">
+        <div class="row spread"><strong>{{ item.short_title }}</strong>{{ ui.tag(item.status, item.tone) }}</div>
+        <p>{{ item.summary }}</p>
+        {% if item.best_score %}
+        <p class="small">Best <strong>{{ score_label(item.best_score.metric, item.best_score.value) }}</strong> ({{ item.best_score.model }})</p>
+        {% endif %}
+        <div class="row spread">{{ counts(item) }}<strong class="small">Open test →</strong></div>
+        {% if item.last_run %}<p class="small muted">{{ item.last_run.when }}</p>{% endif %}
+      </a>
+      {% endfor %}
+    </div>
+  {% endcall %}
+  {% call ui.section("Recommended next experiments") %}
+    <ol class="stack">{% for rec in overview.recommendations %}<li>{{ rec }}</li>
+      {% else %}<li>Check the latest run in <a href="/lab">Lab</a> before starting another experiment.</li>{% endfor %}
+    </ol>
+  {% endcall %}
+  <details class="card stack">
+    <summary>Hypotheses, Methodology &amp; Limitations</summary>
+    {% for key in ("hypotheses", "methodology", "limitations") %}
+      <h3>{{ key|capitalize }}</h3>
+      <ul>{% for line in overview[key] %}<li>{{ line }}</li>{% endfor %}</ul>
+    {% endfor %}
+  </details>
+
+  {% else %}
+  <p><strong>What counts as a win</strong> · {{ test.goal }}</p>
+  {% if test.last_run %}
+    {% call ui.banner(test.tone) %}
+      <div class="row spread"><strong>Latest run · {{ test.status }}</strong>{{ run_link(test.last_run) }}</div>
+      {% if test.latest_failure %}
+        <p>{{ test.latest_failure.note }} {{ test.latest_failure.diagnosis }}</p>
+      {% endif %}
+    {% endcall %}
+  {% endif %}
+  {% set comp = test.comparison %}
+  {% call ui.section("Latest comparison") %}
+    {% if comp %}
+    <div class="card stack">
+      <div class="row spread">{{ run_link(comp) }}</div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Comparison scores">
+        <table class="data-table">
+          <thead><tr><th>Model or split</th>{% for col in comp.columns %}<th>{{ col.label }}</th>{% endfor %}</tr></thead>
+          <tbody>
+          {% for row in comp.rows %}
+            <tr>
+              <th scope="row">{{ row.model }} {% if row.is_champion %}{{ ui.tag("Champion", "ok") }}{% endif %}</th>
+              {% for col in comp.columns %}
+              <td class="num">{{ "%.4g"|format(row.metrics[col.key]) if col.key in row.metrics else "–" }}</td>
+              {% endfor %}
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="research-charts">
+        {% for chart in test.charts %}
+        <div class="stack">
+          <strong class="small">{{ chart.title }}</strong>
+          {{ ui.bar_chart(chart.bars, chart.max_value, unit=chart.unit, label=chart.title) }}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% else %}{{ ui.empty("No completed scorecard for this test yet.") }}{% endif %}
+  {% endcall %}
+  {% call ui.section("What to check next") %}
+    {% if test.interpretation %}<p>{{ test.interpretation }}</p>{% endif %}
+    <p>{{ test.follow_up if comp else "Run " ~ test.short_title ~ " in Lab to collect the first comparison." }}</p>
+  {% endcall %}
+  <details class="card stack">
+    <summary>Previous runs ({{ test.previous_runs|length }})</summary>
+    {% for run in test.previous_runs %}
+    <div class="row spread">{{ run_link(run) }}{% if run.score %}<strong>{{ score_label(run.score.metric, run.score.value) }}</strong>{% endif %}</div>
+    {% else %}<p class="small muted">No earlier completed runs.</p>{% endfor %}
+  </details>
+  <details class="card stack">
+    <summary>Failure log ({{ test.failed_runs|length }})</summary>
+    {% for fail in test.failed_runs %}
+    <div class="stack">
+      <div class="row spread">{{ run_link(fail) }}</div>
+      <p>{{ fail.diagnosis }}</p>
+    </div>
+    {% else %}<p class="small muted">No failed runs.</p>{% endfor %}
+  </details>
+  {% endif %}
+</main>
+{% endblock %}

@@ -22,7 +22,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from .lab_recipes import CAMPAIGNS, FAMILIES, RECIPES, RULES, recipe
+from .lab_recipes import CALCIUM, CAMPAIGNS, FAMILIES, KIWI, RECIPES, RULES, recipe
 from .lab_scoring import champion, clean_scorecard
 
 LOCK = threading.RLock()
@@ -100,6 +100,166 @@ STATUS_LABELS = {
 }
 
 
+TRACKS = {"calcium": "calcium", "ask": "kiwi"}
+LADDERS = {"calcium": CALCIUM, "ask": KIWI}
+
+
+def canonical_family(track):
+    if track == "kiwi":
+        return "ask"
+    return track if track in TRACKS else None
+
+
+def _meta(short_title, summary, goal, follow_up):
+    return dict(short_title=short_title, summary=summary, goal=goal, follow_up=follow_up)
+
+
+ROUTER_GOAL = ("Improve exact tool and argument accuracy on development cases with zero unwanted writes. "
+               "Unwanted reads and invalid answers must not rise.")
+SIGNAL_GOAL = ("Improve the signal-to-noise ratio without reducing spike agreement, shifting peaks more, "
+               "or creating more false activity in quiet regions.")
+RECIPE_META = {
+    "ask_cpu_floor": _meta(
+        "CPU Floor", "How often does a simple keyword search pick the right tool and inputs?",
+        "Set a reference score and response time for more complex routers to beat.",
+        "Compare GPU accuracy and latency on the same requests."),
+    "ask_gpu_bakeoff": _meta(
+        "GPU Bake-Off", "Compare keywords with a local language model (a) and a two-stage router (b).",
+        "Look for more correct tool calls without unnecessary actions or long delays.",
+        "Check which router gains accuracy over the baseline and how much time it adds."),
+    "ask_hybrid_sweep": _meta(
+        "Hybrid Sweep", "When should the fast router hand a request to a specialist?", ROUTER_GOAL,
+        "Freeze the handoff threshold before checking blind and unseen cases."),
+    "ask_qlora_sweep": _meta(
+        "QLoRA Sweep", "Compare ways to train a small adapter to recognize when a request needs clarification.",
+        ROUTER_GOAL, "Check the selected adapter on unseen permission requests without retuning it."),
+    "ask_architecture_ablation": _meta(
+        "Architecture", "Compare text matching, a trained router and combinations of routing stages.",
+        "Find the simplest design that preserves accurate, safe tool choices.",
+        "Check whether a second stage improves exact matches enough to justify its extra calls."),
+    "ask_semantic_router": _meta(
+        "Semantic Router", "Can matching requests by meaning handle different ways of asking the same thing?",
+        "Improve tool choices on reworded requests without increasing unintended actions.",
+        "Compare clarification rates on the same reworded requests."),
+    "calcium_eval_calibrate": _meta(
+        "Calibration", "Measure how the assumed cell size affects the activity detected in a recording.",
+        "Find active regions while keeping false detections low in quiet controls.",
+        "Compare active counts and false detections at each radius before choosing a threshold."),
+    "calcium_synthetic_cuda": _meta(
+        "Synthetic", "Test how closely each denoiser recovers a known signal from simulated noise.",
+        SIGNAL_GOAL, "Check recovered peak heights against the known signal before testing real recordings."),
+    "calcium_p4_cuda": _meta(
+        "Real P4", "Compare trained denoisers with simple filters on the same real recording.",
+        SIGNAL_GOAL, "Inspect peak timing against Median4 on the same two-frame split."),
+    "calcium_v2_bakeoff": _meta(
+        "P4 V2", "Compare three trained denoisers, including DenoiseUNet, with two simple filters.",
+        SIGNAL_GOAL, "Check whether the extra model preserves sharp peaks as well as the other two."),
+    "calcium_context_sweep": _meta(
+        "Context Sweep", "Does looking at more neighboring frames help distinguish activity from noise?",
+        SIGNAL_GOAL, "Compare longer windows with the two-frame model on the same 16-frame split."),
+    "calcium_loss_sweep": _meta(
+        "Loss Sweep", "Compare ways to penalize errors during training with the same frame window.",
+        SIGNAL_GOAL, "Compare peak shifts across loss functions while holding the model fixed."),
+    "calcium_support_deep_sweep": _meta(
+        "SUPPORT Sweep", "Test how frame count and training penalties interact for the SUPPORT denoiser.",
+        SIGNAL_GOAL, "Compare two and three neighboring frames with the same training penalty."),
+}
+
+
+def test_url(rid):
+    family = family_for_recipe(rid)
+    return f"/research/{TRACKS[family]}/{rid}" if family in TRACKS else None
+
+
+def _attempt(row, card):
+    """Record a run's highest primary metric separately from champion eligibility."""
+    rid = row["recipe"]
+    metric = RULES[family_for_recipe(rid)]["metric"]
+    candidates = ("dev",) if rid in ("ask_hybrid_sweep", "ask_qlora_sweep") else card
+    score = max((dict(model=name, value=card[name][metric], metric=metric)
+                 for name in candidates if metric in card.get(name, {})),
+                key=lambda s: s["value"], default=None)
+    timestamp = row.get("finished_at") or row.get("started_at") or row["created_at"]
+    return dict(recipe=rid, run_id=row["id"], state=row["state"], when=_when(timestamp),
+                timestamp=timestamp, lab_url=f"/lab#run-{row['id']}", score=score)
+
+
+def track_view(family, notebook, recent, selected=None):
+    """Overlay live activity on the stored terminal attempts without saving a transient state."""
+    payload = {"family": family, **FAMILY_META[family], "completed_count": 0, "failed_count": 0,
+               "status_label": "No results yet", "status_tone": "info", "champions": [],
+               **(notebook["payload"] if notebook else {})}
+    active = [_attempt(r, {}) for r in recent if r["state"] in ("running", "queued")
+              and family_for_recipe(r["recipe"]) == family]
+    payload["attempts"] = active + payload.get("attempts", [])
+    payload["tests"] = build_test_index(payload, selected=selected)
+    # Only recommend retries for outstanding failures, never for a recovered attempt.
+    payload["recommendations"] = [
+        f"Check the failure log for {t['short_title']} before retrying."
+        for t in payload["tests"] if t["status"] == "Failed"
+    ]
+    next_test = next((t for t in payload["tests"] if t["status"] == "Not run"), None)
+    if next_test:
+        payload["recommendations"].append(f"Run {next_test['short_title']} in Lab. {next_test['summary']}")
+    if not payload["recommendations"]:
+        payload["recommendations"] = [t["follow_up"] for t in payload["tests"] if t["completed_count"]][-2:]
+    payload["url"] = "/research/" + TRACKS[family]
+    payload["download"] = notebook["url"] + "/notebook.md" if notebook else None
+    return payload
+
+
+def build_test_index(payload, *, selected=None):
+    """Ladder first, then other registered tests with evidence or a direct link."""
+    family = payload["family"]
+    attempts = payload.get("attempts", [])
+    cards = []
+    for rid in dict.fromkeys((*LADDERS[family], *RECIPES)):
+        if family_for_recipe(rid) != family:
+            continue
+        runs = [r for r in attempts if r["recipe"] == rid]
+        if not runs and rid not in LADDERS[family] and rid != selected:
+            continue
+        meta = RECIPE_META.get(rid) or _meta(
+            RECIPES[rid]["label"].removeprefix("Run "), "Review the recorded Lab comparison.",
+            "Compare the primary score with the matching baseline.", "Check the next run on the same inputs.")
+        completed = [r for r in runs if r["state"] == "completed"]
+        latest = runs[0] if runs else None
+        state = latest["state"] if latest else "Not run"
+        best = max((r["score"] for r in completed if r["score"]), key=lambda s: s["value"], default=None)
+        cards.append(dict(**meta, recipe=rid, url=test_url(rid), status=state.capitalize(),
+                          tone={"completed": "ok", "failed": "warn", "stopped": "warn"}.get(state, "info"),
+                          completed_count=len(completed), failed_count=sum(r["state"] == "failed" for r in runs),
+                          last_run=latest, best_score=best, latest_score=completed[0]["score"] if completed else None))
+    return cards
+
+
+def build_test_detail(payload, recipe_id):
+    family = payload["family"]
+    if family_for_recipe(recipe_id) != family:
+        return None
+    cards = payload.get("tests") or build_test_index(payload, selected=recipe_id)
+    test = next((t for t in cards if t["recipe"] == recipe_id), None)
+    if not test:
+        return None
+    comparison = next((c for c in payload.get("comparisons", []) if c["recipe"] == recipe_id), None)
+    failures = [r for r in payload.get("failed_runs", []) if r["recipe"] == recipe_id]
+    completed = [r for r in payload.get("attempts", []) if r["recipe"] == recipe_id and r["state"] == "completed"]
+    score = test["latest_score"]
+    takeaway = None
+    if score:
+        if score["model"] == "dev":
+            takeaway = (f"Tool and inputs matched in {score['value']:.1%} of development cases. "
+                        "Only development cases count toward selection.")
+        elif family == "ask":
+            takeaway = f"{score['model']} matched the tool and inputs in {score['value']:.1%} of cases."
+        else:
+            takeaway = f"{score['model']} had the highest signal-to-noise gain ({_fmt_num(score['value'])})."
+    latest_failure = next((r for r in failures if test["last_run"] and r["run_id"] == test["last_run"]["run_id"]), None)
+    return dict(**test, comparison=comparison, charts=_build_charts(family, [comparison]) if comparison else [],
+                interpretation=takeaway, previous_runs=completed[1:], failed_runs=failures,
+                latest_failure=latest_failure)
+
+
 def notebook_slug(family: str) -> str:
     return f"lab-notebook-{family}"
 
@@ -146,10 +306,10 @@ def _diagnose_failure(rid: str, note: str) -> str:
         return "A required local Bertha input path or dependency for this recipe is not configured."
     if "gpu" in low and ("82" in low or "cool" in low):
         return "GPU temperature exceeded the 82 °C thermal safety ceiling."
-    return note or "The supervised run exited with an error before producing a valid numeric scorecard."
+    return "The supervised run exited with an error before producing a valid numeric scorecard."
 
 
-def _family_for_recipe(rid: str) -> str:
+def family_for_recipe(rid: str) -> str:
     spec = recipe(rid)
     return spec["family"] if spec else ""
 
@@ -531,7 +691,7 @@ class LabNotebookStore:
                 "SELECT * FROM lab_runs WHERE user_id=? ORDER BY COALESCE(finished_at, created_at) ASC, rowid ASC",
                 (owner,),
             ).fetchall()
-            if _family_for_recipe(r["recipe"]) == family
+            if family_for_recipe(r["recipe"]) == family
         ]
         if not all_runs:
             return None
@@ -553,10 +713,13 @@ class LabNotebookStore:
         window_champions = {}
         completed_runs = []
         failed_runs = []
+        attempts = []
         for r in all_runs:
             rid = r["recipe"]
             spec = recipe(rid) or {}
             card = _parse_card(r)
+            if r["state"] in ("completed", "failed", "stopped"):
+                attempts.append(_attempt(r, card))
             ts = r.get("finished_at") or r.get("started_at") or r.get("created_at")
             if r["state"] == "completed" and card:
                 completed_runs.append((r, spec, card, ts))
@@ -577,7 +740,9 @@ class LabNotebookStore:
                     "state": r["state"],
                     "step": step_num,
                     "total": total_steps,
-                    "note": r.get("note") or "",
+                    "note": r["note"] if r.get("note") in (
+                        "Bertha isn't set up for this run.", "Stopped at its time limit.",
+                        "The run ended with an error.", "Checkpoint settings changed.") else "",
                     "diagnosis": _diagnose_failure(rid, r.get("note") or ""),
                     "when": _when(ts),
                     "finished_at": ts or 0,
@@ -601,6 +766,10 @@ class LabNotebookStore:
             for sec_metrics in card.values():
                 present_keys.update(sec_metrics.keys())
             cols = [{"key": k, "label": label} for k, label in fam_columns if k in present_keys]
+            for key in ("unwanted_write_rate", "unwanted_read_rate", "invalid", "clarify_recall",
+                        "p50_ms", "active_cells", "cells", "threshold", "silent_regions", "shifted_rate"):
+                if key in present_keys:
+                    cols.append({"key": key, "label": key.replace("_", " ").capitalize()})
             if not cols:
                 extra_order = ("first", "args", "clarify_precision", "clarify_recall", "unwanted_write_rate", "p50_ms")
                 cols = [{"key": k, "label": k.replace("_", " ")} for k in extra_order if k in present_keys]
@@ -730,7 +899,7 @@ class LabNotebookStore:
             family, comparisons, failed_runs, champions, status
         )
         now = self.clock()
-        failed_runs.sort(key=lambda f: f["finished_at"], reverse=True)
+        failed_runs.reverse()  # Same timestamp and rowid order as attempts, newest first.
         return {
             "family": family,
             "family_title": family_def.get("title") or meta["short_title"],
@@ -755,6 +924,7 @@ class LabNotebookStore:
             "recommendations": recommendations,
             "failed_runs": failed_runs,
             "history": history,
+            "attempts": attempts[::-1],
             "synced_campaigns": sorted(seen_campaigns),
             "synced_runs": [r["id"] for r in all_runs if r["state"] in ("completed", "failed", "stopped")],
         }
@@ -804,7 +974,7 @@ class LabNotebookStore:
             steps = json.loads(row["steps_json"])
             families = []
             for rid in steps:
-                fam = _family_for_recipe(rid)
+                fam = family_for_recipe(rid)
                 if fam and fam not in families:
                     families.append(fam)
         updated = []
@@ -832,10 +1002,11 @@ class LabNotebookStore:
                 return []
             target = list(families) if families else list(RULES.keys())
             existing = {
-                r["family"]: set(json.loads(r["payload_json"]).get("synced_runs") or ())
+                r["family"]: set(payload.get("synced_runs") or ())
                 for r in conn.execute(
                     "SELECT family, payload_json FROM lab_notebooks WHERE user_id=?", (owner,)
                 ).fetchall()
+                if "attempts" in (payload := json.loads(r["payload_json"]))
             }
             missing = []
             for fam in target:
@@ -845,7 +1016,7 @@ class LabNotebookStore:
                         "SELECT id, recipe FROM lab_runs WHERE user_id=? AND state IN ('completed','failed','stopped')",
                         (owner,),
                     ).fetchall()
-                    if _family_for_recipe(r["recipe"]) == fam
+                    if family_for_recipe(r["recipe"]) == fam
                 }
                 if run_ids and not run_ids.issubset(existing.get(fam, set())):
                     missing.append(fam)

@@ -560,6 +560,13 @@ def project_notebook_detail(request: Request, project_id: int, slug: str):
     notebook = next((nb for nb in notebooks if nb["slug"] == slug), None)
     if not notebook:
         raise HTTPException(status_code=404, detail="Research notebook not found")
+    from core.chat.lab_notebooks import TRACKS, build_test_index
+    from core.ui import is_pilot_scope
+
+    user = getattr(request.state, "current_user", None)
+    if user and user.get("role") == "admin" and not is_pilot_scope() and notebook["family"] in TRACKS:
+        notebook["track"] = TRACKS[notebook["family"]]
+        notebook["tests"] = build_test_index(notebook["payload"])
     return pages.research_notebook_page(
         project=project, notebook=notebook, notebooks=notebooks, done=request.query_params.get("done", "")
     )
