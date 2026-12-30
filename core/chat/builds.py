@@ -452,13 +452,12 @@ class Builds:
         self.pr_state = pr_state or _pr_state
         self.cancel = cancel or _cancel
         self.find_branch = find_branch or _find_branch
-        self._ready = False
         self.claims = claims_module.ClaimStore(lambda: self.db.connect(), lambda: self.db._commit())
 
     def _conn(self):
-        conn = self.db.connect()
-        if not self._ready:
-            conn.executescript(SCHEMA)
+        # Requests create separate Builds instances, so guard all column checks and
+        # upgrades with the shared database lock until the schema is ready.
+        def upgrade(conn):
             if "work_id" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN work_id INTEGER")
             if "project_id" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
@@ -532,8 +531,8 @@ class Builds:
                 "PRIMARY KEY (user_id, pull_request))"
             )
             self.db._commit()
-            self._ready = True
-        return conn
+
+        return self.db.run_schema_once("dieter_chat_builds", SCHEMA, upgrade)
 
     def _row(self, build_id):
         row = self._conn().execute("SELECT * FROM dieter_chat_builds WHERE id = ?", (int(build_id),)).fetchone()
