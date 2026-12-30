@@ -75,6 +75,11 @@ RECIPES = {
         "family": "ask", "label": "Run Router Architecture Ablation", "gpu": False, "timeout": 600,
         "argv": ("{PY}", "-m", "scripts.ask_deeter_bakeoff.router_ablation", "--out", "{OUT}"),
     },
+    "ask_semantic_router": {
+        "models": ("semantic_prototype", "semantic_linear", "semantic_cascade"),
+        "family": "ask", "label": "Run Local Semantic Router Bake-Off", "gpu": True, "timeout": 1800,
+        "argv": ("{PY}", "-m", "scripts.ask_deeter_bakeoff.semantic_router", "--out", "{OUT}"),
+    },
     "calcium_eval_calibrate": {
         "models": (), "family": "calcium", "label": "Run Evaluation Calibration", "gpu": False, "timeout": 3600,
         "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.calibrate_eval", "--movie", "{P4_MOVIE}", "--out", "{OUT}"),

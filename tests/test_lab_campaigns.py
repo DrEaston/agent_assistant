@@ -26,6 +26,18 @@ P4 = dict(dff_snr_gain=2, spike_correlation=.6, abs_peak_shift=1, false_activity
 
 
 class CampaignTests(unittest.TestCase):
+    def test_semantic_router_recipe_and_export(self):
+        rid = "ask_semantic_router"
+        spec = lab_recipes.recipe(rid)
+        self.assertEqual((spec["family"], spec["gpu"], spec["timeout"]), ("ask", True, 1800))
+        self.assertTrue(lab_recipes.recipe_version(rid))
+        self.assertEqual(lab_recipes.build_argv(rid, python="python", out="out"),
+                         ["python", "-m", "scripts.ask_deeter_bakeoff.semantic_router", "--out", "out"])
+        rows = {name: dict(DEV) for name in spec["models"]}
+        self.assertEqual(clean_scorecard(rows), rows)
+        self.assertEqual(clean_scorecard({**rows, "baseline": DEV}, rid), rows)
+        self.assertEqual(clean_scorecard(rows, "ask_architecture_ablation"), {})
+
     def test_calcium_v2_recipe_and_quiet_gain(self):
         rid = "calcium_v2_bakeoff"
         spec = lab_recipes.recipe(rid)
