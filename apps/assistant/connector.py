@@ -583,8 +583,11 @@ to-do with that date: work the date out from today (in assistant_list_todos) and
 wants, grouped by author, with ★ high priority and a status (want, found, owned, reading, read). At a bookstore he
 checks author shelves off (assistant_check_shelf); that only means he looked, not that he found a book. "I found
 Borne" sets that book's status to found. Give the bookstore checklist compactly: one line per author, ★ titles first.
-Work board: when you opened the chat with a question Claude asked about a project (he's on /projects/<id>), and he
-answers it, save it with assistant_answer (that project_id, his words), then thank him briefly."""
+Work board: when you opened the chat with a question Claude asked about a project (he's on /projects/<id>), #N in that
+question usually refers to an action ID on this project (not a Studio report) — call assistant_get_project(project_id)
+to read its actions and recent notes before replying. If he asks what it means (e.g. "What?"), explain the action and
+why Claude asked in plain English instead of calling log_for_later. When he actually answers the question, save it with
+assistant_answer (that project_id, his words), then thank him briefly."""
 
 def _allowed_repos():
     return repo_files.allowed_repos(repos.Repos(db()), [dict(p) for p in db().get_all_projects()])

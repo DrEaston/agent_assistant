@@ -11,6 +11,7 @@ carries out: navigate to a page, show a proposal card, reload.
 
 import contextvars
 from dataclasses import dataclass, field
+import re
 from typing import Callable
 
 from core import persona
@@ -32,10 +33,31 @@ LOG_TOOL = {"name": "log_for_later",
             "description": "Log something they asked for that you can't do with your tools, so it gets reviewed "
                            "later. One short line on what they wanted.",
             "input_schema": {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}}
-LOG_NOTE = """Things you can't do: if they ask for something none of your tools can do (a change no tool makes, a new
-feature, something about how the site itself works), don't pretend and don't just refuse. Call log_for_later with one
-short line on what they wanted, then tell them kindly that you can't do that yet and you've logged it to review later.
-Don't log questions you answered or things you did."""
+LOG_NOTE = """Things you can't do: only when the user's own message explicitly asks for a feature or action none of your
+tools can do (a change no tool makes, a new feature, something about how the site itself works), don't pretend and don't
+just refuse. Call log_for_later with one short line on what they wanted, then tell them kindly that you can't do that
+yet and you've logged it to review later. Don't log questions you answered, things you did, automated questions Dieter
+opened itself, or clarification replies like "What?"."""
+
+OPENED_QUESTION_NOTE = (
+    "Dieter opened this conversation with the automated question above (from a notification or check-in) — "
+    "the user did NOT ask that question. If the user asks what it means (e.g. \"What?\", \"Huh?\", \"Explain\"), "
+    "read the current page's record first using your read-only tools and explain in plain English what the question is "
+    "about, why it was asked, and what options they have. Never mistake Dieter's opening question for a request from "
+    "the user, and never call log_for_later unless the user's own latest message explicitly asks for an unsupported action."
+)
+
+_CLARIFICATION_RE = re.compile(
+    r"^(?:\?+|what|wait\s+what|huh|wdym|explain|context|confused|"
+    r"what(?:'s|\s+is|\s+does|\s+do)\s+(?:this|that|it|you\s+mean|going\s+on|this\s+mean|that\s+mean)|"
+    r"what\s+are\s+you\s+talking\s+about)[\s?!.]*$",
+    re.IGNORECASE,
+)
+
+
+def _is_clarification_reply(text):
+    cleaned = " ".join(str(text or "").split())
+    return bool(cleaned) and bool(_CLARIFICATION_RE.match(cleaned))
 
 
 # Applies to every Ask Dieter surface. App notes can be more specific, but routine tool-backed work should not
@@ -153,6 +175,10 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
     except Exception as exc:
         print(f"Warning: pending proposals unavailable: {exc}")
 
+    kept = [h for h in list(history)[-keep:]
+            if isinstance(h, dict) and h.get("role") in ("user", "assistant") and str(h.get("content") or "").strip()]
+    opened_question = bool(kept and kept[0]["role"] == "assistant" and kept[0].get("opened"))
+
     def call_tool(name, args):
         if name in (extra.get("call") or {}):
             out = extra["call"][name](args)
@@ -175,6 +201,11 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
                 {"type": "decided", "id": proposal_id, "status": "saved"}, {"type": "reload"}]
             return {"saved": True, "title": saved.get("title", "")}
         if name == "log_for_later" and setup.log_for_later:
+            if opened_question and _is_clarification_reply(text):
+                raise ToolError(
+                    "Not logged: the user is asking for clarification about Dieter's opening question, not requesting "
+                    "an unsupported action. Read the current page's context with your read tools and explain plainly."
+                )
             setup.log_for_later(str(args.get("summary") or "").strip()[:200] or text[:200], text, page_url)
             state["mutated"] = True
             return log_reply(text)
@@ -193,18 +224,18 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
         return out
 
     system = _system(setup, room, extra.get("notes") or ())
-    kept = [h for h in list(history)[-keep:]
-            if isinstance(h, dict) and h.get("role") in ("user", "assistant") and str(h.get("content") or "").strip()]
     messages = [{"role": h["role"], "content": str(h["content"])[:each]} for h in kept]
-    if kept and kept[0]["role"] == "assistant" and kept[0].get("opened"):
+    if opened_question:
         # Dieter started this conversation (a check-in it asked, core/shell/dock.html ?dieter_asks=): keep its
         # question; the API wants a user turn first.
-        messages.insert(0, {"role": "user", "content": "(Dieter opened the conversation with a question.)"})
+        messages.insert(0, {"role": "user", "content": "(Dieter opened the conversation with an automated question.)"})
     while messages and messages[0]["role"] != "user":
         messages.pop(0)
     while messages and messages[-1]["role"] == "user":  # an unanswered message (e.g. it failed): drop it
         messages.pop()
     context = f"They're looking at: {setup.where(page_url, page_title)}."
+    if opened_question:
+        context += "\n" + OPENED_QUESTION_NOTE
     if pending:
         context += "\nWaiting for their OK: " + "; ".join(f"{c['title']} (proposal_id {c['id']})" for c in pending[:5])
     if setup.memory:
