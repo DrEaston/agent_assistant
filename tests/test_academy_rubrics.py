@@ -31,6 +31,11 @@ class RubricTests(unittest.TestCase):
             quest["structured_json"] = json.dumps({"rubric": own})
             self.assertEqual(own, grader.material(2, quest)["rubric"])
 
+    def test_verdict_needs_evidence(self):
+        for value in ("Met", "Partial:  ", "Yes: ok", 4):
+            data = dict(mastery=2, reason="Clear", misconceptions=[], rubric_results={"check": value})
+            self.assertFalse(grader.validate(data, ["check"], 2))
+
     def test_isolated_subscription_only(self):
         with patch.object(routes, "_ask_companion") as broker, patch.object(routes, "_companion_enabled") as enabled:
             enabled.return_value = False

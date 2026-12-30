@@ -75,6 +75,9 @@ class AcademyClassesAndChatTests(unittest.TestCase):
     def test_pending_privacy_retry_and_versioned_comparison(self):
         cid, sid = self.campaign["id"], self.skill["id"]
         review = f"/academy/{cid}/review/{self.evidence_id}"
+        simulation = self.client.get(f"/academy/{cid}/chapter/{sid}?simulation=1").text
+        self.assertIn("Answer the Challenge above for grading", simulation)
+        self.assertNotIn("SECRET MODEL ANSWER", simulation)
         args = {"campaign_id": cid, "evidence_id": self.evidence_id}
         for value in (academy_connector.read_campaign(args), academy_connector.read_evidence(args),
                       self.client.get(review).text, self.client.get(f"/academy/{cid}/chapter/{sid}").text):
