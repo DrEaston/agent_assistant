@@ -114,6 +114,23 @@ def gpu_free(sample, vram_needed_mib=20 * 1024):
             and (temp is None or type(temp) is int and 0 <= temp <= 82))
 
 
+def _gpu_wait_reason(sample):
+    """Only send a fixed code for a denied sample, never local diagnostics."""
+    temp = sample.get("temp_c")
+    if type(temp) is int and temp > 82:
+        return "hot"
+    reason = sample.get("reason")
+    if reason is not None:
+        if type(reason) is str and reason in ("memory", "hot", "clients", "activity", "reserved", "sampling"):
+            return reason
+        return "blocked"
+    if type(sample.get("vram")) is int and 0 <= sample["vram"] < 20 * 1024:
+        return "memory"
+    if type(sample.get("apps")) is int and sample["apps"] > 0:
+        return "clients"
+    return "blocked"
+
+
 def _lock(stream):
     """An interrupted companion can observe the supervisor without trusting recycled PIDs."""
     if os.name == "nt":
@@ -251,8 +268,7 @@ class LabRunner:
         if spec["gpu"]:
             sample = self.probe()
             if not gpu_free(sample):
-                hot = type(sample.get("temp_c")) is int and sample["temp_c"] > 82
-                self.events.append({"run": run_id, "state": "running", "note": "hot" if hot else "blocked"})
+                self.events.append({"run": run_id, "state": "running", "note": _gpu_wait_reason(sample)})
                 return
         try:
             settings = self._settings(rid, job)

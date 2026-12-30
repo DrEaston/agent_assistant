@@ -230,7 +230,19 @@ class Runner(unittest.TestCase):
         runner = lab_runner.LabRunner(probe=lambda: busy, python=os.sys.executable, p4_movie="")
         runner.step({"start": {"run": "r1", "recipe": "ask_gpu_bakeoff"}})
         self.assertIsNone(runner.run)
-        self.assertEqual("blocked", runner.take()[0]["note"])
+        self.assertEqual("clients", runner.take()[0]["note"])
+
+    def test_gpu_wait_events_only_send_known_codes(self):
+        cases = [({"vram": 20479, "apps": 0}, "memory"), ({}, "blocked"),
+                 ({"reason": "1234 private/app.exe"}, "blocked"), ({"reason": ["clients"]}, "blocked"),
+                 ({"reason": "clients", "temp_c": 83}, "hot")]
+        for code in ("memory", "hot", "clients", "activity", "reserved", "sampling", "blocked"):
+            cases.append(({"reason": code}, code))
+        for sample, expected in cases:
+            with self.subTest(sample=sample):
+                runner = lab_runner.LabRunner(probe=lambda: dict(sample, pid=1234, path="private/app.exe"))
+                runner.step({"start": {"run": "r1", "recipe": "ask_gpu_bakeoff"}})
+                self.assertEqual([{"run": "r1", "state": "running", "note": expected}], runner.take())
 
     def test_missing_local_movie_fails_without_running(self):
         runner = lab_runner.LabRunner(probe=lambda: {"vram": 24000, "apps": 0}, p4_movie="")

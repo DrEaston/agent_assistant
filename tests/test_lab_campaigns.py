@@ -180,6 +180,25 @@ class CampaignTests(unittest.TestCase):
         with self.assertRaises(Refused):
             self.store.cancel_queued(1, full["campaign_id"])
 
+    def test_gpu_wait_reasons_keep_same_step_queued_until_running(self):
+        self.store.start_campaign(1, KIWI, cooldown_seconds=10)
+        job = self.store.directive(1)["start"]
+        for reason, text in {
+            "clients": "another app is using Bertha's GPU.",
+            "memory": "under 20 GiB VRAM free.",
+            "activity": "GPU utilization above 10%.",
+            "reserved": "Bertha's GPU is reserved.",
+            "sampling": "confirming the GPU is quiet.",
+            "blocked": "Bertha's GPU wasn't free.",
+            "1234 private/app.exe": "Bertha's GPU wasn't free.",
+        }.items():
+            with self.subTest(reason=reason):
+                self.store.report(1, dict(job, state="running", note=reason))
+                self.assertEqual("Waiting: " + text, self.store.active_campaigns(1)[0]["blocker"])
+                self.assertEqual(job, self.store.directive(1)["start"])
+        self.store.report(1, dict(job, state="running", stage="train"))
+        self.assertFalse(self.store.active_campaigns(1)[0]["blocker"])
+
     def test_hot_queued_retry(self):
         self.store.start_campaign(1, KIWI, cooldown_seconds=10)
         job = self.store.directive(1)["start"]
