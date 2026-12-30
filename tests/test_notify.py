@@ -25,6 +25,15 @@ class NotifyStoreTests(unittest.TestCase):
         notify_store._sources[:] = self.sources
         self.tmp.cleanup()
 
+    def test_page_and_refresh_share_one_notification_schema_setup(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with patch.object(NotifyStore, "_repair_urls", wraps=NotifyStore._repair_urls) as repair:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                reads = list(pool.map(lambda _: NotifyStore(self.db).posted(1), range(2)))
+            self.assertEqual([[], []], reads)
+            repair.assert_called_once()
+
     def test_post_once_then_done_or_dismissed_for_good(self):
         first = self.store.post(1, "trainer", "recovery:1", "How are the legs?", url="/apps/trainer", push=True)
         again = self.store.post(1, "trainer", "recovery:1", "How are the legs today?")

@@ -265,26 +265,24 @@ def add_source(app, fn):
 
 class NotifyStore:
     def __init__(self, db):
-        self.db, self._ready = db, False
+        self.db = db
         self.github_evidence = None
         self.after_post = None  # set by routes.configure: push what was just posted (core/notify/push.py)
 
     def _conn(self):
         """The connection, with the table made on first use (after the live database is restored, not before)."""
-        conn = self.db.connect()
-        if not self._ready:
-            conn.executescript(SCHEMA)
-            have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_notifications)")}
-            for column, kind in (("minutes", "INTEGER"), ("options", "TEXT DEFAULT ''"), ("reply_to", "TEXT DEFAULT ''"),
-                                 ("answer", "TEXT"), ("answered_at", "REAL"), ("answer_read_at", "REAL"),
-                                 ("owner", "TEXT DEFAULT ''"), ("dismissed_by", "TEXT DEFAULT ''"),
-                                 ("dismiss_reason", "TEXT DEFAULT ''")):
-                if column not in have:  # older tables
-                    conn.execute(f"ALTER TABLE dieter_notifications ADD COLUMN {column} {kind}")
-            self._repair_urls(conn)
-            self.db._commit()
-            self._ready = True
-        return conn
+        # Page reads and background refreshes can be the first caller at the same time.
+        return self.db.run_schema_once("dieter_notifications", SCHEMA, self._upgrade)
+
+    def _upgrade(self, conn):
+        have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_notifications)")}
+        for column, kind in (("minutes", "INTEGER"), ("options", "TEXT DEFAULT ''"), ("reply_to", "TEXT DEFAULT ''"),
+                             ("answer", "TEXT"), ("answered_at", "REAL"), ("answer_read_at", "REAL"),
+                             ("owner", "TEXT DEFAULT ''"), ("dismissed_by", "TEXT DEFAULT ''"),
+                             ("dismiss_reason", "TEXT DEFAULT ''")):
+            if column not in have:  # older tables
+                conn.execute(f"ALTER TABLE dieter_notifications ADD COLUMN {column} {kind}")
+        self._repair_urls(conn)
 
     @staticmethod
     def _repair_urls(conn):
