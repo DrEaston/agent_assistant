@@ -43,7 +43,13 @@ import time
 
 
 def label(key):
-    return LABELS.get(str(key or ""), str(key or "").replace("_", " ").title())
+    text = str(key or "").strip()
+    if not text:
+        return ""
+    canonical = LABELS.get(text.lower())
+    if canonical is not None:
+        return canonical
+    return text.replace("_", " ").title()
 
 
 def _lane_of_build(build):
