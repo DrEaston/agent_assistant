@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/calcium_bakeoff"))
 import metrics  # noqa: E402
@@ -90,6 +91,22 @@ class Windows(unittest.TestCase):
 
 @unittest.skipUnless(models.TORCH_AVAILABLE, "needs torch")
 class TorchModels(unittest.TestCase):
+    def test_blend_balances_masked_gradients(self):
+        import torch
+        x = torch.tensor([.4, .9, -.1, 100.], requires_grad=True)
+        target = torch.tensor([.2, .95, .3, 0.])
+        mask = torch.tensor([1., 1., 1., 0.])
+
+        def gradient(name):
+            loss = models.objective(name, x, target, None, 1000., 1., mask)
+            return torch.autograd.grad(loss, x)[0]
+
+        a, m = gradient("anscombe_l1"), gradient("mse")
+        expected = .5 * (a / a.norm() + m / m.norm()) / math.sqrt(3)
+        torch.testing.assert_close(gradient("anscombe_mse"), expected)
+        mask.zero_()
+        torch.testing.assert_close(gradient("anscombe_mse"), torch.zeros_like(x))
+
     def test_shapes_and_window_guard(self):
         import torch
         x = torch.rand(1, 1, 4, 16, 16)
@@ -154,12 +171,31 @@ class Calibration(unittest.TestCase):
         self.assertEqual([k for k, _ in run_bakeoff.configurations("context_sweep", 2, None)],
                          [2, 4, 8, 16])
         self.assertEqual([loss for _, loss in run_bakeoff.configurations("loss_sweep", 2, None)],
-                         list(run_bakeoff.LOSSES))
+                         ["mse", "l1", "jump_l1", "anscombe_l1"])
         train, test = run_bakeoff.split_blocks(240, 16)
         self.assertLess(max(train) + 16, min(test) - 16)
 
 
 class EndToEnd(unittest.TestCase):
+    def test_support_deep_sweep(self):
+        runs = []
+
+        def fit(name, frames, train, k, args, folder, identity):
+            runs.append((name, k, args.loss, args.epochs))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(run_bakeoff.models, "TORCH_AVAILABLE", True), \
+                patch.object(run_bakeoff, "load_movie", return_value=range(100)), \
+                patch.object(run_bakeoff, "tile_rois"), patch.object(run_bakeoff, "fit", fit), \
+                patch.object(run_bakeoff, "evaluate", return_value={"SUPPORT": {"mse": .1}}):
+            args = ["--movie", __file__, "--out", tmp, "--preset", "support_deep_sweep"]
+            card = run_bakeoff.main(args)
+            self.assertEqual(runs, [("SUPPORT", k, loss, 10) for k in (2, 3)
+                                    for loss in ("anscombe_l1", "mse", "anscombe_mse")])
+            self.assertEqual(len(card), 6)
+            one = run_bakeoff.main(args + ["--iteration", "6", "--epochs", "1"])
+            self.assertEqual(list(one), ["k3-anscombe_mse-SUPPORT"])
+            self.assertEqual(runs[-1][-1], 1)
+
     def test_exports_match_the_review_page_schema(self):
         data = synthetic.make_movie(frames=100, seed=1)
         train, test = run_bakeoff.split_blocks(100, 2)

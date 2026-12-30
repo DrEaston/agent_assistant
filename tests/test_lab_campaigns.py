@@ -26,6 +26,22 @@ P4 = dict(dff_snr_gain=2, spike_correlation=.6, abs_peak_shift=1, false_activity
 
 
 class CampaignTests(unittest.TestCase):
+    def test_support_deep_sweep_recipe_and_scores(self):
+        rid = "calcium_support_deep_sweep"
+        spec = lab_recipes.recipe(rid)
+        self.assertTrue(spec["gpu"])
+        self.assertEqual(spec["family"], "calcium")
+        argv = lab_recipes.build_argv(rid, python="python", out="out", p4_movie="movie.npy")
+        for flag, value in [("--preset", "support_deep_sweep"), ("--device", "cuda"),
+                            ("--max-vram-gb", "20"), ("--movie", "movie.npy")]:
+            self.assertEqual(argv[argv.index(flag) + 1], value)
+        rows = {f"k{k}-{loss}-SUPPORT": P4 for k in (2, 3)
+                for loss in ("anscombe_l1", "mse", "anscombe_mse")}
+        card = {**rows, "k3-mse-ConvAttn": P4, "k2-l1-SUPPORT": P4, "k4-mse-SUPPORT": P4}
+        self.assertEqual(clean_scorecard(card, rid), rows)
+        self.assertEqual(clean_scorecard(rows), rows)
+        self.assertEqual(len(clean_scorecard(rows, "calcium_loss_sweep")), 2)
+
     def setUp(self):
         self.db = FakeDb()
         self.now = 1000

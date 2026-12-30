@@ -150,15 +150,30 @@ if TORCH_AVAILABLE:
     def objective(name, pred, target, prev, scale, weight, mask=None):
         if name == "jump_l1":
             return hybrid_loss(pred, target, prev, weight, mask)
-        if name == "anscombe_l1":
+
+        def average(values):
+            return values.mean() if mask is None else (values * mask).sum() / mask.sum().clamp_min(1)
+
+        if name in ("anscombe_l1", "anscombe_mse"):
             # Convert normalized intensities back to counts. Preserve a gradient below zero.
             def stabilize(x):
                 return 2 * (x.clamp_min(0) * scale + .375).sqrt()
             err = (stabilize(pred) - stabilize(target)).abs() + (-pred).relu()
+            if name == "anscombe_mse":
+                # Match RMS gradient magnitudes over supervised pixels. Freeze the
+                # normalizers so the squared term still weights large errors more.
+                mse = (pred - target).square()
+                with torch.no_grad():
+                    slope = torch.where(pred >= 0, scale / (pred.clamp_min(0) * scale + .375).sqrt(), 1.)
+                    slope = slope * (err != 0)
+
+                    a_scale = average(slope.square()).clamp_min(1e-12).sqrt()
+                    m_scale = 2 * average(mse).clamp_min(1e-12).sqrt()
+                err = .5 * (err / a_scale + mse / m_scale)
         elif name == "mse":
             err = (pred - target).square()
         elif name == "l1":
             err = (pred - target).abs()
         else:
             raise ValueError("Unknown loss")
-        return err.mean() if mask is None else (err * mask).sum() / mask.sum().clamp_min(1)
+        return average(err)
