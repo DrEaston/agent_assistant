@@ -26,6 +26,14 @@ chat worker. A website deploy cannot update that installed copy. Check
 in. Version 0 means this server has not seen a check-in yet. Earlier clients
 cannot pick up a campaign, GPU run or sweep.
 
+On Bertha, from a clean checkout of main as the companion user, preview with
+`powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\sync_bertha_lab.ps1 -WhatIf`
+and omit `-WhatIf` to sync.
+The script fast-forwards main (`-NoPull` uses the local commit), backs up
+`lab-v2` beside it without duplicating credentials, updates only recipes,
+scoring and bake-off modules, and restarts the P24 task. Wait for Lab to
+finish first. Using `-Force` bypasses the job checks and can interrupt a run.
+
 Use local environment variables `DIETER_KIWI_CASES` for the training JSONL,
 `DIETER_KIWI_BASE` for the local model directory and `DIETER_CALCIUM_P4_MOVIE`
 for one recording. Both Kiwi sweeps use the same built-in development, blind
