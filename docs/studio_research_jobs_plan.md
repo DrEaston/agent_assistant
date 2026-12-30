@@ -124,3 +124,21 @@ No live process lookup or control is connected. The live adapter must prove
 ownership independently of job reports and retain exit evidence across
 restarts. Checkpoint contents and recipe provenance still need verification
 before real work can resume. The GPU idle check remains a separate prerequisite.
+
+### Integration checkpoint for synthetic inputs and outputs
+
+The fixture approval now pins SHA-256 digests for each fixed stage recipe
+and the preparation input. At reservation and launch, a trusted local lookup
+supplies the clean revision, stage and bytes. A second lookup verifies the
+output against the build, launch attempt, process identity, fixed output kind
+and outcome after exit. The journal records the digest and producer in the
+same transaction as the stage change. Resuming training checks both the
+prepared dataset and the latest saved checkpoint. Evaluation accepts only
+the final training output. Missing evidence blocks progress.
+
+Fixture content is limited to one MiB per item. No event supplies a path,
+command or file contents. Only synthetic bytes are inspected. Before live
+use, the companion still needs to verify an allowlisted checkout, confine
+files to approved locations, and keep verified inputs immutable through
+launch. Large artifacts require bounded verification outside the journal
+lock. The approval, device, GPU and recovery requirements above still apply.
