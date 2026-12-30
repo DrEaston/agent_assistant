@@ -231,6 +231,7 @@ class RecipeDocumentImportTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         db = Database(db_path=str(Path(tmp.name) / "test.db"))
+        self.addCleanup(db.connect().close)
         db.init()
         old_db = api.db
         old_uploads = api.recipe_uploads_dir
