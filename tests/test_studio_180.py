@@ -21,6 +21,7 @@ from core.chat import routes as chat_routes
 from core.chat.builds import LEASE_LOST, Builds
 from core.chat.store import ChatStore
 from database import Database, reset_current_user_id, set_current_user_id
+from tests.worker_fakes import isolate_worker
 
 ROOT = Path(__file__).parent.parent
 
@@ -400,6 +401,10 @@ class FenceRouteTests(_Setup):
 
     def setUp(self):
         super().setUp()
+        # Finishing a build also checks GitHub and looks for more work.
+        self.enterContext(mock.patch("apps.issues.merges.sync"))
+        self.enterContext(mock.patch.object(chat_routes, "sweep_idle"))
+        self.enterContext(mock.patch.object(chat_routes, "sweep_chain"))
         patch = mock.patch.dict(chat_routes._setup, {"db": self.db, "dispatch": self.sent.append,
                                                      "find_branch": lambda build_id, repo=None: ""})
         patch.start()
@@ -464,6 +469,7 @@ class WorkerFenceTests(unittest.TestCase):
     """The PC worker sends its attempt everywhere and stops, sending nothing more, once Dieter refuses it."""
 
     def setUp(self):
+        isolate_worker(self, worker)
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         root = Path(self.tmp.name)
         for name, value in (("HOME", root), ("CLONE", root / "codex-clone"), ("LOG", root / "w.log")):

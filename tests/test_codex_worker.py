@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.worker_fakes import isolate_worker
+
 SPEC = importlib.util.spec_from_file_location("codex_build_worker", Path(__file__).parent.parent / "scripts" / "codex_build_worker.py")
 worker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(worker)
@@ -177,6 +179,7 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("input_tokens", telemetry[0])
 
     def setUp(self):
+        isolate_worker(self, worker)
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         root = Path(self.tmp.name)
         for name, value in (("HOME", root), ("CLONE", root / "clone"), ("LOG", root / "w.log")):
@@ -400,6 +403,13 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(run.call_args.kwargs["check"])
         child.kill.assert_called_once_with()
 
+    def test_studio_452_interactive_build_can_opt_in_with_a_fake_client(self):
+        with mock.patch.dict(os.environ, DIETER_CODEX_INTERACTIVE="1"), \
+                mock.patch.object(worker, "run_interactive", return_value="stopped") as interactive:
+            self.assertEqual(worker.build(9, self.runner(), "t"), "stopped")
+            interactive.assert_called_once()
+        self.assertEqual(os.environ["DIETER_CODEX_INTERACTIVE"], "0")
+
     def test_prompt_removed_before_taking_failure_tail_and_real_exit_code_reported(self):
         prompt = "instructions " * 400 + "rate limit example"
         ordinary = self.runner(reply=False)
@@ -411,8 +421,7 @@ class WorkerTests(unittest.TestCase):
                 result.returncode = 2
             return result
 
-        with mock.patch.dict(os.environ, {"DIETER_CODEX_INTERACTIVE": "0"}), \
-                mock.patch.object(worker, "prompt_text", return_value=prompt), \
+        with mock.patch.object(worker, "prompt_text", return_value=prompt), \
                 mock.patch.object(worker, "report_failure") as report:
             self.assertEqual(worker.build(9, run, "t"), "failed")
         self.assertEqual(report.call_args.args[1].strip(), "worker crashed")
@@ -521,6 +530,7 @@ class CodexSlotWorkerTests(unittest.TestCase):
     """Two slots in one worker process (Studio #175, docs/pc_codex_slots_plan.md, step 3)."""
 
     def setUp(self):
+        isolate_worker(self, worker)
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         root = Path(self.tmp.name)
         for name, value in (("HOME", root), ("CLONE", root / "codex-clone"), ("LOG", root / "w.log")):
