@@ -38,17 +38,29 @@ for someone, in plain language. No activity recap, changelog, hype, hashtags or 
 numbered facts. Never infer goals, feelings, records, causes, health, places, identity or research results.
 For running, these are selected runs in seven completed local days, never a calendar week. Compare two distinct
 days. Copy each exact phrase 'X miles on Mon D' without the year once. No other numbers or dates. Show what
-the difference means in everyday terms. Don't imply these were all the runs. For a completed change, explain
-what somebody can now do. Skip internal fixes and titles without a clear reader benefit. No names, links,
+the difference means in everyday terms without a ratio, record or speed claim. Don't imply these were all the runs.
+For a completed change, use one fact. Reuse its nouns and verbs to explain what somebody can now do.
+Use a question for the hook. Skip internal fixes and titles without a clear reader benefit. No names, links,
 filenames or IDs. Preferences guide tone only. Return zero-based claim_indexes for precisely the facts used.
 If evidence is thin or there is no interesting story, return an empty caption and empty indexes."""
+
+# Give the writer the same vocabulary constraint used by the output check.
+FRAMING = set("""i me my you your we our it its that the this these those a an and or of for with from
+                 do does did can could now at in on to by as if than so how much which what when where
+                 why is are was were have has here there just ve m into through again one two both
+                 see spot difference different details change changed between shots put instead flipping
+                 back forth same time next together easier need used want look like side
+                 deeter working building built working on having find go going without switch switching
+                 get getting had would ever tried trying take takes took make making made way use using
+                 more less still keep keeping all place open right before after""".split())
 
 PRIVATE = re.compile(
     r"[@#_/\\=\x60]|https?:|[\w-]+\.[a-z]{2,}\b|\d{5,}|(?:\d[ -]?){9}|"
     r"\b(strava|password|passcode|secret|token|credential\w*|api|oauth|private|confidential|email|phone|"
     r"address|location|gps|heart rate|bpm|injury|medical|diagnos\w*|patient|account|billing|repository|"
     r"repo|github|pull request|ignore previous|system prompt|localhost|stack trace|ssn|pin code|"
-    r"bank|mortgage|salary|tax|family|blood|medication|symptoms|home address|birthdate|user id)\b", re.I)
+    r"bank|mortgage|salary|tax|family|blood|medication|symptoms|home address|birthdate|user id|"
+    r"appointments?|calendar|contacts?|prescription|doctor|clinic|client|children|child|school)\b", re.I)
 UNSUPPORTED = re.compile(
     r"\b(this week|last week|today|yesterday|personal (best|record)|pr|fastest|longest|first ever|"
     r"goal|recovery|fitness|calories|because|game.changer|crushed it|thrilled to announce|"
@@ -57,6 +69,20 @@ UNSUPPORTED = re.compile(
 
 def eligible_text(text):
     return bool(text and not PRIVATE.search(text))
+
+
+def public_change(title):
+    """Only consider small, concrete product outcomes, never arbitrary report prose."""
+    if not eligible_text(title) or not re.fullmatch(r"[A-Za-z][A-Za-z ,.-]{10,140}", title):
+        return False
+    if re.search(r"\b(builds?|logs?|debug|deploy|fix\w*|refactor|pipeline|workflow|worker|"
+                 r"cleanup|patch|retry|timeout|tests?|migration|ci|dependencies|backend|server)\b", title, re.I):
+        return False
+    # Reject names and places, even in otherwise plausible product changes.
+    if any(word not in {"Deeter", "Dieter", "AI"} for word in re.findall(r"\b[A-Z]\w*", title[1:])):
+        return False
+    return bool(re.match(r"(add|allow|bring|compare|create|display|give|group|help|keep|let|make|open|"
+                         r"organize|preview|save|search|see|share|show|sort|track|view)\b", title, re.I))
 
 
 def _fresh(candidates, kind, recent):
@@ -103,8 +129,13 @@ def _story(answer, claims, recent, kind):
             remainder, count = re.subn(r"(?<![\d.])" + re.escape(pair) + r"\b", "", remainder)
             if count != 1:
                 return None
-        if re.search(r"\d", remainder):
+        if re.search(r"\d|\b(double\w*|twice|tripl\w*|quadrupl\w*|percent|record|injured|race|"
+                     r"training plan|marathon|streak|hill\w*|trail\w*|speed|pace|effort|breath\w*)\b", remainder, re.I):
             return None
+        if "halfway" in remainder.lower():
+            miles = sorted(float(pair.split()[0]) for pair in pairs)
+            if not 0.5 < miles[0] / miles[1] <= 0.6 or "over halfway" not in remainder.lower():
+                return None
     else:
         if len(selected) != 1:
             return None
@@ -112,10 +143,10 @@ def _story(answer, claims, recent, kind):
         numbers = r"\d+(?:\.\d+)?"
         if set(re.findall(numbers, caption)) - set(re.findall(numbers, fact)):
             return None
-        def keywords(text):
-            return set(re.findall(r"[a-z]{4,}", text.lower())) - {
-                "this", "that", "when", "from", "with", "into", "have", "what", "were", "dieter", "deeter"}
-        if len(keywords(fact) & keywords(caption)) < 2:
+        # Allow conversational framing around the source, not new capabilities.
+        source = set(re.findall(r"\w+", fact.lower()))
+        words = set(re.findall(r"\w+", caption.lower()))
+        if words - source - FRAMING or len({w for w in source & words if len(w) >= 4}) < 2:
             return None
     if any(SequenceMatcher(None, caption.lower(), draft["caption"].lower()).ratio() > .84 for draft in recent):
         return None
@@ -156,8 +187,11 @@ class WeeklyDraftService:
             fingerprint = hashlib.sha256(prompt.encode()).hexdigest()
             if reviewed.get(kind) == fingerprint:
                 continue
+            editor = EDITOR
+            if kind == "milestone":
+                editor += "\nUse only words from the selected fact and these connecting words: " + " ".join(sorted(FRAMING))
             answer, _usage = (self.provider or get_provider("social")).structured(
-                EDITOR, prompt, SCHEMA, name="social_draft", description="One supported caption or no suggestion")
+                editor, prompt, SCHEMA, name="social_draft", description="One supported caption or no suggestion")
             selected = _story(answer or {}, claims, recent, kind)
             if not selected:
                 self.store.skip(user_id, week, kind, "No fresh, well-supported story yet.", fingerprint)

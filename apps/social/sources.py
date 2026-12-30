@@ -5,7 +5,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 from .clock import today, local_zone
-from .generation import Candidate, eligible_text
+from .generation import Candidate, public_change
 
 
 OWNED_RUNNING_SOURCES = ("coros", "zepp")
@@ -79,8 +79,6 @@ class WeeklyCandidates:
             (user_id, utc(start), utc(end)))
         for row in rows:
             title = re.sub(r"^\[[^]]+\]\s*", "", row["title"]).strip()
-            if not eligible_text(title) or re.search(
-                    r"\b(fix(?:es|ed)?|refactor|bump|patch|lint|cleanup|typo|debug|deploy|retry|rerun|"
-                    r"workflow|migration|dependency|dependencies|timeout|rollback|ci|worker|tests?)\b", title, re.I):
+            if not public_change(title):
                 continue
             yield Candidate("milestone", title, "studio", f"/apps/issues/{row['id']}", "Completed change")

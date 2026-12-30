@@ -31,7 +31,7 @@ class SocialStoreTests(unittest.TestCase):
         self.store = SocialStore(self.db)
 
     def tearDown(self):
-        self.db.close()
+        self.db.connect().close()
         self.tmp.cleanup()
 
     def test_studio_237_manual_week_has_two_independent_sourced_drafts(self):
@@ -250,6 +250,7 @@ class SocialStoreTests(unittest.TestCase):
             dict(RUN_ANSWER, caption="A personal record! " + RUN_ANSWER["caption"]),
             dict(RUN_ANSWER, caption="I ran 400 miles. " + RUN_ANSWER["caption"]),
             dict(RUN_ANSWER, caption="I ran 5 miles on May 5 and 3 miles on May 8."),
+            dict(RUN_ANSWER, caption="I doubled my distance. " + RUN_ANSWER["caption"]),
             {"caption": "", "claim_indexes": []},
         ]):
             with self.subTest(answer=answer):
@@ -275,7 +276,9 @@ class SocialStoreTests(unittest.TestCase):
             """INSERT INTO app_feedback_reports (title, raw_feedback, status, user_id, updated_at)
                VALUES (?, 'private body', 'done', 1, '2026-05-05 16:00:00')""",
             [(t,) for t in ["[Claude] Compare microscope images side by side", "Fix pipeline.yml",
-                            "Update access token", "Studio #123", "Refactor code", "New password"]])
+                            "Update access token", "Studio #123", "Refactor code", "New password",
+                            "Show Jane Doe's appointment in Phoenix", "Reduce build log noise",
+                            "Show build logs", "Show running routes around Portland"]])
         facts = list(WeeklyCandidates(self.db, lambda: date(2026, 5, 6))(1, "2026-05-04"))
         self.assertEqual(["Compare microscope images side by side"], [c.text for c in facts])
         self.assertTrue(facts[0].source_url.startswith("/apps/issues/"))
@@ -289,6 +292,9 @@ class SocialStoreTests(unittest.TestCase):
         self.assertEqual(caption, draft["caption"])
         for excluded in ("Restricted", "External", "private body", "/apps/", "Claude", "Studio #"):
             self.assertNotIn(excluded, provider.calls[0]["message"])
+        unsupported = FakeProvider([{"caption": "I can compare microscope images and identify new species.",
+                                     "claim_indexes": [0]}])
+        self.assertEqual([], WeeklyDraftService(self.store, unsupported, lambda *_: facts).run(2, "2026-05-04"))
 
 
     def test_studio_449_owner_launcher_and_private_preview(self):
@@ -331,8 +337,13 @@ class SocialStoreTests(unittest.TestCase):
             self.assertNotIn("/media/photo1/file", routes.queue(request).body.decode())
             routes.act(request, draft["id"], "approve")
             self.assertIn("Copy caption", routes.queue(request).body.decode())
+            self.assertEqual(draft["caption"], routes.approved_caption(request, draft["id"]).body.decode())
             self.assertEqual(draft["caption"], routes.act(request, draft["id"], "copy").body.decode())
             self.assertIn("Copied and discarded (1)", routes.queue(request).body.decode())
+            routes.act(request, draft["id"], "reject")
+            with self.assertRaises(routes.HTTPException) as stale:
+                routes.approved_caption(request, draft["id"])
+            self.assertEqual(409, stale.exception.status_code)
             self.assertFalse(any("publish" in route.path for route in routes.router.routes))
 
     def test_studio_449_style_updates_are_explicit_and_owner_scoped(self):

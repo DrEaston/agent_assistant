@@ -19,7 +19,7 @@
     {% else %}
     <div class="row post-actions">
       {% if ready %}
-      <form method="post" action="{{ url }}/review/copy" data-copy><button class="primary">Copy caption</button></form>
+      <form method="post" action="{{ url }}/review/copy" data-copy="{{ url }}/approved"><button class="primary">Copy caption</button></form>
       {% else %}
       <form method="post" action="{{ url }}/review/approve"><button class="primary">Approve draft</button></form>
       {% endif %}
@@ -127,6 +127,13 @@
       const status = card.querySelector('[role="status"]');
       status.hidden = false;
       const caption = card.querySelector('.post-caption').textContent;
+      try {
+        const current = await fetch(form.dataset.copy, {cache: 'no-store'});
+        if (!current.ok || (await current.text()) !== caption) throw new Error();
+      } catch {
+        status.textContent = 'Reload to check the latest approved draft before copying.';
+        return;
+      }
       try {
         await navigator.clipboard.writeText(caption);
       } catch {

@@ -107,6 +107,16 @@ def save(request: Request, draft_id: int, caption: str = Form(...)):
     return RedirectResponse(BASE + f"?saved=1#post-{draft_id}", status_code=303)
 
 
+@router.get(BASE + "/{draft_id}/approved")
+def approved_caption(request: Request, draft_id: int):
+    """Re-check the current owner's approval before a stale tab can copy."""
+    _admin(request)
+    draft = _store().get(get_current_user_id(), draft_id)
+    if not draft or draft["status"] not in ("approved", "copied"):
+        raise HTTPException(409, "Review the latest draft before copying.")
+    return PlainTextResponse(draft["caption"], headers={"Cache-Control": "no-store"})
+
+
 @router.post(BASE + "/{draft_id}/review/{action}")
 def act(request: Request, draft_id: int, action: str):
     _admin(request)
