@@ -17,6 +17,16 @@ from datetime import datetime, timedelta, timezone
 from .lab_recipes import CAMPAIGNS, FAMILIES, RECIPES, RULES, recipe, recipe_version
 from .lab_scoring import CALIBRATION, champion, clean_scorecard, summary, with_calibration_counts
 
+GPU_WAIT_NOTES = {
+    "blocked": "Waiting: Bertha's GPU wasn't free.",
+    "hot": "Cooling down: GPU above 82 C",
+    "memory": "Waiting: under 20 GiB VRAM free.",
+    "clients": "Waiting: another app is using Bertha's GPU.",
+    "activity": "Waiting: GPU utilization above 10%.",
+    "reserved": "Waiting: Bertha's GPU is reserved.",
+    "sampling": "Waiting: confirming the GPU is quiet.",
+}
+
 ACTIVE = ("queued", "running")
 STATES = ("queued", "running", "completed", "stopped", "failed")
 STALE_QUEUE_SECONDS = 6 * 3600
@@ -376,11 +386,11 @@ class LabStore:
                 state, reason = "failed", "timeout"
             if run["stop_requested"] and state != "running":
                 state, reason = "stopped", ""
-            note = {"blocked": "Waiting: Bertha's GPU wasn't free.", "missing": "Bertha isn't set up for this run.",
-                    "hot": "Cooling down: GPU above 82 C", "timeout": "Stopped at its time limit.",
+            note = {"missing": "Bertha isn't set up for this run.", "timeout": "Stopped at its time limit.",
                     "crashed": "The run ended with an error.", "mismatch": "Checkpoint settings changed."}.get(reason, "")
             now = self.clock()
-            if state == "running" and reason in ("blocked", "hot"):
+            if state == "running" and reason:
+                note = GPU_WAIT_NOTES.get(reason, GPU_WAIT_NOTES["blocked"])
                 delay = (c["cooldown_seconds"] if c else self.cooldown) if reason == "hot" else 0
                 conn.execute("UPDATE lab_runs SET note=?,retry_at=? WHERE id=?", (note, now + delay, run["id"]))
             elif state == "running":
