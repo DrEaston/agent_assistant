@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from apps.issues import research_files
 from apps.issues.research_jobs import (
-    MAX_FIXTURE_BYTES, Artifact, Checkout, Directive, Journal, LocalGPU, ProcessEvidence, Sample,
+    MAX_FIXTURE_BYTES, Artifact, Checkout, Clearance, Directive, Journal, LocalGPU, ProcessEvidence, Sample,
 )
 
 
@@ -45,7 +45,10 @@ class Lifecycle(unittest.TestCase):
                        inspect_checkout=lambda build, stage: self.checkouts[stage],
                        inspect_artifact=lambda build, token, kind: self.outputs.get(token),
                        binding=lambda: self.identity, measure=measure, clock=lambda: 100,
-                       clearance=lambda build, stage: self.approved.get(build))
+                       clearance=self.clearance)
+
+    def clearance(self, build, stage, reservation):
+        return Clearance(self.approved.get(build), stage, reservation, 99, 114)
 
     def open(self):
         self.j = self.journal()
@@ -277,11 +280,11 @@ class Lifecycle(unittest.TestCase):
                 reservation = self.claim()[1]
                 calls = []
 
-                def release(build, stage):
+                def release(build, stage, reservation):
                     calls.append(stage)
                     if len(calls) == 2:
                         verified._stream.close()
-                    return self.spec
+                    return self.clearance(build, stage, reservation)
 
                 with patch.object(self.j, "clearance", release):
                     self.assertIsNone(self.launch(reservation))
@@ -396,6 +399,54 @@ class Lifecycle(unittest.TestCase):
         self.assertTrue(self.event(token, "cancelled"))
         self.assertIsNotNone(self.claim(spec=other))
 
+    def test_clearance_scope_and_expiry_before_measurement(self):
+        valid = self.clearance(7, "prepare", "")
+        for invalid in (self.spec, replace(valid, issued=True), replace(valid, issued=101),
+                        replace(valid, expires=100), replace(valid, expires=115),
+                        replace(valid, expires=float("nan")), replace(valid, stage="train"),
+                        replace(valid, reservation="old")):
+            with self.subTest(grant=invalid), patch.object(self.j, "clearance", return_value=invalid), \
+                    patch.object(self.j, "measure") as measure:
+                self.assertIsNone(self.claim())
+                measure.assert_not_called()
+
+    def test_recovered_reservation_requires_its_own_launch_clearance(self):
+        first = self.claim()[1]
+        self.open()
+        with patch.object(self.j, "clearance", return_value=self.clearance(7, "prepare", "")):
+            self.assertIsNone(self.launch(first))
+        second = self.claim()[1]
+        with patch.object(self.j, "clearance", return_value=self.clearance(7, "prepare", first)):
+            self.assertIsNone(self.launch(second))
+        self.assertNotIn(first, str(self.j.summary(7)))
+        self.assertIsNotNone(self.launch(self.claim()[1]))
+
+    def test_launch_blocks_if_clearance_expires_or_changes_during_check(self):
+        for end, expiry in ((114, 114), (101, 113)):
+            reservation = self.claim()[1]
+            grant = self.clearance(7, "prepare", reservation)
+            with patch.object(self.j, "clock", side_effect=[100, end]), \
+                    patch.object(self.j, "clearance", side_effect=[grant, replace(grant, expires=expiry)]):
+                self.assertIsNone(self.launch(reservation))
+            self.assertEqual(self.j.summary(7)["state"], "blocked")
+            self.assertIsNone(self.launch(reservation))
+
+    def test_pairing_change_during_final_clearance_blocks_launch(self):
+        reservation = self.claim()[1]
+        grant = self.clearance(7, "prepare", reservation)
+        calls = []
+
+        def lookup(*args):
+            calls.append(args)
+            if len(calls) == 2:
+                self.identity = None
+            return grant
+
+        self.j.clearance = lookup
+        self.assertIsNone(self.launch(reservation))
+        self.assertEqual(calls, [(7, "prepare", reservation)] * 2)
+        self.assertEqual(self.j.summary(7)["reason"], "device unavailable")
+
     def test_launch_rechecks_stage_clearance_before_and_after_sample(self):
         self.run_stage("prepare")
         for invalid in (None, True, replace(self.spec, report=5), replace(self.spec, owner=True)):
@@ -410,9 +461,9 @@ class Lifecycle(unittest.TestCase):
         _, reservation, _ = self.claim()
         calls = []
 
-        def revoke(build, stage):
+        def revoke(build, stage, reservation):
             calls.append((build, stage))
-            return self.spec if len(calls) == 1 else None
+            return self.clearance(build, stage, reservation) if len(calls) == 1 else None
         self.j.clearance = revoke
         self.assertIsNone(self.launch(reservation))
         self.assertEqual(calls, [(7, "train"), (7, "train")])
