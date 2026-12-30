@@ -30,15 +30,19 @@ class KiwiLabTests(unittest.TestCase):
         weights = self.out.with_suffix(".gguf")
         weights.touch()
         os.environ.update(DIETER_KIWI_GGUF=str(weights), DIETER_KIWI_LLAMA_SERVER=sys.executable)
-        with patch.object(local_server, "inventory") as inventory, patch.object(
+        with patch.object(subprocess, "run") as probe, patch.object(
+                local_server, "inventory") as inventory, patch.object(
                 subprocess, "Popen") as spawn, patch.object(local_server.time, "sleep"), patch.object(
                 run_bakeoff, "run") as run, contextlib.redirect_stderr(io.StringIO()):
+            probe.return_value.stdout = b"--reasoning-budget N  token budget"
             proc = spawn.return_value
             proc.poll.return_value = None
             inventory.side_effect = [RuntimeError("loading"), {"qwen3:8b"}, ConnectionRefusedError()]
             run_bakeoff.main(self.args)
             cmd = spawn.call_args.args[0]
             self.assertEqual(cmd[:5], [sys.executable, "-m", str(weights), "--host", "127.0.0.1"])
+            self.assertEqual(probe.call_args.args[0], [sys.executable, "--help"])
+            self.assertEqual(cmd[cmd.index("--reasoning-budget") + 1], "0")
             opts = run.call_args.args[0]
             self.assertEqual(opts.a_url, "http://127.0.0.1:" + cmd[cmd.index("--port")+1] + "/v1")
             self.assertEqual(opts.b_url, opts.a_url)
@@ -46,10 +50,12 @@ class KiwiLabTests(unittest.TestCase):
             proc.terminate.assert_called_once()
             proc.wait.assert_called_once()
             inventory.side_effect = [{"other"}, {"qwen3:8b"}, ConnectionRefusedError()]
+            probe.return_value.stdout = b"--reasoning-budget-message MESSAGE"
             run.side_effect = RuntimeError("scoring failed")
             for _ in range(2):
                 with self.assertRaises(SystemExit):
                     run_bakeoff.main(self.args)
+                self.assertNotIn("--reasoning-budget", spawn.call_args.args[0])
             self.assertEqual(proc.terminate.call_count, 3)
             self.assertEqual(proc.wait.call_count, 3)
 
@@ -99,6 +105,7 @@ class KiwiLabTests(unittest.TestCase):
                 run_bakeoff.main(self.args + ["--models", "a"])
             body = json.loads(chat.return_value.request.call_args.args[2])
             self.assertTrue(body["messages"][0]["content"].endswith("/no_think"))
+            self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
             self.assertTrue(body["response_format"]["json_schema"]["strict"])
 
     def test_local_only_and_missing_model_cleanup(self):

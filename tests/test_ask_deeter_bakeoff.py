@@ -22,9 +22,38 @@ class BakeoffTests(unittest.TestCase):
         self.respond(answer())
 
     def respond(self, data):
+        self.respond_content(json.dumps(data))
+
+    def respond_content(self, content):
         response = self.conn.getresponse.return_value
         response.status = 200
-        response.read.return_value = json.dumps({"choices": [{"message": {"content": json.dumps(data)}}]})
+        response.read.return_value = json.dumps({"choices": [{"message": {"content": content}}]})
+
+    def test_qwen_thinking_default_and_overrides(self):
+        for model, kwargs, disabled in [
+            ("qwen3:8b", {}, True), ("Qwen/Qwen3-8B", {}, True),
+            ("qwen3:8b", {"no_think": False}, False),
+            ("specialist", {}, False), ("specialist", {"no_think": True}, True),
+        ]:
+            with self.subTest(model=model, kwargs=kwargs):
+                models.Local("http://localhost:8080/v1", model, **kwargs).route("List runs")
+                body = json.loads(self.conn.request.call_args.args[2])
+                self.assertEqual(body["messages"][0]["content"].endswith("/no_think"), disabled)
+                if disabled:
+                    self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+                else:
+                    self.assertNotIn("chat_template_kwargs", body)
+
+    def test_only_remove_a_complete_leading_think_block(self):
+        topic = "keep <think>this</think>"
+        reply = json.dumps(answer("note_search", {"topic": topic}))
+        for prefix in ("", " \n<think>\nplan\nmore\n</think>\n", "<think></think>"):
+            self.respond_content(prefix + reply)
+            self.assertEqual(self.local.route("Find notes").args, {"topic": topic})
+        for bad in ("<think>unfinished" + json.dumps(answer()), "intro <think></think>" + reply,
+                    "<think></think>" + reply + " trailing", "<think></think>{}", None):
+            self.respond_content(bad)
+            self.assertTrue(self.local.route("Find notes").invalid)
 
     def test_wire_and_validation(self):
         self.assertEqual(self.local.route("List runs").ranked, ["workout_history"])
@@ -87,6 +116,8 @@ class BakeoffTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             out = Path(tmp) / "pair"
             run_bakeoff.main(["--out", str(out)])
+            first = json.loads(self.conn.request.call_args_list[0].args[2])
+            self.assertEqual(first["chat_template_kwargs"], {"enable_thinking": False})
             files = [json.loads((out / f"{n}.json").read_text()) for n in ("baseline", "a", "b")]
             self.assertEqual(len({f["eval_id"] for f in files}), 1)
             self.assertEqual(len({f["model"] for f in files}), 3)
