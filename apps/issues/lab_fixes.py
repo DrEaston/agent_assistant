@@ -1,5 +1,8 @@
 """Studio #447. Link a terminal Lab attempt to a fix, never launch work from Studio."""
 
+import re
+from datetime import datetime
+
 from core.chat.lab_notebooks import _diagnose_failure
 from database import reset_current_user_id, set_current_user_id
 
@@ -9,6 +12,17 @@ from .store import StudioStore
 
 # Only these specific failures are covered by the existing multi-recipe repair.
 KIWI_FIX = {("ask_gpu_bakeoff", "crashed"), ("ask_hybrid_sweep", "missing"), ("ask_qlora_sweep", "missing")}
+
+
+def _matches(report, recipe, cause, key):
+    """Require a specific recipe and cause, even for an existing hand-filed repair."""
+    title = report["title"].lower()
+    if report["id"] == 446 and "kiwi" in title and (recipe, cause) in KIWI_FIX:
+        return True
+    if key in report["raw_feedback"]:
+        return True
+    terms = set(re.findall(r"\w+", title))
+    return recipe in terms and (terms & {"crashed", "missing"}) == {cause}
 
 
 class LabFixes:
@@ -38,10 +52,7 @@ class LabFixes:
         else:
             # Fuzzy title matches alone would combine different recipes or causes.
             report = next((r for r in self.studio.reports("active") if r["user_id"] == owner
-                           and r["status"] != "watching" and (
-                               key in r["raw_feedback"] or key in r["title"]
-                               or (r["id"] == 446 and (recipe, cause) in KIWI_FIX
-                                   and "kiwi" in r["title"].lower()))), None)
+                           and r["status"] != "watching" and _matches(r, recipe, cause, key)), None)
         if report:
             if evidence not in report["raw_feedback"] and not any(
                     evidence in entry.get("summary", "") for entry in report["history"]):
@@ -51,7 +62,7 @@ class LabFixes:
         title = f"[Lab] {key}"
         detail = (f"{evidence} {diagnosis}\nFix this recipe and verify with a fixture. "
                   "Keep local inputs private. Ask before downloading or spending. "
-                  "Lab handles the retry after deployment.")
+                  "Leave campaign control to Lab.")
         token = set_current_user_id(owner)
         try:
             result = intake.file_request(
@@ -104,7 +115,6 @@ class LabFixes:
         sha = row["github_merge_sha"]
         # An already open repair can predate the failure, but its merge must not.
         if row["created_at"] < row["finished_at"]:
-            from datetime import datetime
             pull = merges.pull(row["github_pr"]) if row["github_pr"] else None
             if not pull or pull.get("merge_commit_sha") != sha or not pull.get("merged_at"):
                 return

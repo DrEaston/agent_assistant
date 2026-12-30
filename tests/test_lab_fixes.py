@@ -111,6 +111,26 @@ class LabFixTests(unittest.TestCase):
         self.lab.report(1, dict(self.lab.directive(1)["start"], state="completed"))
         self.assertNotEqual(446, self.fail("missing")["fix_report_id"])
 
+    def test_existing_manual_report_receives_evidence_while_building(self):
+        self.conn.execute("INSERT INTO app_feedback_reports(id,user_id,title,raw_feedback,status) "
+                          "VALUES (84,1,'Missing setup for ask_cpu_floor','Repair Lab setup','in_progress')")
+        self.conn.execute("INSERT INTO dieter_chat_builds(chat_id,user_id,report_id,status,created_at) "
+                          "VALUES (1,1,84,'working',900)")
+        self.db._commit()
+        run = self.fail()
+        self.assertEqual(84, run["fix_report_id"])
+        self.assertEqual(1, len(self.studio.reports()))
+        self.assertIn(run["id"], self.conn.execute(
+            "SELECT note FROM studio_deferred_notes WHERE report_id=84").fetchone()[0])
+        self.conn.execute("UPDATE dieter_chat_builds SET status='replied',github_pr=42,"
+                          "github_pr_state='merged',github_merge_sha=? WHERE report_id=84", (SHA,))
+        self.db._commit()
+        self.studio.set_status(84, "done")
+        with patch.object(merges, "pull", return_value={"merged_at": "1970-01-01T00:20:00Z",
+                                                       "merge_commit_sha": SHA}):
+            self.refresh().assert_called_once()
+        self.assertEqual("ask_cpu_floor", self.lab.directive(1)["start"]["recipe"])
+
     def test_owner_cause_pause_stop_and_approval_gates(self):
         first = self.fail()["fix_report_id"]
         self.start(2)
