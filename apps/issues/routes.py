@@ -609,9 +609,13 @@ def claude_state(report):
     from core.chat import routes as chat_routes
     from core.chat.store import NotFound
 
+    from core.chat import project_steps
+
     blocked = list(report.get("blocked_by") or [])
     approval = chat_routes.builds().report_eligibility(report["id"])
-    state = {"missing": chat_builds.ready(), "startable": report["status"] in STARTABLE and not blocked,
+    linked = project_steps.link(chat_routes.builds(), report["id"]) is not None
+    state = {"missing": chat_builds.ready(), "linked": linked,
+             "startable": report["status"] in STARTABLE and not blocked and not linked,
              "blocked_by": blocked, "pending_approval": approval["pending_approval"],
              "chat_id": None, "build": None}
     chat_id = _chat_id(report)
@@ -678,6 +682,8 @@ def start_report(report_id, chained=False, idle=False):
         return {"started": False, "queued": False, "chat_id": state["chat_id"],
                 "pending_approval": state["pending_approval"],
                 "say": f"It waits for Curtis's approval ({kinds}) before a build can start."}
+    if state.get("linked"):
+        return {"started": False, "chat_id": state["chat_id"], "say": "Use Start this step on the linked report."}
     if not state["startable"]:
         return {"started": False, "chat_id": state["chat_id"],
                 "say": f"It's {report['status_label']}: Start now is for reports that are New or In progress."}
@@ -744,7 +750,7 @@ def ready_reports():
         if r["status"] not in STARTABLE or r["blocked_by"]:
             continue
         state = claude_state(r)
-        if state.get("pending_approval"):
+        if state.get("linked") or state.get("pending_approval"):
             continue
         build = state["build"]
         if build and (build["running"] or build["status"] == "queued"):
@@ -1382,6 +1388,48 @@ def studio_stop_build(request: Request, report_id: int, then: str = Form(""), bu
     return RedirectResponse(url=BERTHA if then == "bertha" else f"{BASE}/{report_id}", status_code=303)
 
 
+@router.post(BASE + "/{report_id}/project-step")
+def studio_project_step(request: Request, report_id: int, operation: List[str] = Form(...),
+                        selection: List[str] = Form([]), previous: List[str] = Form([])):
+    from core.chat import project_steps, routes as chat_routes
+
+    admin(request)
+    require_report(report_id)
+    builds = chat_routes.builds()
+    if operation == ["start"] and len(previous) == 1 and not selection:
+        problem = project_steps.start(builds, report_id, previous[0])
+    elif operation == ["link"] and len(selection) == 1 and not previous:
+        problem = project_steps.change(builds, report_id, "", selection[0])
+    elif operation == ["unlink"] and len(previous) == 1 and not selection:
+        problem = project_steps.change(builds, report_id, previous[0], "")
+    else:
+        problem = project_steps.STALE
+    suffix = "?step_problem=" + quote(problem) if problem else ""
+    return RedirectResponse(url=f"{BASE}/{report_id}{suffix}", status_code=303)
+
+
+def _step_panel(report_id):
+    from core.chat import project_steps, routes as chat_routes
+
+    builds = chat_routes.builds()
+    saved = project_steps.link(builds, report_id)
+    uid = _user_id()
+    if not saved:
+        return {"choices": project_steps.choices(builds, report_id, uid)}
+    if saved["user_id"] != uid or not builds._conn().execute(
+            "SELECT 1 FROM app_feedback_reports WHERE id=? AND user_id=?", (report_id, uid)).fetchone():
+        return {"problem": project_steps.STALE}
+    key = saved["step_key"]
+    item = project_steps.resolve(builds, report_id, uid, key)
+    build = builds._conn().execute(
+        "SELECT * FROM dieter_chat_builds WHERE user_id=? AND private_step_id=?",
+        (uid, saved["step_id"])).fetchone()
+    if build and build["status"] == "queued" and not project_steps.verified(builds, dict(build)):
+        return {"key": key, "target": item, "build": build,
+                "problem": "This step can no longer start. Check the link and approvals, or stop it in the conversation."}
+    return {"key": key, "target": item, "build": build, "problem": "" if item else project_steps.STALE}
+
+
 @router.get(BASE + "/{report_id}")
 def studio_report(request: Request, report_id: int):
     admin(request)
@@ -1394,6 +1442,8 @@ def studio_report(request: Request, report_id: int):
         errors.record("/apps/issues (start now)", exc)
         claude = None
     return render("studio_report.html", request, report=report, claude=claude,
+                  step_problem=request.query_params.get("step_problem", "")[:160],
+                  step_panel=_step_panel(report_id) if claude else None,
                   build_stops=store().build_stops(report_id, _user_id()),
                   questions=store().questions(report_id), priorities=PRIORITIES,
                   pictures=store().pictures(report_id), regression=store().regression(report_id))
