@@ -133,7 +133,7 @@ def _num(v):
     return "" if v is None or not math.isfinite(v) else round(v, 6)
 
 
-def write_exports(out, names, frame_rows, region_rows, card):
+def write_exports(out, names, frame_rows, region_rows, card, calibration_cards=None):
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "frame_errors.csv"), "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -143,10 +143,24 @@ def write_exports(out, names, frame_rows, region_rows, card):
         w = csv.writer(f)
         w.writerow(REGION_HEADER)
         w.writerows(region_rows)
-    write_json(Path(out) / "scorecard.json", clean_card(card))
+    result = clean_card(card)
+    if calibration_cards:
+        # Each radius was cleaned separately in sweep. Keep the shared 12-row limit
+        # for ordinary cards and append only the fixed baseline grid for Lab.
+        for radius in calibrate_eval.RADII:
+            for method in ("Raw", *BASELINES):
+                result[f"r{radius}-{method}"] = calibration_cards[radius][method]
+    write_json(Path(out) / "scorecard.json", result)
+    return result
 
 
-def format_scorecard(card):
+def format_scorecard(card, calibration=False):
+    if calibration:
+        fields = ("active_cells", "cells", "silent_regions", "false_activity_rate", "threshold", "shifted_rate")
+        lines = ["method " + " ".join(fields)]
+        for name, row in card.items():
+            lines.append(name + " " + " ".join(str(row[key]) for key in fields))
+        return "\n".join(lines)
     cols = ["mse", "psnr", "dff_snr_gain", "amplitude_ratio", "abs_peak_shift",
             "trace_correlation", "spike_correlation", "false_activity_rate", "quiet_snr_gain"]
     lines = ["method".ljust(10) + "".join(c[:14].rjust(16) for c in cols)]
@@ -277,17 +291,17 @@ def evaluate(frames, test, nets, rois, truth, out, args):
         del rows
     if truth is not None:
         movies["Truth"] = truth[test[0]:test[-1]+1]
-    stats, selected = calibrate_eval.sweep(movies, rois, out, args.alpha,
-                                            truth is not None, args.radius)
+    cards, selected = calibrate_eval.sweep(movies, rois, out, args.alpha,
+                                          truth is not None, args.radius)
     names, errors, regions, card = build_exports(frames, preds, test, rois, truth, selected)
     for name in ["Raw", *names]:
-        card.setdefault(name, {}).update(stats[name])
-    write_exports(out, names, errors, regions, card)
-    print(format_scorecard(card))
-    return clean_card(card)
+        card.setdefault(name, {}).update(cards[args.radius][name])
+    result = write_exports(out, names, errors, regions, card, cards if args.calibration else None)
+    print(format_scorecard(result if args.calibration else card, args.calibration))
+    return result
 
 
-def main(argv=None):
+def main(argv=None, *, calibration=False):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     src = p.add_mutually_exclusive_group()
     src.add_argument("--movie", help="a .npy (frames, y, x) or .tif recording")
@@ -312,6 +326,7 @@ def main(argv=None):
     p.add_argument("--alpha", type=float, default=.7)
     p.add_argument("--radius", type=int, choices=calibrate_eval.RADII, default=3)
     args = p.parse_args(argv)
+    args.calibration = calibration
     deep = args.preset == "support_deep_sweep"
     if args.epochs is None:
         args.epochs = 10 if deep or args.preset == "v2_bakeoff" else 5
@@ -346,7 +361,8 @@ def main(argv=None):
         source = "synthetic"
     else:
         args.movie = args.movie or os.getenv("DIETER_CALCIUM_P4_MOVIE")
-        args.movies_dir = args.movies_dir or os.getenv("DIETER_CALCIUM_MOVIES_DIR")
+        if not calibration:
+            args.movies_dir = args.movies_dir or os.getenv("DIETER_CALCIUM_MOVIES_DIR")
         if not args.movie and not args.movies_dir:
             p.error("Supply --synthetic, --movie or --movies-dir")
     if args.movies_dir:
