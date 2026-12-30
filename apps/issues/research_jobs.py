@@ -80,10 +80,18 @@ class Sample:
         return ""
 
 
+@dataclass(frozen=True)
+class ProcessEvidence:
+    """From a trusted local lookup, independent of the event being reported."""
+    attempt: str
+    identity: str  # PID and creation tick
+    exited: bool
+
+
 class Journal:
     """One private SQLite file shared by all local slots. Only takes a supplied Studio build."""
 
-    def __init__(self, path, *, binding, clearance, measure, clock=time.monotonic):
+    def __init__(self, path, *, binding, clearance, measure, inspect_process, clock=time.monotonic):
         # Trusted fixture adapters only. binding reads the currently authenticated
         # owner, device and unique pin independently of the measurement.
         self.binding = binding
@@ -91,6 +99,8 @@ class Journal:
         # this stage, or None on revocation, unmet dependencies or uncertainty.
         self.clearance = clearance
         self.measure = measure
+        # A bounded fixture lookup, never a network call or a process command.
+        self.inspect_process = inspect_process
         self.clock = clock
         self.db = sqlite3.connect(path, isolation_level="IMMEDIATE")
         self.db.row_factory = sqlite3.Row
@@ -120,13 +130,13 @@ class Journal:
     def _row(self, build):
         return self.db.execute("SELECT * FROM research WHERE build=?", (build,)).fetchone()
 
-    def _bound(self, spec):
+    def _bound(self, owner, device):
         identity = self.binding()
         return (type(identity) is tuple and len(identity) == 3 and positive(identity[0])
-                and identity == (spec.owner, spec.device, spec.device))
+                and identity == (owner, device, device))
 
     def _permission(self, spec, stage):
-        if not self._bound(spec):
+        if not self._bound(spec.owner, spec.device):
             return "device unavailable"
         approved = self.clearance(spec.build, STAGES[stage][0])
         if type(approved) is not Directive:
@@ -189,7 +199,7 @@ class Journal:
     def pending_reservation(self, spec, worker, revision):
         """Recover only pre-launch work. An uncertain start must stay fenced."""
         row = self._reserved(spec, worker, revision)
-        if row and self._bound(spec):
+        if row and self._bound(spec.owner, spec.device):
             return STAGES[row["stage"]], row["attempt"], row["resume"]
 
     def begin_launch(self, spec, worker, revision, reservation):
@@ -214,10 +224,40 @@ class Journal:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             pending = self._reserved(spec, worker, revision)
-            if not pending or pending["attempt"] != reservation or not self._bound(spec):
+            if not pending or pending["attempt"] != reservation or not self._bound(spec.owner, spec.device):
                 return False
             self.db.execute("UPDATE research SET state='cancelled',attempt='' WHERE build=?", (spec.build,))
             return True
+
+    def _verified_process(self, row, owner, device):
+        try:
+            if not self._bound(owner, device):
+                return None
+            evidence = self.inspect_process(row["attempt"])
+            if not self._bound(owner, device):
+                return None
+        except (OSError, ValueError):
+            return None
+        if (type(evidence) is ProcessEvidence and type(evidence.exited) is bool
+                and type(evidence.attempt) is str and evidence.attempt == row["attempt"]
+                and type(evidence.identity) is str
+                and re.fullmatch("[1-9][0-9]{0,19}:[1-9][0-9]{0,19}", evidence.identity)
+                and (not row["process"] or row["process"] == evidence.identity)):
+            return evidence
+
+    def reconcile(self, spec, worker, revision):
+        """Recover the existing attempt locally. Absence never proves a process exited."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self._matching(spec, worker, revision)
+            if not row or row["state"] not in ("starting", "running", "unknown"):
+                return None
+            evidence = self._verified_process(row, spec.owner, spec.device)
+            # Even a proven exit needs a separate, verified outcome before release.
+            self.db.execute("UPDATE research SET state=?,process=? WHERE build=?",
+                            ("running" if evidence and not evidence.exited else "unknown",
+                             evidence.identity if evidence else row["process"], spec.build))
+            return evidence
 
     def observe(self, build, worker, attempt, process, state, progress=0, output=""):
         """Fixture process identity is a PID and birth tick. Terminal events require verified exit."""
@@ -225,22 +265,29 @@ class Journal:
             self.db.execute("BEGIN IMMEDIATE")
             row = self._row(build)
             if (not row or row["state"] not in ("starting", "running", "unknown")
-                    or not attempt or row["attempt"] != attempt or json.loads(row["approved"])["worker"] != worker
+                    or type(attempt) is not str or not attempt or row["attempt"] != attempt
                     or type(progress) is not int or not 0 <= progress <= 100):
+                return False
+            approved = json.loads(row["approved"])
+            if approved["worker"] != worker:
+                return False
+            if state == "unknown":
+                if not self._bound(approved["owner"], approved["device"]):
+                    return False
+                self.db.execute("UPDATE research SET state='unknown' WHERE build=?", (build,))
+                return True
+            evidence = self._verified_process(row, approved["owner"], approved["device"])
+            if not evidence or type(process) is not str or evidence.identity != process:
                 return False
             stage = row["stage"]
             identity = row["process"]
             resume = row["resume"]
-            if state == "unknown":
-                progress = row["progress"]
-            elif not isinstance(process, str) or not re.fullmatch("[1-9][0-9]{0,19}:[1-9][0-9]{0,19}", process):
-                return False
-            elif identity and process != identity:
-                return False
-            elif state == "running":
+            if state == "running":
+                if evidence.exited:
+                    return False
                 identity = process
                 progress = max(progress, row["progress"])
-            elif not identity:
+            elif not identity or not evidence.exited:
                 return False
             elif state == "completed":
                 if output != STAGES[stage][3]:

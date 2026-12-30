@@ -110,3 +110,17 @@ Still required before live execution are verified idle coverage, an
 authenticated local source for clearance with revocation and expiry,
 recipe and input verification, and reconciliation of process identity and
 checkpoint provenance. The simulation alone cannot prove any of these.
+
+### Integration checkpoint for simulated restart recovery
+
+The local journal asks a trusted fixture for the launch token, PID, creation
+tick and exit evidence. It checks the paired owner and device around that
+lookup. A restart can recover the same attempt even before its first update.
+Missing evidence, a reused PID or a different token keeps the lane reserved.
+A confirmed exit still requires an outcome for that attempt before release.
+Process details and tokens stay out of Studio summaries.
+
+No live process lookup or control is connected. The live adapter must prove
+ownership independently of job reports and retain exit evidence across
+restarts. Checkpoint contents and recipe provenance still need verification
+before real work can resume. The GPU idle check remains a separate prerequisite.
