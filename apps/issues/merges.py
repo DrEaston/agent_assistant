@@ -113,7 +113,7 @@ def sync_pull(notify, user_id, number, request=_request):
                      _plain_words(pr), minutes=3, held=True, repo=REPO))
 
 
-def github_evidence(kind, value, number=None, request=_request):
+def github_evidence(kind, value, number=None, request=_request, *, merge_sha=None):
     """Read only for an outstanding notification, on the existing merge refresh or an explicit dismissal."""
     import re
     from datetime import datetime
@@ -131,9 +131,21 @@ def github_evidence(kind, value, number=None, request=_request):
             response = request("GET", "/actions/workflows/deploy.yml/runs",
                                params={"branch": "main", "status": "success", "per_page": 1})
             if response.status_code == 200:
-                return any(run.get("head_branch") == "main" and run.get("conclusion") == "success"
-                           and datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).timestamp() > value
-                           for run in response.json()["workflow_runs"])
+                for run in response.json()["workflow_runs"]:
+                    if run.get("head_branch") != "main" or run.get("conclusion") != "success":
+                        continue
+                    if datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).timestamp() <= value:
+                        continue
+                    if merge_sha is None:
+                        return True
+                    head = run.get("head_sha", "")
+                    if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (merge_sha, head)):
+                        return False
+                    if head == merge_sha:
+                        return True
+                    # A later deploy may include several merges. An unrelated green run is insufficient.
+                    compare = request("GET", f"/compare/{merge_sha}...{head}")
+                    return compare.status_code == 200 and compare.json().get("status") == "ahead"
     except (httpx.HTTPError, KeyError, TypeError, ValueError):
         pass
     return False

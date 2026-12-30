@@ -709,6 +709,7 @@ def lab_notebooks():
 
 
 def lab_store():
+    from apps.issues.lab_fixes import LabFixes
     from .lab_store import LabStore
     db = _setup["db"]
     if _lab.get("db") is not db:
@@ -719,6 +720,7 @@ def lab_store():
                 db,
                 note_callback=partial(_lab_note, db),
                 notebook_callback=partial(_lab_notebook, db),
+                fixes=LabFixes(db),
             ),
         )
     return _lab["store"]
