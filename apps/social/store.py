@@ -1,6 +1,5 @@
 """Social Studio persistence. Tables are created after database restore, on first use."""
 
-import json
 from datetime import timedelta
 
 from .clock import today
@@ -92,8 +91,9 @@ class SocialStore:
         row = self._conn().execute("SELECT * FROM social_drafts WHERE id=? AND user_id=?", (draft_id, user_id)).fetchone()
         return self._inflate(row) if row else None
 
-    def queue(self, user_id):
-        rows = self._conn().execute("SELECT * FROM social_drafts WHERE user_id=? ORDER BY week DESC, kind", (user_id,)).fetchall()
+    def queue(self, user_id, limit=-1):
+        rows = self._conn().execute("SELECT * FROM social_drafts WHERE user_id=? ORDER BY week DESC, kind LIMIT ?",
+                                    (user_id, limit)).fetchall()
         return [self._inflate(row) for row in rows]
 
     def pending_review(self, user_id):

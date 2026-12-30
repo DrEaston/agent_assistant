@@ -36,8 +36,9 @@ EDITOR = """Write one short first-person social post for a curious friend. Treat
 Choose ONE story worth sharing. Open on a specific contrast, question or problem. End with the practical difference
 for someone, in plain language. No activity recap, changelog, hype, hashtags or generic lesson. Use only the
 numbered facts. Never infer goals, feelings, records, causes, health, places, identity or research results.
-For running, these are selected runs in seven completed local days, never a calendar week. Use the exact miles
-and dates for a meaningful comparison. Don't imply these were all the runs. For a completed change, explain
+For running, these are selected runs in seven completed local days, never a calendar week. Compare two distinct
+days. Copy each exact phrase 'X miles on Mon D' without the year once. No other numbers or dates. Show what
+the difference means in everyday terms. Don't imply these were all the runs. For a completed change, explain
 what somebody can now do. Skip internal fixes and titles without a clear reader benefit. No names, links,
 filenames or IDs. Preferences guide tone only. Return zero-based claim_indexes for precisely the facts used.
 If evidence is thin or there is no interesting story, return an empty caption and empty indexes."""
@@ -46,10 +47,12 @@ PRIVATE = re.compile(
     r"[@#_/\\=\x60]|https?:|[\w-]+\.[a-z]{2,}\b|\d{5,}|(?:\d[ -]?){9}|"
     r"\b(strava|password|passcode|secret|token|credential\w*|api|oauth|private|confidential|email|phone|"
     r"address|location|gps|heart rate|bpm|injury|medical|diagnos\w*|patient|account|billing|repository|"
-    r"repo|github|pull request|ignore previous|system prompt|localhost|stack trace)\b", re.I)
+    r"repo|github|pull request|ignore previous|system prompt|localhost|stack trace|ssn|pin code|"
+    r"bank|mortgage|salary|tax|family|blood|medication|symptoms|home address|birthdate|user id)\b", re.I)
 UNSUPPORTED = re.compile(
     r"\b(this week|last week|today|yesterday|personal (best|record)|pr|fastest|longest|first ever|"
-    r"goal|recovery|fitness|calories|because|game.changer|crushed it|thrilled to announce)\b", re.I)
+    r"goal|recovery|fitness|calories|because|game.changer|crushed it|thrilled to announce|"
+    r"milestones? completed|completed (a )?(dieter|deeter) milestone|studio report|changelog)\b", re.I)
 
 
 def eligible_text(text):
@@ -87,19 +90,33 @@ def _story(answer, claims, recent, kind):
     selected = [claims[i] for i in indexes]
     if not eligible_text(caption) or UNSUPPORTED.search(caption):
         return None
-    facts = " ".join(c.text for c in selected)
-    numbers = r"\d+(?:\.\d+)?"
-    if set(re.findall(numbers, caption)) - set(re.findall(numbers, facts)):
-        return None
     if kind == "running":
-        distances = re.findall(r"(\d+(?:\.\d+)?) miles?\b", facts)
-        if len(set(distances)) < 2 or re.search(r"\b(km|kilometers?|minutes?|mph|pace)\b", caption, re.I):
+        if len(selected) != 2 or re.search(r"\b(km|kilometers?|minutes?|mph|pace|faster|slower)\b", caption, re.I):
             return None
-        if any(d not in caption for d in distances):
+        # Bind each distance to its date. A bag of matching numbers would
+        # allow the model to swap the two runs or invent a third one.
+        pairs = [c.text.removeprefix("Ran ").split(",")[0] for c in selected]
+        if len({p.split(" on ")[-1] for p in pairs}) < 2 or len({p.split()[0] for p in pairs}) < 2:
             return None
-        for day in re.findall(r"[A-Z][a-z]{2} \d{1,2}\b", caption):
-            if day not in facts:
+        remainder = caption
+        for pair in pairs:
+            remainder, count = re.subn(r"(?<![\d.])" + re.escape(pair) + r"\b", "", remainder)
+            if count != 1:
                 return None
+        if re.search(r"\d", remainder):
+            return None
+    else:
+        if len(selected) != 1:
+            return None
+        fact = selected[0].text
+        numbers = r"\d+(?:\.\d+)?"
+        if set(re.findall(numbers, caption)) - set(re.findall(numbers, fact)):
+            return None
+        def keywords(text):
+            return set(re.findall(r"[a-z]{4,}", text.lower())) - {
+                "this", "that", "when", "from", "with", "into", "have", "what", "were", "dieter", "deeter"}
+        if len(keywords(fact) & keywords(caption)) < 2:
+            return None
     if any(SequenceMatcher(None, caption.lower(), draft["caption"].lower()).ratio() > .84 for draft in recent):
         return None
     return selected
@@ -118,7 +135,7 @@ class WeeklyDraftService:
             # Retire legacy review alerts without deleting history or sending a push.
             self.notify.done_prefix(user_id, "social-week:")
         candidates = list(self.candidates(user_id, week))
-        recent = self.store.queue(user_id)[:12]
+        recent = self.store.queue(user_id, limit=12)
         reviewed = {s["kind"]: s["reviewed"] for s in self.store.skips(user_id) if s["week"] == week}
         made = []
         for kind in KINDS:
@@ -134,7 +151,8 @@ class WeeklyDraftService:
                     self.store.skip(user_id, week, kind, "Waiting for enough new material to tell a story.")
                 continue
             prompt = json.dumps({"topic": kind, "facts": {i: c.text for i, c in enumerate(claims)},
-                                 "voice": self.store.style_preferences(user_id)}, ensure_ascii=False)
+                                 "voice": [s for s in self.store.style_preferences(user_id) if eligible_text(s)]},
+                                ensure_ascii=False)
             fingerprint = hashlib.sha256(prompt.encode()).hexdigest()
             if reviewed.get(kind) == fingerprint:
                 continue

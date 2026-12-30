@@ -16,11 +16,11 @@ from database import Database
 
 
 RUNS = [
-    Candidate("running", "Ran 3.00 miles on May 5, 2026.", "coros", "/apps/trainer/run/12", "Training log"),
-    Candidate("running", "Ran 5.00 miles on May 8, 2026.", "zepp", "/apps/trainer/log", "Training log"),
+    Candidate("running", "Ran 3 miles on May 5, 2026.", "coros", "/apps/trainer/run/12", "Training log"),
+    Candidate("running", "Ran 5 miles on May 8, 2026.", "zepp", "/apps/trainer/log", "Training log"),
 ]
-RUN_ANSWER = {"caption": "My finish line moved. I went from 3.00 miles on May 5 "
-                         "to 5.00 miles on May 8.", "claim_indexes": [0, 1]}
+RUN_ANSWER = {"caption": "I ran 3 miles on May 5 and 5 miles on May 8. Where I stopped the first time, "
+                         "I was just over halfway through the second run.", "claim_indexes": [0, 1]}
 
 
 class SocialStoreTests(unittest.TestCase):
@@ -78,11 +78,11 @@ class SocialStoreTests(unittest.TestCase):
     def test_studio_237_weekly_generation_is_idempotent_provider_neutral_without_alerts(self):
         candidates = [
             *RUNS,
-            Candidate("milestone", "Completed a checked Dieter milestone.", "studio", "/studio/237", "Studio #237"),
+            Candidate("milestone", "Compare microscope images side by side", "studio", "/studio/237", "Studio #237"),
         ]
         provider = FakeProvider([
             RUN_ANSWER,
-            {"caption": "A sourced Dieter update.", "claim_indexes": [0]},
+            {"caption": "Spot the difference? I can put two microscope images side by side now.", "claim_indexes": [0]},
         ])
         notify = NotifyStore(self.db)
         service = WeeklyDraftService(self.store, provider, lambda _user, _week: candidates, notify)
@@ -176,7 +176,7 @@ class SocialStoreTests(unittest.TestCase):
         conn.execute(
             """INSERT INTO app_feedback_reports
                (title, raw_feedback, status, user_id, updated_at)
-               VALUES ('Shipped a Dieter improvement', 'test', 'done', 1, '2026-12-17 12:00:00'),
+               VALUES ('Show recipe adjustments beside the original', 'test', 'done', 1, '2026-12-17 12:00:00'),
                       ('Still being built', 'test', 'in_progress', 1, '2026-12-17 12:00:00')""")
         self.db._commit()
 
@@ -189,8 +189,8 @@ class SocialStoreTests(unittest.TestCase):
         self.assertTrue(all(candidate.source_url.startswith("/") for candidate in candidates))
 
         provider = FakeProvider([
-            {"caption": "I went from 3.11 miles on Dec 15 to 5.00 miles on Dec 16.", "claim_indexes": [1, 0]},
-            {"caption": "A sourced Dieter milestone.", "claim_indexes": [0]},
+            {"caption": "I went from 3.11 miles on Dec 15 to 5 miles on Dec 16.", "claim_indexes": [1, 0]},
+            {"caption": "How much did I change? I can see my recipe adjustments beside the original.", "claim_indexes": [0]},
         ])
         drafts = WeeklyDraftService(
             self.store, provider, WeeklyCandidates(self.db, today_fn=fixed_today)
@@ -228,10 +228,20 @@ class SocialStoreTests(unittest.TestCase):
                 [("1", "2026-01-01T06:59:59Z", 1000), ("2", "2026-01-01T07:00:00Z", 3218.688),
                  ("3", "2026-01-08T06:59:59Z", 8046.72), ("4", "2026-01-08T07:00:00Z", 9000)])
             facts = WeeklyCandidates(self.db, lambda: date(2026, 1, 8))(1, "2026-01-05")
-            self.assertEqual({"Ran 2.00 miles on Jan 1, 2026.", "Ran 5.00 miles on Jan 7, 2026."},
+            self.assertEqual({"Ran 2 miles on Jan 1, 2026.", "Ran 5 miles on Jan 7, 2026."},
                              {c.text for c in facts})
             self.assertIn("Jan 01, 2026", facts[0].source_label)
             self.assertIn("Jan 07, 2026", facts[0].source_label)
+
+    def test_studio_449_graphic_uses_actual_run_order_and_relative_distance(self):
+        from io import BytesIO
+        from PIL import Image
+
+        graphic = render_claim_graphic("Running", [r.text for r in reversed(RUNS)])
+        with Image.open(BytesIO(graphic)) as image:
+            self.assertEqual(image.getpixel((150, 498)), image.getpixel((600, 498)))
+            self.assertNotEqual(image.getpixel((800, 498)), image.getpixel((800, 788)))
+            self.assertEqual(image.getpixel((150, 498)), image.getpixel((800, 788)))
 
     def test_studio_449_skip_bad_or_duplicate_stories_without_repeat_calls(self):
         for index, answer in enumerate([
@@ -239,6 +249,7 @@ class SocialStoreTests(unittest.TestCase):
             dict(RUN_ANSWER, claim_indexes=[0]), dict(RUN_ANSWER, caption="This week " + RUN_ANSWER["caption"]),
             dict(RUN_ANSWER, caption="A personal record! " + RUN_ANSWER["caption"]),
             dict(RUN_ANSWER, caption="I ran 400 miles. " + RUN_ANSWER["caption"]),
+            dict(RUN_ANSWER, caption="I ran 5 miles on May 5 and 3 miles on May 8."),
             {"caption": "", "claim_indexes": []},
         ]):
             with self.subTest(answer=answer):
@@ -270,7 +281,8 @@ class SocialStoreTests(unittest.TestCase):
         self.assertTrue(facts[0].source_url.startswith("/apps/issues/"))
         facts.extend([Candidate("milestone", "Restricted", "strava", "/log", "Log"),
                       Candidate("milestone", "External", "project", "https://example.org", "Page")])
-        caption = "Spot the difference? I can put two microscope images side by side now."
+        caption = ("Which details changed between shots? I can put two microscope images side by side "
+                   "instead of flipping back and forth.")
         provider = FakeProvider([{"caption": caption, "claim_indexes": [0]}])
         service = WeeklyDraftService(self.store, provider, lambda *_: facts)
         draft, = service.run(1, "2026-05-04")

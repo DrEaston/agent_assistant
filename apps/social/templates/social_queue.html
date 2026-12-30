@@ -126,27 +126,25 @@
       const card = form.closest('article');
       const status = card.querySelector('[role="status"]');
       status.hidden = false;
+      const caption = card.querySelector('.post-caption').textContent;
+      try {
+        await navigator.clipboard.writeText(caption);
+      } catch {
+        const field = document.createElement('textarea');
+        field.readOnly = true;
+        field.value = caption;
+        status.textContent = 'Select and copy the caption here.';
+        status.append(field);
+        field.select();
+        return;
+      }
+      status.textContent = 'Caption copied. Nothing was published.';
       try {
         const response = await fetch(form.action, {method: 'POST'});
-        if (!response.ok || !response.headers.get('content-type')?.startsWith('text/plain')) {
-          status.textContent = 'Reload this page to check the latest draft.';
-          return;
-        }
-        const caption = await response.text();
-        try {
-          await navigator.clipboard.writeText(caption);
-          status.textContent = 'Caption copied. Nothing was published.';
-          card.querySelector('.tag').textContent = 'Copied';
-        } catch {
-          const field = document.createElement('textarea');
-          field.readOnly = true;
-          field.value = caption;
-          status.textContent = 'Select and copy the caption here.';
-          status.append(field);
-          field.select();
-        }
+        if (!response.ok || (await response.text()) !== caption) throw new Error();
+        card.querySelector('.tag').textContent = 'Copied';
       } catch {
-        status.textContent = 'Couldn’t load the caption. Please try again.';
+        status.textContent = 'Caption copied. Reload to check the latest saved draft.';
       }
     };
   }

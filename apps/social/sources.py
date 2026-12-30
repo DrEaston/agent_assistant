@@ -53,7 +53,11 @@ class WeeklyCandidates:
             run_id = row["external_id"] or ""
             url = (f"/apps/trainer/run/{run_id}" if source == "coros" and run_id.isalnum()
                    else f"/apps/trainer/log?year={day.year}")
-            text = f"Ran {miles:.2f} miles on {day:%b} {day.day}, {day.year}."
+            distance = f"{miles:.2f}".rstrip("0").rstrip(".")
+            if distance == "0":
+                continue
+            unit = "mile" if distance == "1" else "miles"
+            text = f"Ran {distance} {unit} on {day:%b} {day.day}, {day.year}."
             label = f"{source.upper()} · {start:%b %d, %Y} – {end - timedelta(days=1):%b %d, %Y}"
             candidates.append(Candidate("running", text, source, url, label))
         return candidates
