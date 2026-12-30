@@ -94,8 +94,7 @@ def run(opts, cases, dev):
         if name != "baseline":
             model = getattr(opts, name + "_model")
             label += " / " + model
-            local = Local(getattr(opts, name + "_url"), model,
-                          no_think=opts.manage_servers and model.lower().startswith("qwen3:"))
+            local = Local(getattr(opts, name + "_url"), model)
             router = Hybrid(local) if name == "b" else local
             if dev:
                 calibrate(local, dev)

@@ -57,8 +57,22 @@ def llama_files():
     return str(exe), str(weights)
 
 
+def reasoning_args(exe):
+    """Older servers still get the per-request no-thinking settings."""
+    try:
+        help_text = subprocess.run(
+            [exe, "--help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, timeout=10,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return ["--reasoning-budget", "0"] if b"--reasoning-budget" in help_text.split() else []
+
+
 def start_llama(opts):
     exe, weights = llama_files()
+    budget = reasoning_args(exe)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -66,7 +80,7 @@ def start_llama(opts):
     opts.a_model = "qwen3:8b"
     return subprocess.Popen(
         [exe, "-m", weights, "--host", "127.0.0.1", "--port", str(port),
-         "--alias", opts.a_model, "-ngl", "99", "-c", "4096", "--parallel", "1"],
+         "--alias", opts.a_model, "-ngl", "99", "-c", "4096", "--parallel", "1", *budget],
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
