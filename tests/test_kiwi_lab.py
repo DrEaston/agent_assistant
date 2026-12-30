@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from core.chat.lab_recipes import build_argv
 from scripts import lab_runner
-from scripts.ask_deeter_bakeoff import local_server, models, run_bakeoff, train_qlora_router
+from scripts.ask_deeter_bakeoff import local_server, models, preflight, run_bakeoff, train_qlora_router
 
 
 class KiwiLabTests(unittest.TestCase):
@@ -25,6 +25,53 @@ class KiwiLabTests(unittest.TestCase):
         env = patch.dict(os.environ, {k: "" for k in os.environ if k.startswith("DIETER_")})
         env.start()
         self.addCleanup(env.stop)
+
+    def test_gguf_lifecycle(self):
+        weights = self.out.with_suffix(".gguf")
+        weights.touch()
+        os.environ.update(DIETER_KIWI_GGUF=str(weights), DIETER_KIWI_LLAMA_SERVER=sys.executable)
+        with patch.object(local_server, "inventory") as inventory, patch.object(
+                subprocess, "Popen") as spawn, patch.object(local_server.time, "sleep"), patch.object(
+                run_bakeoff, "run") as run, contextlib.redirect_stderr(io.StringIO()):
+            proc = spawn.return_value
+            proc.poll.return_value = None
+            inventory.side_effect = [RuntimeError("loading"), {"qwen3:8b"}, ConnectionRefusedError()]
+            run_bakeoff.main(self.args)
+            cmd = spawn.call_args.args[0]
+            self.assertEqual(cmd[:5], [sys.executable, "-m", str(weights), "--host", "127.0.0.1"])
+            opts = run.call_args.args[0]
+            self.assertEqual(opts.a_url, "http://127.0.0.1:" + cmd[cmd.index("--port")+1] + "/v1")
+            self.assertEqual(opts.b_url, opts.a_url)
+            self.assertEqual(opts.b_model, opts.a_model)
+            proc.terminate.assert_called_once()
+            proc.wait.assert_called_once()
+            inventory.side_effect = [{"other"}, {"qwen3:8b"}, ConnectionRefusedError()]
+            run.side_effect = RuntimeError("scoring failed")
+            for _ in range(2):
+                with self.assertRaises(SystemExit):
+                    run_bakeoff.main(self.args)
+            self.assertEqual(proc.terminate.call_count, 3)
+            self.assertEqual(proc.wait.call_count, 3)
+
+    def test_local_preflight(self):
+        root = self.out.parent
+        os.environ.update(DIETER_LAB_PYTHON=str(self.out), DIETER_KIWI_CASES=str(self.out))
+        issues = " ".join(preflight.problems())
+        for key in ("DIETER_LAB_PYTHON", "DIETER_KIWI_CASES", "DIETER_KIWI_BASE"):
+            self.assertIn(key, issues)
+        for name in ("model.gguf", "tokenizer.json", "config.json"):
+            (root / name).touch()
+        (root / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"a": "one.safetensors"}}))
+        self.assertFalse(preflight.check_base(root))
+        (root / "one.safetensors").write_bytes(b"fixture")
+        os.environ.update(DIETER_KIWI_BASE=str(root), DIETER_KIWI_GGUF=str(root / "model.gguf"),
+                          DIETER_KIWI_LLAMA_SERVER=sys.executable, DIETER_KIWI_CASES="",
+                          DIETER_LAB_PYTHON=sys.executable)
+        with patch.object(subprocess, "run") as check:
+            check.return_value.returncode = 0
+            self.assertEqual(list(preflight.problems()), [])
+            self.assertEqual(check.call_args.args[0][-2:], ["--sweep", "--dry-run"])
+            self.assertEqual(check.call_args.kwargs["env"]["HF_HUB_OFFLINE"], "1")
 
     def test_managed_fallback_scores_and_releases(self):
         os.environ["DIETER_KIWI_A_MODEL"] = "fixture"
@@ -134,10 +181,11 @@ $env:DIETER_KIWI_A_MODEL = "fixture"
 $env:OTHER = 'skip'
 throw 'never execute me'
 """)
-        env = dict(os.environ, DIETER_KIWI_BASE="new's", LAUNCHER_TEST=str(self.out))
+        env = dict(os.environ, DIETER_KIWI_BASE="new's", DIETER_KIWI_GGUF="local.gguf", LAUNCHER_TEST=str(self.out))
         result = subprocess.check_output([shutil.which("pwsh") or "powershell", "-NoProfile", "-Command",
                                           function + "Get-LabAssignments $env:LAUNCHER_TEST"], env=env, text=True)
         self.assertIn("DIETER_KIWI_BASE = 'new''s'", result)
+        self.assertIn("DIETER_KIWI_GGUF = 'local.gguf'", result)
         self.assertIn("DIETER_KIWI_B_MODEL = 'it''s local'", result)
         self.assertIn("DIETER_KIWI_A_MODEL = 'fixture'", result)
         self.assertNotIn("OTHER", result)

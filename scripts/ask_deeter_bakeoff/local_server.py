@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import time
 
@@ -44,6 +45,32 @@ def start_ollama():
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def llama_files():
+    weights = Path(os.environ["DIETER_KIWI_GGUF"])
+    exe = os.getenv("DIETER_KIWI_LLAMA_SERVER") or shutil.which("llama-server")
+    for name, path in (("DIETER_KIWI_GGUF", weights), ("DIETER_KIWI_LLAMA_SERVER", exe)):
+        if (not path or str(path).startswith(("//", "\\\\")) or not Path(path).is_absolute()
+                or not Path(path).is_file()):
+            raise ValueError(f"Check local file for {name}")
+    if weights.suffix.lower() != ".gguf":
+        raise ValueError("Expected GGUF weights")
+    return str(exe), str(weights)
+
+
+def start_llama(opts):
+    exe, weights = llama_files()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    opts.a_url = f"http://127.0.0.1:{port}/v1"
+    opts.a_model = "qwen3:8b"
+    return subprocess.Popen(
+        [exe, "-m", weights, "--host", "127.0.0.1", "--port", str(port),
+         "--alias", opts.a_model, "-ngl", "99", "-c", "4096", "--parallel", "1"],
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def unload(server):
     conn = HTTPConnection(server.host, server.port, timeout=3)
     try:
@@ -62,22 +89,27 @@ def managed_servers(opts):
     proc = None
     used = []
     try:
-        try:
-            available = inventory(a)
-        except OSError:
-            if (a.host, a.port) != ("127.0.0.1", 11434):
-                raise RuntimeError("Configured local model server is unavailable") from None
-            proc = start_ollama()
-            deadline = time.monotonic() + 30
+        if os.getenv("DIETER_KIWI_GGUF"):
+            proc = start_llama(opts)
+            a = Local(opts.a_url, opts.a_model)
+        else:
+            try:
+                available = inventory(a)
+            except OSError:
+                if (a.host, a.port) != ("127.0.0.1", 11434):
+                    raise RuntimeError("Configured local model server is unavailable") from None
+                proc = start_ollama()
+        if proc is not None:
+            deadline = time.monotonic() + 120
             while proc.poll() is None and time.monotonic() < deadline:
                 time.sleep(.5)
                 try:
                     available = inventory(a)
                     break
-                except OSError:
+                except (OSError, RuntimeError):
                     continue
             else:
-                raise RuntimeError("Local Ollama did not start")
+                raise RuntimeError("Local model server did not start")
         if a.model not in available:
             raise RuntimeError("Choice A model is missing locally")
         if "a" in opts.models:
@@ -97,7 +129,10 @@ def managed_servers(opts):
                 with suppress(OSError, HTTPException):
                     unload(server)
         if proc is not None and proc.poll() is None:
-            kill_tree(proc)
+            if os.getenv("DIETER_KIWI_GGUF"):
+                proc.terminate()
+            else:
+                kill_tree(proc)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:

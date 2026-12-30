@@ -19,6 +19,20 @@ They contain prompts and reference labels.
 
 ## Compare on the GPU
 
+For the Lab recipe, set `DIETER_KIWI_GGUF` to the absolute path of the local
+Qwen3-8B-Q4_K_M.gguf and `DIETER_KIWI_LLAMA_SERVER` to the absolute path of
+llama-server (optional on PATH). Managed mode starts one loopback server
+for A and stops it after scoring. Without a specialist on B, the hybrid
+router uses that same server. Unset GGUF retains the Ollama workflow.
+
+Before queuing, run `python -m scripts.ask_deeter_bakeoff.preflight` from
+the runtime root under the companion account with the launcher's Lab
+environment. Use the research environment's python for `DIETER_LAB_PYTHON`.
+Leave `DIETER_KIWI_CASES` unset for the frozen splits. A stale override must
+be corrected in the launcher too. Set `DIETER_KIWI_BASE` to the separate
+local Hugging Face Qwen3-8B folder. Preflight checks files, imports and the
+sweep dry run without loading weights or testing GPU capacity.
+
 Start two trusted, offline, OpenAI-compatible servers with **already installed**
 weights and strict JSON schema support. Disable cloud routing, request logging
 and thinking mode. Use a local Ollama Qwen3 8B on port 11434 for A and a
