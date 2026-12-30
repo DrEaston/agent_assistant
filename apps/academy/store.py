@@ -41,6 +41,13 @@ class AcademyStore:
           xp INTEGER NOT NULL DEFAULT 0, skill_key TEXT NOT NULL DEFAULT '',
           payload TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
           UNIQUE(campaign_id, event_key));
+        CREATE TABLE IF NOT EXISTS academy_lesson_feedback (
+          id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, target_kind TEXT NOT NULL,
+          campaign_id INTEGER, skill_id INTEGER, evidence_id INTEGER,
+          class_slug TEXT NOT NULL DEFAULT '', assignment_slug TEXT NOT NULL DEFAULT '',
+          category TEXT NOT NULL DEFAULT 'other', summary TEXT NOT NULL,
+          what TEXT NOT NULL, done_when TEXT NOT NULL DEFAULT '',
+          report_id INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         """)
         self._add_columns(conn)
         return conn
@@ -311,3 +318,52 @@ class AcademyStore:
         result["coverage"] = sum(s["mastery"] >= s["target_mastery"] for s in result["skills"])
         result["rewards"] = self.reward_events(campaign_id)
         return result
+
+    def record_lesson_feedback(self, user_id, *, target_kind, summary, what, done_when="",
+                               category="other", campaign_id=None, skill_id=None, evidence_id=None,
+                               class_slug="", assignment_slug="", report_id=None):
+        """Persist owner-scoped Academy lesson improvement feedback linked to an executable Studio report."""
+        conn = self._conn()
+        cur = conn.execute(
+            """INSERT INTO academy_lesson_feedback
+               (user_id, target_kind, campaign_id, skill_id, evidence_id, class_slug, assignment_slug,
+                category, summary, what, done_when, report_id)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (int(user_id), self._clean_text(target_kind, 24) or "chapter",
+             int(campaign_id) if campaign_id is not None else None,
+             int(skill_id) if skill_id is not None else None,
+             int(evidence_id) if evidence_id is not None else None,
+             self._clean_text(class_slug, 80), self._clean_text(assignment_slug, 80),
+             self._clean_text(category, 32) or "other",
+             self._clean_text(summary, 160), self._clean_text(what, 4000),
+             self._clean_text(done_when, 2000),
+             int(report_id) if report_id is not None else None),
+        )
+        self.db._commit()
+        row = conn.execute("SELECT * FROM academy_lesson_feedback WHERE id=?", (cur.lastrowid,)).fetchone()
+        return dict(row)
+
+    def lesson_feedback_for(self, user_id, *, campaign_id=None, skill_id=None,
+                            class_slug="", assignment_slug="", limit=10):
+        """List owner-scoped lesson improvement entries (newest first) for one chapter or class assignment."""
+        conn = self._conn()
+        clauses = ["user_id=?"]
+        params = [int(user_id)]
+        if campaign_id is not None:
+            clauses.append("campaign_id=?")
+            params.append(int(campaign_id))
+        if skill_id is not None:
+            clauses.append("skill_id=?")
+            params.append(int(skill_id))
+        if class_slug:
+            clauses.append("class_slug=?")
+            params.append(str(class_slug).strip())
+        if assignment_slug:
+            clauses.append("assignment_slug=?")
+            params.append(str(assignment_slug).strip())
+        params.append(max(1, min(int(limit), 50)))
+        rows = conn.execute(
+            f"SELECT * FROM academy_lesson_feedback WHERE {' AND '.join(clauses)} ORDER BY id DESC LIMIT ?",
+            params,
+        ).fetchall()
+        return [dict(r) for r in rows]

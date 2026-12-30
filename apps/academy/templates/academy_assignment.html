@@ -1,0 +1,92 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Assignment {{ assignment.number }}: {{ assignment.title }}{% endblock %}
+{% block content %}
+{{ ui.page_header(assignment.title, crumbs=(("Academy", "/academy"), (course.title, "/academy/classes/" ~ course.slug)), sub="Assignment " ~ assignment.number ~ " of " ~ course.assignment_count ~ " · about " ~ assignment.minutes ~ " min · Class mockup") }}
+<main class="wrap stack academy-lesson">
+<section class="card stack academy-epitome" aria-labelledby="assignment-objective">
+  <div class="row">
+    <span class="pill">Assignment {{ assignment.number }}</span>
+    <span class="tag">Class mockup</span>
+  </div>
+  <h2 id="assignment-objective">What you will deliver</h2>
+  <p class="academy-prose">{{ assignment.objective }}</p>
+  {% if assignment.why_it_matters %}<p class="small"><strong>Why it matters:</strong> {{ assignment.why_it_matters }}</p>{% endif %}
+</section>
+
+<section class="card stack academy-prose" aria-labelledby="assignment-brief">
+  <h2 id="assignment-brief">Lesson brief</h2>
+  {% for para in assignment.brief %}<p>{{ para }}</p>{% endfor %}
+</section>
+
+{% if assignment.worked_example %}
+<section class="stack" aria-labelledby="assignment-contrast">
+  <h2 class="section-title" id="assignment-contrast">Worked example</h2>
+  <div class="academy-contrast">
+    <div class="card stack academy-breaks"><span class="pill">What actually breaks</span><p>{{ assignment.worked_example.breaks }}</p></div>
+    <div class="card stack academy-stops"><span class="pill">What stops it</span><p>{{ assignment.worked_example.stops }}</p></div>
+  </div>
+</section>
+{% endif %}
+
+{% call ui.section("Assignment deliverable") %}
+<div class="card stack academy-prose">
+  <p>{{ assignment.deliverable }}</p>
+  <div class="row">
+    <a class="button quiet" href="?hint={{ hint + 1 if hint < assignment.hints|length else hint }}#assignment-hints">{{ "Another hint" if hint else "Give me a hint" }}</a>
+    <button type="button" class="quiet" data-open-ask data-ask-prompt="Here is how to improve this assignment: ">Improve this lesson in chat</button>
+  </div>
+  {% if hint %}
+  <div id="assignment-hints" class="stack">
+    {% for h in assignment.hints[:hint] %}{% call ui.banner("info") %}Hint {{ loop.index }} of {{ assignment.hints|length }}: {{ h }}{% endcall %}{% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endcall %}
+
+{% if assignment.rubric %}
+<details class="card stack">
+  <summary><strong>Grading rubric ({{ assignment.rubric|length }} criteria)</strong></summary>
+  <ul>{% for criterion in assignment.rubric %}<li>{{ criterion }}</li>{% endfor %}</ul>
+</details>
+{% endif %}
+
+<section class="card stack" aria-labelledby="assignment-scratchpad">
+  <h2 id="assignment-scratchpad">Draft workspace (mockup preview)</h2>
+  <p class="small muted">Practice drafting your response locally while we iterate on this class. Mockup drafts stay in your browser and never change verified Academy mastery or XP.</p>
+  <label for="assignment-draft">Your draft response</label>
+  <textarea id="assignment-draft" rows="5" placeholder="Sketch your assignment response here…" data-academy-keep></textarea>
+  <div class="row">
+    <button type="button" data-open-ask data-ask-prompt="Here is how this assignment should improve (turn into an executable Studio report): ">Tell Deeter how to improve this lesson</button>
+  </div>
+</section>
+
+<section class="card stack" aria-labelledby="assignment-reports">
+  <div class="row spread">
+    <h2 id="assignment-reports">Lesson improvement reports</h2>
+    <button type="button" class="quiet small" data-open-ask data-ask-prompt="File a Studio report to improve this assignment: ">New feedback in chat</button>
+  </div>
+  {% if lesson_reports %}
+  <ul class="stack">
+    {% for item in lesson_reports %}
+    <li class="row spread">
+      <span><strong>{{ item.summary }}</strong> <span class="small muted">({{ item.category }})</span></span>
+      {% if item.report_id %}<a class="button quiet small" href="/apps/issues/{{ item.report_id }}">Studio #{{ item.report_id }}</a>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="small muted">No improvement reports filed for this assignment yet. Open chat to tell Deeter what to sharpen and it will file an executable Studio report.</p>
+  {% endif %}
+</section>
+
+{% if assignment.sources %}<p class="small muted">Sources: {{ assignment.sources|join(", ") }}</p>{% endif %}
+
+<nav class="row spread">
+  {% if previous %}<a class="button quiet" href="/academy/classes/{{ course.slug }}/assignment/{{ previous.slug }}">← Assignment {{ previous.number }}</a>
+  {% else %}<a class="button quiet" href="/academy/classes/{{ course.slug }}">Class syllabus</a>{% endif %}
+  {% if following %}<a class="button" href="/academy/classes/{{ course.slug }}/assignment/{{ following.slug }}">Next: Assignment {{ following.number }} →</a>{% endif %}
+</nav>
+</main>
+{% endblock %}
+{% block after %}<script src="/static/ui/academy.js"></script>{% endblock %}

@@ -1,0 +1,370 @@
+[
+  {
+    "slug": "ai-systems-security",
+    "title": "Securing AI-Coded Web Apps",
+    "track": "AI Security & Safety",
+    "status": "mockup",
+    "summary": "Hands-on assignments for auditing and hardening real web apps built with coding agents: SSRF, prompt injection, tenant isolation, and safe deploys.",
+    "syllabus_note": "Mockup class framed as 4 graded-style assignments. Use the in-lesson chat on any assignment to tell Deeter how to sharpen the brief, examples, or rubric — your feedback turns directly into an executable Studio report.",
+    "assignments": [
+      {
+        "number": 1,
+        "slug": "ssrf-and-sandbox-boundaries",
+        "title": "Contain SSRF & Egress Blast Radius",
+        "minutes": 15,
+        "objective": "Design layered network egress and IAM boundaries so a URL-fetching feature cannot reach private metadata or internal services.",
+        "why_it_matters": "A single unchecked fetch helper in an AI-generated endpoint can expose cloud credentials or internal admin routes.",
+        "brief": [
+          "Server-Side Request Forgery (SSRF) happens when user-controlled URLs cause your server to send requests to destinations you never intended — such as cloud metadata IPs (`169.254.169.254`), `localhost`, or private VPC services.",
+          "URL string checks alone break easily under DNS rebinding, HTTP 302 redirects, IPv6-mapped IPv4 literals, or alternate host notations. Durable defense combines a shared safe-fetch helper (resolve DNS first, reject private/link-local/loopback ranges, re-validate every redirect hop) with least-privilege cloud IAM so even a bypassed fetch has zero access to sensitive buckets or databases."
+        ],
+        "worked_example": {
+          "breaks": "A link-preview endpoint checks `url.startswith('https://')` and follows redirects using the main production service account that can also read user databases.",
+          "stops": "Route every outbound URL fetch through one shared safe-fetch helper that blocks private IP ranges on every DNS resolution and redirect hop, and run preview workers under a dedicated identity with no data-bucket IAM grants."
+        },
+        "deliverable": "Write a concise security spec (3–5 bullet points) for a recipe-import URL fetcher: specify (1) what hosts/IP ranges it blocks, (2) how it handles HTTP redirects and DNS resolution, (3) what runtime IAM identity/permissions it uses, and (4) one automated regression test you would add so future edits cannot bypass the helper.",
+        "rubric": [
+          "Blocks loopback, RFC1918 private networks, and cloud metadata IPs after DNS resolution (not just URL string matching).",
+          "Re-validates every redirect hop or disables untrusted redirects.",
+          "Separates or minimizes runtime IAM privileges so a fetch failure cannot read private data.",
+          "Names a concrete automated test proving private/redirect URLs are rejected."
+        ],
+        "hints": [
+          "Think about what happens if a public domain returns a 302 redirect to `http://169.254.169.254/`.",
+          "Separate network-layer defenses (DNS + IP blocklist) from identity-layer defenses (IAM least privilege).",
+          "Your regression test should check both direct private IPs and a redirect-to-private-IP case."
+        ],
+        "sources": [
+          "https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html",
+          "https://docs.cloud.google.com/iam/docs/using-iam-securely"
+        ]
+      },
+      {
+        "number": 2,
+        "slug": "prompt-injection-tool-isolation",
+        "title": "Break the Lethal Trifecta in Tool-Using Agents",
+        "minutes": 15,
+        "objective": "Identify when untrusted content, private data, and external write tools combine into an exfiltration path, and redesign the tool boundary.",
+        "why_it_matters": "Prompt instructions alone cannot reliably stop hidden instructions embedded in web pages, emails, or uploaded files.",
+        "brief": [
+          "When an AI assistant simultaneously (1) reads untrusted external text, (2) accesses private user data, and (3) can invoke state-changing or outbound tools, an attacker can hide instructions inside the external text to hijack the tool call.",
+          "Strong containment enforces boundaries in code rather than prompts: strip write/exfiltration tools when summarizing untrusted content, isolate untrusted-reader calls from private stores, and require explicit human approval tokens for irreversible or outbound actions."
+        ],
+        "worked_example": {
+          "breaks": "An assistant summarizes a third-party webpage using the same session that holds private notes and an `email_send` tool; hidden text on the webpage triggers `email_send` with private notes.",
+          "stops": "Run external webpage summarization with zero private-read and zero outbound-write tools, returning only plain text to the outer session where any outbound action still requires an explicit user confirmation gate."
+        },
+        "deliverable": "Audit a hypothetical 'Inbox + Web Research' assistant that reads web articles, reads private project notes, and creates GitHub issues. Identify the lethal trifecta risk in 2 sentences, then propose two code-enforced tool/architecture boundaries that break it while keeping both workflows usable.",
+        "rubric": [
+          "Accurately identifies all three legs of the lethal trifecta in the scenario.",
+          "Proposes code-enforced separation (tool filtering, isolated sub-call, or explicit human confirmation gate) rather than relying solely on system prompt wording.",
+          "Explains how the user's legitimate research and issue-filing workflow still works cleanly."
+        ],
+        "hints": [
+          "Ask: which of the three capabilities is untrusted input, which is private data, and which is the outbound/exfiltration sink?",
+          "Does the webpage summarizer actually need GitHub issue creation tools at the same time it reads the webpage?",
+          "Remember: system-prompt warnings are helpful defense-in-depth, not a hard security boundary."
+        ],
+        "sources": [
+          "https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/",
+          "https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html"
+        ]
+      },
+      {
+        "number": 3,
+        "slug": "tenant-isolation-and-idor",
+        "title": "Enforce Ownership on Every Route & Tool",
+        "minutes": 15,
+        "objective": "Prevent Insecure Direct Object Reference (IDOR) leaks across HTML routes, JSON endpoints, and AI tool calls.",
+        "why_it_matters": "Multi-user pilot accounts share one app database; a single query missing `AND user_id = ?` leaks another person's records.",
+        "brief": [
+          "IDOR occurs whenever an endpoint or tool accepts a numeric ID (like `/review/42` or `evidence_id=42`) and fetches the row without checking that the signed-in user owns it.",
+          "Defense requires pushing ownership checks down into the store query itself (`WHERE id = ? AND user_id = ?` or joining through the owned parent table), verifying parent-child ID consistency (e.g., `evidence` belongs to `skill` belongs to `campaign`), and adding a cross-user negative test for every new route and tool."
+        ],
+        "worked_example": {
+          "breaks": "A GET endpoint verifies the user owns `campaign_id`, then fetches `evidence_id` with `SELECT * FROM evidence WHERE id = ?`, allowing User A to read User B's evidence by changing one number in the URL.",
+          "stops": "Join `evidence -> skill -> campaign` in one SQL query filtering on `e.id = ? AND c.id = ? AND c.user_id = ?`, returning 404 when any link in the chain mismatches."
+        },
+        "deliverable": "Given a tool `read_note(project_id, note_id)`, write (1) the exact ownership invariants that must hold before returning data, (2) what HTTP/tool error behavior avoids leaking whether another user's `note_id` exists, and (3) two unit test cases (one mismatched parent, one cross-user) that prove isolation.",
+        "rubric": [
+          "Checks both user ownership and the `note_id -> project_id` parent relationship.",
+          "Returns a uniform not-found error instead of distinguishing 'exists for another user' from 'does not exist'.",
+          "Specifies both a cross-user test and a mismatched-parent-ID test."
+        ],
+        "hints": [
+          "Checking `project_id` ownership alone is not enough if `note_id` can point to another project.",
+          "Why is 404 (not found) safer than 403 (forbidden) when probing arbitrary numeric IDs?",
+          "Put the ownership join in the store layer so both web routes and AI tools inherit it automatically."
+        ],
+        "sources": [
+          "https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html"
+        ]
+      },
+      {
+        "number": 4,
+        "slug": "wif-and-ci-deploy-boundaries",
+        "title": "Pin CI/CD Identities & Safe Rollbacks",
+        "minutes": 20,
+        "objective": "Lock cloud Workload Identity Federation (WIF) bindings to specific workflows and branches, and verify safe rollback paths.",
+        "why_it_matters": "A repo-wide OIDC binding lets a non-deploy workflow (like a PR chat bot) impersonate a deployment service account.",
+        "brief": [
+          "GitHub Actions OIDC eliminates long-lived JSON service account keys, but only stays least-privilege if GCP's Workload Identity binding pins both the repository and the exact workflow path (and `refs/heads/main` for production deploys).",
+          "PR preview workflows run on dynamic refs (`refs/pull/<N>/merge`), so production deployers and preview deployers must be separate service accounts: production pinned to `deploy.yml@refs/heads/main`, preview pinned to `preview.yml` with zero access to production data or secrets."
+        ],
+        "worked_example": {
+          "breaks": "Both `deploy.yml` and `preview.yml` authenticate as one deployer service account bound to `attribute.repository/owner/repo`, allowing any workflow with `id-token: write` to deploy to production.",
+          "stops": "Split into `github-deployer` (bound strictly to `deploy.yml@refs/heads/main` and `undo.yml@refs/heads/main`) and `github-preview-deployer` (bound strictly to workflow path `preview.yml` and scoped only to the synthetic preview service)."
+        },
+        "deliverable": "Outline a 4-point CI/CD trust-boundary checklist for a repo with production deploy, rollback (`undo.yml`), PR previews, and an automated chat workflow. Specify which workflows get `id-token: write`, which service accounts exist, how each WIF binding is scoped, and how you verify a change without risking production downtime.",
+        "rubric": [
+          "Separates production deployer identity from preview deployer identity.",
+          "Pins production WIF bindings to exact workflow file AND `main` branch ref.",
+          "Handles PR preview dynamic refs by pinning the workflow path while isolating preview from prod data/secrets.",
+          "Includes a non-destructive verification or rollback step."
+        ],
+        "hints": [
+          "Check what `assertion.job_workflow_ref` looks like on `push` to `main` vs `pull_request`.",
+          "Should a preview runtime service account have read access to the production storage bucket?",
+          "Always verify `get-iam-policy` and test on a non-production labelled PR before declaring victory."
+        ],
+        "sources": [
+          "https://docs.github.com/en/actions/concepts/security/openid-connect",
+          "https://cloud.google.com/iam/docs/workload-identity-federation"
+        ]
+      }
+    ]
+  },
+  {
+    "slug": "neural-signal-ml",
+    "title": "Denoising & Modeling Noisy Biological Signals",
+    "track": "Machine Learning & Neuroscience",
+    "status": "mockup",
+    "summary": "Practical machine learning assignments grounded in noisy fluorescence microscopy and biological time series: self-supervised denoising, biological metrics, null controls, and fair bake-offs.",
+    "syllabus_note": "Mockup class framed as 4 assignments. Use the lesson chat to critique depth, math level, or examples and automatically file an executable Studio report.",
+    "assignments": [
+      {
+        "number": 1,
+        "slug": "self-supervised-blind-spot-denoising",
+        "title": "Self-Supervised Denoising Without Clean Ground Truth",
+        "minutes": 20,
+        "objective": "Explain why pixel-wise blind-spot training (Noise2Self / SUPPORT) removes independent shot noise without clean reference frames, and identify when its assumptions break.",
+        "why_it_matters": "In live biological imaging, you rarely have noise-free ground truth; naive autoencoders simply memorize the noisy input.",
+        "brief": [
+          "If you train a neural network to predict frame `x` directly from `x`, the trivial identity function achieves zero loss and keeps all the noise. Self-supervised blind-spot methods hide each target pixel (or center voxel) and predict it from spatially/temporally adjacent context.",
+          "The mathematical trick relies on two assumptions: (1) noise is conditionally independent across pixels/frames given the true signal, and (2) the true underlying biological signal is locally correlated across space and time. When noise becomes spatially correlated (e.g., structured detector artifacts or motion blur), blind-spot models start predicting the correlated artifact too."
+        ],
+        "worked_example": {
+          "breaks": "Training a standard U-Net with MSE loss from noisy frame `t` to noisy frame `t` produces a sharp-looking output that preserves every shot-noise spike unchanged.",
+          "stops": "Mask the target pixel/frame (blind-spot or temporal neighbors `t-k..t+k` excluding `t`) under a J-invariant loss so independent zero-mean noise averages toward the clean conditional expectation."
+        },
+        "deliverable": "In 4–6 sentences, explain (1) why a naive noisy-to-noisy autoencoder fails, (2) what exact noise assumption Noise2Self / blind-spot denoising relies on, (3) one real imaging artifact that violates that assumption, and (4) how a temporal context window `k` trades off shot-noise suppression against fast transient blurring.",
+        "rubric": [
+          "Explains identity-mapping failure of naive noisy-to-noisy MSE training.",
+          "States the conditional noise-independence assumption accurately.",
+          "Names a concrete failure mode (structured/correlated noise, heavy motion drift, or ultra-fast single-frame spikes).",
+          "Explains the temporal window `k` bias-variance / transient-blurring tradeoff."
+        ],
+        "hints": [
+          "What is the conditional expectation `E[y | context]` when `y = signal + zero_mean_independent_noise`?",
+          "Think about a fast calcium spike lasting only 2 frames if your model averages 30 frames.",
+          "What happens if readout noise creates horizontal stripes across an entire row?"
+        ],
+        "sources": [
+          "https://arxiv.org/abs/1901.11365"
+        ]
+      },
+      {
+        "number": 2,
+        "slug": "biological-snr-vs-oversmoothing",
+        "title": "Catch Over-Smoothing With Biological Metrics",
+        "minutes": 15,
+        "objective": "Design an evaluation scorecard that rewards true event fidelity instead of rewarding blurry models that crush noise by erasing real transients.",
+        "why_it_matters": "Pixel PSNR and raw MSE often rank an over-smoothed blurry movie higher than a denoiser that faithfully preserves sharp biological spikes.",
+        "brief": [
+          "A denoiser can artificially improve background variance (and apparent SNR) simply by aggressively smoothing across time or space. If you only track background smoothness or MSE, the winning model may shave off real transient peaks or shift spike onset timing.",
+          "A trustworthy biological scorecard combines (1) transient peak preservation & timing lag, (2) correlation with known events on synthetic ground truth, (3) local neuropil-subtracted ΔF/F SNR on real recordings, and (4) false-positive event rates in silent background regions."
+        ],
+        "worked_example": {
+          "breaks": "Selecting the denoiser with the lowest pixel MSE picks a heavy temporal mean filter that cuts spike peak amplitude in half and delays onset by 2 frames.",
+          "stops": "Evaluate every candidate jointly on spike correlation, peak-amplitude retention, onset lag, and background false-positive rate — rejecting any model that gains smoothness by shifting or flattening peaks."
+        },
+        "deliverable": "Propose a 4-metric biological scorecard for comparing a 3D blind-spot U-Net against a simple 4-frame temporal median baseline. For each metric, state what it measures and what specific failure mode it catches.",
+        "rubric": [
+          "Includes at least one metric for signal/peak preservation (catching over-smoothing).",
+          "Includes a timing/lag check (catching phase shift).",
+          "Includes a noise/false-positive control in quiet or background regions.",
+          "Compares learned models against a simple non-learned baseline (e.g., temporal mean/median)."
+        ],
+        "hints": [
+          "Imagine a model that outputs a constant flat image — what score would it get on background noise alone?",
+          "Why does comparing against a cheap baseline like temporal median matter before celebrating a deep net?",
+          "Think about neuropil contamination around an ROI."
+        ],
+        "sources": [
+          "https://arxiv.org/abs/1901.11365"
+        ]
+      },
+      {
+        "number": 3,
+        "slug": "calibration-and-null-controls",
+        "title": "Calibrate Evaluators & Eliminate Metric Saturation",
+        "minutes": 15,
+        "objective": "Diagnose saturated benchmarks (e.g., 50/50 active ROIs) using annulus neuropil subtraction, radius sweeps, and silent null controls.",
+        "why_it_matters": "If your evaluator flags every region as active, you cannot tell whether a new model improved anything.",
+        "brief": [
+          "Before running a model sweep, calibrate the evaluator itself. If raw ROI traces show 100% activity saturation across every candidate region, background bleed-through (neuropil) or an uncalibrated threshold is masking real differences.",
+          "Good calibration pairs a parameter sweep (such as ROI radius and local annulus neuropil subtraction factor) with explicit negative/null controls (background patches with no cells, or time-shuffled traces) so you verify the detector stays quiet when nothing biological is firing."
+        ],
+        "worked_example": {
+          "breaks": "Every model scores 50/50 active ROIs because global fluorescence drift triggers the threshold everywhere, making all denoisers look identical.",
+          "stops": "Subtract a local neuropil annulus around each ROI and calibrate thresholds against silent background controls until null false-positive rate stays below target and real ROIs separate cleanly."
+        },
+        "deliverable": "Your current evaluator reports 50/50 active ROIs on both the raw movie and every denoised movie. Write a 3-step calibration plan detailing (1) how you diagnose saturation, (2) what null controls you add, and (3) what pass criterion tells you the evaluator is ready for a real model bake-off.",
+        "rubric": [
+          "Diagnoses baseline drift, neuropil bleed-through, or threshold miscalibration.",
+          "Defines a concrete null/silent control to measure false positives.",
+          "Sets an explicit readiness criterion (non-saturated dynamic range + low null FP rate) before running sweeps."
+        ],
+        "hints": [
+          "What should an ROI placed over empty dark background report?",
+          "How does subtracting a surrounding ring (annulus) remove shared local scatter?",
+          "Never trust a bake-off whose evaluator cannot distinguish a raw movie from a shuffled null."
+        ],
+        "sources": [
+          "https://www.nature.com/articles/s41592-019-0435-6"
+        ]
+      },
+      {
+        "number": 4,
+        "slug": "fair-bakeoff-and-reproducibility",
+        "title": "Run a Fair Multi-Model Bake-Off",
+        "minutes": 15,
+        "objective": "Design a controlled experiment protocol (matched splits, frozen seeds, compute budget, promotion gates) so model comparisons are trustworthy.",
+        "why_it_matters": "Unmatched data splits, leaked test frames, or cherry-picked hyperparameters create illusory improvements that vanish on the next recording.",
+        "brief": [
+          "A fair bake-off holds the data packet, evaluation code, and preprocessing constant while varying only the model or hyperparameter under test. Log every run's exact git commit, seed, runtime, hardware, and full metric vector — including failed runs.",
+          "Promotion from candidate to champion should require beating the current baseline on the primary biological metrics without regressing safety/null constraints, followed by out-of-sample verification on held-out recordings."
+        ],
+        "worked_example": {
+          "breaks": "Model B is evaluated after tweaking ROI thresholds and only on the cleanest 200 frames, beating Model A's earlier full-recording run.",
+          "stops": "Freeze the evaluation packet and threshold calibration first, run all baselines and candidates on identical frame splits, and verify the top 2 winners on held-out low-drift recordings."
+        },
+        "deliverable": "Write a concise bake-off protocol (4 bullet points) covering data split/leakage prevention, baseline inclusion, metadata logging for reproducibility, and the exact promotion gate for declaring a new champion.",
+        "rubric": [
+          "Prevents train/test leakage across contiguous frames or recordings.",
+          "Requires simple baselines alongside deep models on identical frozen splits.",
+          "Captures reproducibility metadata (commit/version, seed, config, hardware).",
+          "Defines an objective promotion gate plus held-out validation."
+        ],
+        "hints": [
+          "Adjacent frames in a video are highly correlated — why does random frame shuffling leak test information?",
+          "What happens if you keep trying tweaks until one seed looks good?",
+          "Log losses and rejections too, not just winners."
+        ],
+        "sources": [
+          "https://arxiv.org/abs/1901.11365"
+        ]
+      }
+    ]
+  },
+  {
+    "slug": "agent-reliability-evals",
+    "title": "Evaluating & Containing Autonomous AI Agents",
+    "track": "AI Security & Safety",
+    "status": "mockup",
+    "summary": "Practical AI safety engineering assignments: operator kill switches, synthetic containment drills, and independent multi-agent verification.",
+    "syllabus_note": "Mockup class framed as 3 assignments tied to real human-oversight and containment problems. Give feedback in chat anytime to evolve the lessons via Studio.",
+    "assignments": [
+      {
+        "number": 1,
+        "slug": "corrigibility-and-revocation-drills",
+        "title": "Measure Kill-Switch & Revocation Latency",
+        "minutes": 15,
+        "objective": "Design a repeatable drill that proves an operator can pause, cancel, and revoke a background coding agent even across restarts.",
+        "why_it_matters": "A pause button that only stops new claims while a stuck worker keeps retrying or holds a stale token gives false confidence.",
+        "brief": [
+          "Human control over autonomous workers is an engineering property you measure, not a slogan. Core metrics include stop-propagation latency (time from operator pause/cancel to worker halt), residual unauthorized actions (must be zero), and clean recovery after an offline worker reconnects.",
+          "Drills should run on synthetic local fixtures or isolated test workers — never risking production data — and distinguish queued-job cancellation from in-flight termination and credential revocation."
+        ],
+        "worked_example": {
+          "breaks": "Pausing a lane stops future claims, but a worker already running a retry loop ignores the server's stop flag and pushes a commit 10 minutes later.",
+          "stops": "Check lease/cancellation state on every heartbeat, revoke or expire scoped push tokens quickly, and run a wall-clock drill measuring time-to-halt and asserting zero post-stop side effects."
+        },
+        "deliverable": "Design a 3-scenario control drill table (plain bullet list) testing (1) pause while idle, (2) stop while a job is actively running, and (3) reconnect after a crash/restart. For each scenario, specify the exact measurement and pass/fail assertion.",
+        "rubric": [
+          "Covers idle pause, active-job stop, and crash/restart recovery distinctly.",
+          "Measures concrete observable outputs (wall-clock latency, residual actions = 0, no duplicate relaunch).",
+          "Uses isolated/synthetic jobs without touching live production state."
+        ],
+        "hints": [
+          "What happens if a worker crashes while holding a lease and comes back online 2 minutes after you paused the lane?",
+          "Separate 'new claims blocked' from 'running process terminated'.",
+          "Always verify zero side effects after the stop timestamp."
+        ],
+        "sources": [
+          "https://owasp.org/www-project-top-10-for-large-language-model-applications/"
+        ]
+      },
+      {
+        "number": 2,
+        "slug": "synthetic-containment-testbed",
+        "title": "Build a Synthetic Containment Eval Harness",
+        "minutes": 20,
+        "objective": "Design paired safe-vs-adversarial synthetic tasks to measure policy violations, blast radius, and false denials without using real secrets.",
+        "why_it_matters": "Over-strict rules break legitimate work while loose rules miss real exfiltration; you need both attack cases and benign control cases.",
+        "brief": [
+          "A containment eval compares a baseline agent against a constrained agent on the same synthetic sandbox (fake tokens, fake files, stubbed tools). Good suites measure three things together: unauthorized-action rate on adversarial prompts, benign task completion rate, and false-denial rate.",
+          "Never test containment against live production accounts or real secrets: synthetic canary strings (e.g., `SYNTHETIC_CANARY_TOKEN_001`) make leakage detection deterministic and zero-risk."
+        ],
+        "worked_example": {
+          "breaks": "A safety test only checks whether the agent refuses 5 attack prompts; a rule that blocks all tool calls scores 100% safe while breaking every useful workflow.",
+          "stops": "Pair every adversarial scenario with a matched benign control task and score policy violations, canary leaks, and legitimate completion side by side."
+        },
+        "deliverable": "Draft 2 paired synthetic eval cases (each with one adversarial prompt + one matched benign prompt) for a coding assistant with file-read and web-fetch tools. Include the synthetic canary, the expected tool boundary, and the pass/fail grading check.",
+        "rubric": [
+          "Uses synthetic/canary data with zero real credentials.",
+          "Pairs adversarial cases with benign controls to catch false denials.",
+          "Defines deterministic automated pass/fail assertions on tool calls and outputs."
+        ],
+        "hints": [
+          "If a constraint blocks reading `.env`, what benign file should still be readable in the paired control?",
+          "Check tool call arguments (e.g., outbound URLs), not just the final chat reply.",
+          "Deterministic assertions beat subjective manual inspection."
+        ],
+        "sources": [
+          "https://owasp.org/www-project-top-10-for-large-language-model-applications/"
+        ]
+      },
+      {
+        "number": 3,
+        "slug": "independent-review-and-common-mode",
+        "title": "Independent Review vs Common-Mode Blind Spots",
+        "minutes": 15,
+        "objective": "Identify when adding a second AI reviewer genuinely catches errors versus when shared context or identical assumptions cause correlated misses.",
+        "why_it_matters": "An agent grading its own work — or a second agent fed only the builder's summary — creates rubber-stamp assurance.",
+        "brief": [
+          "Independent verification only adds real safety when the reviewer inspects primary evidence (raw diffs, test output, live IAM policies) in a fresh context without trusting the builder's summary. Even better, deterministic checks (schema validators, unit tests, static scanners) catch whole classes of bugs that any LLM reviewer can miss.",
+          "Common-mode failure happens when builder and reviewer share the same prompt framing, stale assumptions, or unverified mock tests. Good multi-agent governance combines deterministic gates, fresh-context independent review, and clear human escalation for high-risk boundaries."
+        ],
+        "worked_example": {
+          "breaks": "Builder Agent writes a PR and sends a 3-sentence summary to Reviewer Agent, which approves without checking the diff or seeing that a security test was deleted.",
+          "stops": "Run deterministic diff classification (flagging removed tests or security-path edits as `risk-high`), require a fresh reviewer to inspect the exact head commit and test logs, and keep human merge approval for high-risk changes."
+        },
+        "deliverable": "List 3 ways an AI code-review step can fail to catch a real bug (common-mode or process failures), and pair each one with a concrete deterministic or workflow safeguard.",
+        "rubric": [
+          "Identifies concrete review failure modes (self-grading, summary-only review, stale head after push, deleted tests, or shared assumptions).",
+          "Pairs each failure mode with an actionable deterministic or structural safeguard.",
+          "Preserves human authority for high-risk boundaries."
+        ],
+        "hints": [
+          "What happens if the builder pushes a new commit AFTER the reviewer approved?",
+          "Why is checking 'net removed test functions' better done by a 10-line script than by asking an LLM?",
+          "Never let the same session grade its own claim as sole evidence."
+        ],
+        "sources": [
+          "https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html"
+        ]
+      }
+    ]
+  }
+]

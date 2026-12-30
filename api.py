@@ -466,7 +466,28 @@ DATA_TOOLS = data_lookup.tools()
 STUDIO_TOOLS = studio_connector.tools()
 from core.chat import builds as build_audit  # noqa: E402
 from core.connector.tools import connector_app  # noqa: E402
-academy_connector.configure(db)
+def _file_studio_report_from_app(*, db, title, detail, area, source, priority, create, add_to=None, new_anyway=""):
+    """Shared glue letting any app's chat file an executable Studio report through Studio's intake without cross-app imports."""
+    from apps.issues import intake
+    from apps.issues.store import StudioStore
+
+    studio_store = StudioStore(db)
+    result = intake.file_request(
+        studio_store,
+        title=title,
+        detail=detail,
+        area=area,
+        source=source,
+        create=create,
+        add_to=add_to,
+        new_anyway=new_anyway,
+    )
+    if result.get("created") and priority and priority != "normal":
+        studio_store.set_order(result["report_id"], priority=priority)
+    return result
+
+
+academy_connector.configure(db, report_filer=_file_studio_report_from_app)
 ACADEMY_TOOLS = academy_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
 from core.notify import connector as notify_connector  # noqa: E402  (notify_me: any assistant pings him, Studio #199)
@@ -526,20 +547,26 @@ from core.connector.pages import Page  # noqa: E402
 from core.connector.tools import ToolError  # noqa: E402
 from apps.kitchen import recipe_changes as kitchen_recipe_changes  # noqa: E402
 
+from apps.academy import nav as academy_nav  # noqa: E402
+
 SITE_PAGES = [Page("today.home", "Today", "Dieter's home page: today across every app.", "/")]
 DIETER_CHAT = dieter_chat.ChatSetup(
-    toolsets=[KITCHEN_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS, MEDIA_TOOLS,
+    toolsets=[KITCHEN_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS, ACADEMY_TOOLS, MEDIA_TOOLS,
               STUDIO_TOOLS, DATA_TOOLS, MEMORY_TOOLS],
     page_lists=[SITE_PAGES, kitchen_nav.PAGES, assistant_nav.PAGES, logbook_connector.PAGES,
-                trainer_nav.PAGES, memory_connector.PAGES],
+                trainer_nav.PAGES, academy_nav.PAGES, memory_connector.PAGES],
     notes=[kitchen_connector.CHAT_NOTES, assistant_connector.CHAT_NOTES, logbook_connector.CHAT_NOTES,
-           trainer_connector.CHAT_NOTES, data_lookup.CHAT_NOTES, memory_connector.CHAT_NOTES],
+           trainer_connector.CHAT_NOTES, academy_connector.CHAT_NOTES, data_lookup.CHAT_NOTES, memory_connector.CHAT_NOTES],
     memory=memory_connector.context,
     savers=kitchen_connector.savers(),
     pending=kitchen_connector.pending,
-    # Media's saves need a picture attached: read-only here. (thanksgiving_ tools are gone: it's archived.)
-    offer=lambda schema: not schema["name"].startswith(("thanksgiving_", "media_"))
-    or schema.get("annotations", {}).get("readOnlyHint", False),
+    # Media's saves need a picture attached: read-only here. Academy chat offers only safe reads + lesson-improvement reporting.
+    offer=lambda schema: (
+        schema["name"] in academy_connector.CHAT_SAFE_TOOLS
+        if schema["name"].startswith("academy_")
+        else (not schema["name"].startswith(("thanksgiving_", "media_"))
+              or schema.get("annotations", {}).get("readOnlyHint", False))
+    ),
 )
 def dieter_chat_log(summary, said, page_url):
     """Dieter's chat was asked for something it can't do: a Studio report to review later."""
@@ -917,6 +944,7 @@ chat_routes.configure_repository_evidence(_development_repository_evidence)
 app.include_router(chat_routes.router)
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
+                     "/academy", "/apps/academy",
                      "/logbook", "/media", "/apps/studio", "/apps/issues", "/memory",
                      "/notifications", "/chat")
 app.include_router(connector_auth.router())

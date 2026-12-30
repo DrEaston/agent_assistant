@@ -36,6 +36,25 @@
   </div>
 </section>
 {% else %}{{ ui.empty("No reviewed campaigns yet.") }}{% endfor %}
+{% if classes %}
+<section class="stack" aria-labelledby="academy-classes-heading">
+  <h2 class="section-title" id="academy-classes-heading">Classes (assignment mockups)</h2>
+  <p class="small muted">Syllabus previews framed as structured assignments. Open any assignment and use the lesson chat to file executable Studio improvement reports.</p>
+  <div class="academy-grid">
+  {% for course in classes %}
+    <a class="card academy-card stack" href="/academy/classes/{{ course.slug }}">
+      <div class="row">
+        <span class="tag accent">{{ course.track }}</span>
+        <span class="tag">Mockup</span>
+      </div>
+      <strong>{{ course.title }}</strong>
+      <p class="small muted">{{ course.summary }}</p>
+      <p class="small muted">{{ course.assignment_count }} assignments · about {{ course.minutes }} min</p>
+    </a>
+  {% endfor %}
+  </div>
+</section>
+{% endif %}
 </main>
 {% endblock %}
 {% block after %}<script src="/static/ui/academy.js"></script>{% endblock %}

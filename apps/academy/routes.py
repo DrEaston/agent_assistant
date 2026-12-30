@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from database import get_current_user_id
-from . import presentation
+from . import classes as academy_classes, presentation
 from .manifest import APP as ACADEMY_APP
 from .store import AcademyStore
 
@@ -32,7 +32,24 @@ def academy_home(request: Request):
     uid = get_current_user_id()
     rows = store._conn().execute("SELECT id FROM academy_campaigns WHERE user_id=? AND status != 'archived' ORDER BY id", (uid,)).fetchall()
     data = presentation.catalog([store.campaign(uid, r["id"]) for r in rows])
-    return render("academy_home.html", request=request, **data)
+    return render("academy_home.html", request=request, classes=academy_classes.list_classes(), **data)
+
+@router.get("/academy/classes/{class_slug}", response_class=HTMLResponse)
+def academy_class(request: Request, class_slug: str):
+    course = academy_classes.get_class(class_slug)
+    if not course: raise HTTPException(404)
+    return render("academy_class.html", request=request, course=course)
+
+@router.get("/academy/classes/{class_slug}/assignment/{assignment_slug}", response_class=HTMLResponse)
+def academy_assignment(request: Request, class_slug: str, assignment_slug: str, hint: int = 0):
+    course, assignment, previous, following = academy_classes.get_assignment(class_slug, assignment_slug)
+    if not course or not assignment: raise HTTPException(404)
+    hints = assignment.get("hints") or []
+    hint = max(0, min(hint, len(hints)))
+    lesson_reports = store.lesson_feedback_for(get_current_user_id(), class_slug=course["slug"],
+                                               assignment_slug=assignment["slug"]) if store else []
+    return render("academy_assignment.html", request=request, course=course, assignment=assignment,
+                  previous=previous, following=following, hint=hint, lesson_reports=lesson_reports)
 
 @router.get("/academy/{campaign_id}", response_class=HTMLResponse)
 def academy_campaign(request: Request, campaign_id: int):
@@ -58,9 +75,10 @@ def academy_chapter(request: Request, campaign_id: int, skill_id: int, hint: int
     index = chapters.index(current)
     lesson = presentation.lesson_view(skill)
     hint = max(0, min(hint, len(lesson["hints"])))
+    lesson_reports = store.lesson_feedback_for(get_current_user_id(), campaign_id=campaign_id, skill_id=skill_id)
     return render("academy_quest.html", request=request, campaign=campaign, skill=skill, lesson=lesson, chapter=current,
                   previous=chapters[index - 1] if index else None, following=chapters[index + 1] if index + 1 < len(chapters) else None,
-                  total=len(chapters), hint=hint, simulation=bool(simulation))
+                  total=len(chapters), hint=hint, simulation=bool(simulation), lesson_reports=lesson_reports)
 
 @router.post("/academy/{campaign_id}/chapter/{skill_id}/evidence")
 @router.post("/apps/academy/{campaign_id}/quest/{skill_id}/evidence")

@@ -1,0 +1,42 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}{{ course.title }}{% endblock %}
+{% block content %}
+{{ ui.page_header(course.title, crumbs=(("Academy", "/academy"),), sub="Class mockup · " ~ course.assignment_count ~ " assignments · about " ~ course.minutes ~ " min") }}
+<main class="wrap stack">
+<section class="card stack" aria-labelledby="academy-class-brief">
+  <div class="row">
+    <span class="tag accent">{{ course.track }}</span>
+    <span class="tag">Class mockup</span>
+  </div>
+  <h2 id="academy-class-brief">Syllabus overview</h2>
+  <p class="academy-prose">{{ course.summary }}</p>
+  {% if course.syllabus_note %}<p class="small muted">{{ course.syllabus_note }}</p>{% endif %}
+  <div class="row">
+    {% if course.assignments %}<a class="button" href="/academy/classes/{{ course.slug }}/assignment/{{ course.assignments[0].slug }}">Start Assignment 1</a>{% endif %}
+    <button type="button" class="quiet" data-open-ask data-ask-prompt="Here is how to improve the {{ course.title }} class syllabus: ">Improve this class in chat</button>
+  </div>
+</section>
+{% call ui.section("Assignments") %}
+<ol class="skill-tree" aria-label="Assignments in order">
+{% for a in course.assignments %}
+<li class="skill-node active"><span class="skill-rail" aria-hidden="true"><span class="skill-dot"></span></span>
+  <div class="card stack grow">
+    <div class="row spread">
+      <strong>Assignment {{ a.number }}. {{ a.title }}</strong>
+      <span class="chip">~{{ a.minutes }} min</span>
+    </div>
+    <p class="small muted">{{ a.objective }}</p>
+    <p class="small">{{ a.why_it_matters }}</p>
+    <div class="row">
+      <a class="button" href="/academy/classes/{{ course.slug }}/assignment/{{ a.slug }}">Open assignment</a>
+      <span class="small muted">{{ a.rubric|length }} rubric checks</span>
+    </div>
+  </div>
+</li>
+{% endfor %}
+</ol>
+{% endcall %}
+</main>
+{% endblock %}
+{% block after %}<script src="/static/ui/academy.js"></script>{% endblock %}
