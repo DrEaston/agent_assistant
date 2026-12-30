@@ -19,17 +19,20 @@
   <div class="stack">
     <div><strong>{{ m.health|capitalize }}</strong> · {{ m.message }}</div>
     <div class="stat-grid small">
-      <div><strong>Dieter Codex worker</strong><br>{{ m.codex_seen }}</div>
-      <div><strong>Dieter Ask companion</strong><br>{{ companion.seen }}</div>
+      <div><strong>Codex worker</strong><br>{{ m.codex_seen }}</div>
+      <div><strong>Ask companion</strong><br>{{ companion.seen }}</div>
     </div>
   </div>
 {% endcall %}
 {% if said %}{% call ui.banner("ok") %}{{ said }}{% endcall %}{% endif %}
 {% if problem %}{% call ui.banner("warn") %}{{ problem }}{% endcall %}{% endif %}
 {% call ui.section("Hardware") %}
-  <div class="card stat-grid">
-    <div><div class="small muted">CPU / RAM</div>{{ lab.research.cpu }}</div>
-    <div><div class="small muted">GPU / VRAM</div>{{ lab.research.gpu }}</div>
+  <div class="card stack">
+    <div class="stat-grid">
+      <div><div class="small muted">CPU / RAM</div>{{ lab.research.cpu }}</div>
+      <div><div class="small muted">GPU / VRAM</div>{{ lab.research.gpu }}</div>
+    </div>
+    <div class="small muted">{% if lab.research.sample_age is defined %}Sampled {{ lab.research.sample_age }}s ago{% else %}No fresh hardware sample{% endif %}</div>
   </div>
 {% endcall %}
 {% call ui.section("Codex") %}
