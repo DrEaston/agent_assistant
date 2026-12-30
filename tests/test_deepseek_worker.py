@@ -138,6 +138,24 @@ class Offline(unittest.TestCase):
                       "deepseek-opencode.txt", "docker.exe -ErrorAction SilentlyContinue", "Write-Warning"):
             self.assertIn(token, script)
 
+    def test_installer_bootstraps_only_a_missing_build_token_reader(self):
+        script = Path("scripts/install_deepseek_worker.ps1").read_text()
+        self.assertLess(script.index("New-Item -ItemType Directory -Force $WorkerHome"), script.index("Copy-Item"))
+        before, bootstrap = script.split(r'if (-not (Test-Path -LiteralPath "$WorkerHome\read_token.ps1")) {')
+        bootstrap, after = bootstrap.split("\n}", 1)
+        self.assertLess(before.index("class DieterCredential"), before.index('Read("DieterOpenRouterKey")'))
+        self.assertLess(bootstrap.index('[DieterCredential]::Read("DieterBuildToken")'),
+                        bootstrap.index('Read-Host "Dieter build token" -AsSecureString'))
+        self.assertIn('if (-not $token.Length) { throw', bootstrap)
+        self.assertIn(r'$token | ConvertFrom-SecureString | Set-Content -LiteralPath "$WorkerHome\build_token.dpapi"',
+                      bootstrap)
+        self.assertIn(r'Get-Content -LiteralPath "$PSScriptRoot\build_token.dpapi" | ConvertTo-SecureString', bootstrap)
+        self.assertIn(r'Set-Content -LiteralPath "$WorkerHome\read_token.ps1"', bootstrap)
+        self.assertEqual(bootstrap.count("$token.Dispose()"), 2)
+        for item in ("DieterBuildToken", "build_token.dpapi", r"$WorkerHome\read_token.ps1"):
+            self.assertNotIn(item, before + after)
+        self.assertIn(r'$env:DIETER_BUILD_TOKEN = (& "$PSScriptRoot\read_token.ps1")', after)
+
     def test_effective_inference(self):
         os.environ["DIETER_DEEPSEEK_PROVIDER_ONLY"] = "us-one,us-two"
         with patch.object(worker, "request") as send:
