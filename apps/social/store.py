@@ -8,16 +8,19 @@ from .clock import today
 from core.sourced_drafts import Claim, DraftValidationError, validate_claims
 
 
-KINDS = {"running": "Running progress", "milestone": "Science / engineering / Deeter"}
+KINDS = {"running": "Running", "milestone": "What I’m building"}
 STATUSES = {"proposed", "editing", "approved", "copied", "rejected"}
 
 
 class SocialStore:
     def __init__(self, database):
         self.db = database
+        self._initialized = None
 
     def _conn(self):
         conn = self.db.connect()
+        if self._initialized is conn:
+            return conn
         conn.executescript("""
         CREATE TABLE IF NOT EXISTS social_drafts (
           id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, week TEXT NOT NULL, kind TEXT NOT NULL,
@@ -41,6 +44,9 @@ class SocialStore:
           id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, preference TEXT NOT NULL,
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(user_id, preference));
         """)
+        if "reviewed" not in {row[1] for row in conn.execute("PRAGMA table_info(social_skips)")}:
+            conn.execute("ALTER TABLE social_skips ADD COLUMN reviewed TEXT NOT NULL DEFAULT ''")
+        self._initialized = conn
         return conn
 
     @staticmethod
@@ -101,25 +107,31 @@ class SocialStore:
         return [dict(row) for row in self._conn().execute(
             "SELECT * FROM social_skips WHERE user_id=? ORDER BY week DESC, kind", (user_id,)).fetchall()]
 
-    def skip(self, user_id, week, kind, reason):
+    def skip(self, user_id, week, kind, reason, reviewed=""):
         if kind not in KINDS:
             raise DraftValidationError("Unknown draft type.")
         self._conn().execute(
-            "INSERT INTO social_skips(user_id,week,kind,reason) VALUES(?,?,?,?) "
-            "ON CONFLICT(user_id,week,kind) DO UPDATE SET reason=excluded.reason,created_at=CURRENT_TIMESTAMP",
-            (user_id, week, kind, str(reason).strip()))
+            "INSERT INTO social_skips(user_id,week,kind,reason,reviewed) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(user_id,week,kind) DO UPDATE SET reason=excluded.reason,reviewed=excluded.reviewed,"
+            "created_at=CURRENT_TIMESTAMP",
+            (user_id, week, kind, str(reason).strip(), reviewed))
         self.db._commit()
 
     def clear_skip(self, user_id, week, kind):
         self._conn().execute("DELETE FROM social_skips WHERE user_id=? AND week=? AND kind=?", (user_id, week, kind))
         self.db._commit()
 
-    def add_style_preference(self, user_id, preference):
+    def add_style_preference(self, user_id, preference, previous=None):
         preference = str(preference or "").strip()
         if not preference:
             raise DraftValidationError("A style preference is required.")
-        self._conn().execute("INSERT OR IGNORE INTO social_style_preferences(user_id,preference) VALUES(?,?)",
-                             (user_id, preference[:300]))
+        conn = self._conn()
+        if previous is None:
+            conn.execute("INSERT OR IGNORE INTO social_style_preferences(user_id,preference) VALUES(?,?)",
+                         (user_id, preference[:300]))
+        else:
+            conn.execute("UPDATE OR IGNORE social_style_preferences SET preference=? WHERE user_id=? AND preference=?",
+                         (preference[:300], user_id, previous))
         self.db._commit()
 
     def style_preferences(self, user_id):
