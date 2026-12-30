@@ -210,8 +210,9 @@ def fit(kind, frames, train, k, args, out, identity):
             # The missing centre frame is the blind spot. Keep every neighbouring pixel.
             idx = models.window_indices(int(t), k, len(frames))
             offsets = rng.choice(positions, size=batch_size, replace=False)
-            boxes = [np.s_[y:y + ps, x:x + ps] for y, x in zip(*divmod(offsets, w - ps + 1))]
-            inp = batch([np.stack([frames[i][box] for i in idx]) for box in boxes])
+            ys, xs = divmod(offsets, w - ps + 1)
+            boxes = [np.s_[y:y + ps, x:x + ps] for y, x in zip(ys, xs)]
+            inp = batch([frames[i][box] for box in boxes for i in idx]).reshape(batch_size, 1, 2 * k, ps, ps)
             target = batch([frames[t][box] for box in boxes])
             prev = inp[:, :, k - 1]
             pred = net(inp)
@@ -238,7 +239,7 @@ def fit(kind, frames, train, k, args, out, identity):
         h, w = movie.shape[1:]
         for t in test:
             idx = models.window_indices(t, k, len(movie))
-            x = batch([movie[idx]])
+            x = batch([movie[i] for i in idx]).reshape(1, 1, 2 * k, h, w)
             padded = torch.nn.functional.pad(x, (0, w % 2, 0, h % 2))
             result[t] = net(padded)[0, 0, :h, :w].cpu().numpy() * scale
         return result

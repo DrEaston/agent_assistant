@@ -121,6 +121,24 @@ class TorchModels(unittest.TestCase):
         self.assertEqual(pred.grad[2].item(), 0.)
         self.assertAlmostEqual(pred.grad[1].item(), 4 * pred.grad[0].item())
 
+    def test_patch_batches_keep_all_neighbours_and_shrink_for_tiny_frames(self):
+        import numpy as np
+        import torch
+        frames = np.arange(1, 6, dtype="float32")[:, None, None] * np.ones((5, 8, 8), dtype="float32")
+        args = SimpleNamespace(device="cpu", seed=0, epochs=1, lr=.001, batch_size=8,
+                               resume=False, loss="charbonnier_jump", temporal_weight=1.)
+        for args.patch, count in ((4, 8), (64, 1)):
+            net = models.BlindSpot3DUNet(2, 4)
+            windows = []
+            net.register_forward_pre_hook(lambda module, inputs: windows.append(inputs[0]))
+            with tempfile.TemporaryDirectory() as folder, patch.object(
+                    run_bakeoff.models, "BlindSpot3DUNet", return_value=net):
+                run_bakeoff.fit("SUPPORT", frames, [2], 2, args, Path(folder), "synthetic")
+            expected = torch.tensor([1., 2., 4., 5.]).view(1, 1, 4, 1, 1) / 3
+            self.assertEqual(len(windows), 1)
+            self.assertEqual(len(windows[0]), count)
+            torch.testing.assert_close(windows[0], expected.expand_as(windows[0]))
+
     def test_support_trains_on_intact_neighbours_and_preserves_wave_amplitude(self):
         import numpy as np
         import torch

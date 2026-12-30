@@ -29,7 +29,7 @@ FAMILIES = (
                  ("Baselines", "Mean4 and Median4", ("Mean4", "Median4"))),
      "columns": (("mse", "MSE"), ("psnr", "PSNR"), ("dff_snr_gain", "dF/F SNR"), ("abs_peak_shift", "Peak shift"),
                  ("amplitude_ratio", "Amplitude"), ("spike_correlation", "AR(1) spike corr"),
-                 ("false_activity_rate", "Silent false activity"), ("quiet_snr_gain", "Quiet SNR gain"))},
+                 ("false_activity_rate", "Silent false activity"))},
 )
 
 RECIPES = {
