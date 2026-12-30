@@ -58,10 +58,10 @@ class AskDeeterConversationTests(unittest.TestCase):
         client.cookies.set(self.api.SESSION_COOKIE_NAME, session)
         return client
 
-    def device_token(self, who=0):
+    def device_token(self, who=0, label="Ask Deeter test companion"):
         token = set_current_user_id(self.users[who])
         try:
-            return Repos(self.db).create_token("Ask Deeter test companion")
+            return Repos(self.db).create_token(label)
         finally:
             reset_current_user_id(token)
 
@@ -164,13 +164,31 @@ class AskDeeterConversationTests(unittest.TestCase):
             for invalid in (device, "dtr_unknown"):
                 self.assertEqual(401, routes.ask_companion_wait(body, f"Bearer {invalid}").status_code)
 
+    def test_simultaneous_lab_lookups_only_serve_the_paired_device(self):
+        paired = self.device_token(label="Bertha worker")
+        laptop = self.device_token()
+        body = {"models": ["gpt-test"], "evidence": "verified locally", "wait_seconds": 0, "lab_version": 2}
+        start = Barrier(2, timeout=5)
+
+        def lookup(lane, owner):
+            # Line up the reads after both devices have authenticated.
+            start.wait()
+            return self.api._conversation_companion_lane(lane, owner)
+
+        with mock.patch.object(routes, "_ask_companion", CompanionBroker()), \
+                mock.patch.object(routes, "_ask_companion_lanes", lookup), \
+                mock.patch.dict(routes._lab_versions), \
+                mock.patch.object(routes, "lab_store") as store, ThreadPoolExecutor(max_workers=2) as pool:
+            store.return_value.directive.side_effect = lambda *a, **kw: {"start": {"run": 42}}
+            for _ in range(10):
+                polls = [pool.submit(routes.ask_companion_wait, body, f"Bearer {token}")
+                         for token in (paired, laptop)]
+                self.assertEqual({"job": None, "lab": {"version": 2, "start": {"run": 42}}},
+                                 polls[0].result(timeout=5))
+                self.assertEqual({"job": None}, polls[1].result(timeout=5))
+
     def test_bertha_lane_is_pinned_to_its_device_and_reports_status(self):
-        from apps.assistant.repos import Repos as _Repos
-        tok = set_current_user_id(self.users[0])
-        try:
-            bertha_token = _Repos(self.db).create_token("Bertha worker")
-        finally:
-            reset_current_user_id(tok)
+        bertha_token = self.device_token(label="Bertha worker")
         laptop_token = self.device_token(0)
         bertha = self.api._conversation_companion_identity(f"Bearer {bertha_token}")
         laptop = self.api._conversation_companion_identity(f"Bearer {laptop_token}")
