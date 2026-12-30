@@ -120,7 +120,9 @@ def proposal(data, catalog):
 
 
 class Local:
-    def __init__(self, url, model, threshold=.8, *, no_think=False):
+    def __init__(self, url, model, threshold=.8, *, no_think=None):
+        if no_think is None:
+            no_think = bool(re.match(r"qwen3(?:[:\-]|$)", model.rsplit("/", 1)[-1], re.I))
         self.no_think = no_think
         u = urlsplit(url)
         if (u.scheme != "http" or u.hostname not in ("127.0.0.1", "::1", "localhost")
@@ -136,6 +138,7 @@ class Local:
                                             json_schema=dict(name="route", strict=True, schema=schema(catalog))))
         if self.no_think:
             payload["messages"][0]["content"] += "\n/no_think"
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         conn = HTTPConnection(self.host, self.port, timeout=120)
         try:
             conn.request("POST", "/v1/chat/completions", json.dumps(payload),
@@ -145,6 +148,8 @@ class Local:
                 raise RuntimeError(f"Local model HTTP {response.status}. Check model and schema support.")
             try:
                 content = json.loads(response.read())["choices"][0]["message"]["content"]
+                # Some servers leave the reasoning prefix in the content field.
+                content = re.sub(r"^\s*<think>.*?</think>", "", content, count=1, flags=re.DOTALL)
                 decoded = json.loads(content)
                 if raw:
                     return proposal(decoded, catalog)
