@@ -17,9 +17,7 @@ if (-not $launcher) { throw "Install opencode.exe or opencode.cmd, or set DIETER
 if (-not (Get-Command docker.exe -ErrorAction SilentlyContinue)) {
     Write-Warning "Docker is missing. Installation can continue, but builds stay idle until Docker and the approved test image are available."
 }
-if (-not (Test-Path -LiteralPath "$WorkerHome\read_token.ps1")) {
-    throw "Set up the Dieter build token helper before installing this worker."
-}
+New-Item -ItemType Directory -Force $WorkerHome | Out-Null
 Copy-Item "$PSScriptRoot\deepseek_build_worker.py" $WorkerHome -Force
 Copy-Item "$PSScriptRoot\check_public_files.py" $WorkerHome -Force
 if (-not ("DieterCredential" -as [type])) {
@@ -52,26 +50,47 @@ public static class DieterCredential {
                 if (c == 0) break;
                 key.AppendChar(c);
             }
-            return key;
+            if (key.Length > 0) return key;
+            key.Dispose();
+            return null;
         } finally { CredFree(ptr); }
     }
 }
 '@
 }
 $key = [DieterCredential]::Read("DieterOpenRouterKey")
-if (-not $key.Length) {
-    $key = Read-Host "Dedicated prepaid OpenRouter key" -AsSecureString
-}
-if (-not $key.Length) { throw "A key is required." }
 try {
-    $key | ConvertFrom-SecureString | Set-Content "$WorkerHome\openrouter.dpapi" -Encoding ASCII
+    if (-not $key.Length) {
+        $key = Read-Host "Dedicated prepaid OpenRouter key" -AsSecureString
+    }
+    if (-not $key.Length) { throw "A key is required." }
+    $key | ConvertFrom-SecureString | Set-Content -LiteralPath "$WorkerHome\openrouter.dpapi" -Encoding ASCII
 } finally {
-    $key.Dispose()
+    if ($null -ne $key) { $key.Dispose() }
 }
 @'
 $key = Get-Content "$PSScriptRoot\openrouter.dpapi" | ConvertTo-SecureString
 try { [System.Net.NetworkCredential]::new("", $key).Password } finally { $key.Dispose() }
 '@ | Set-Content "$WorkerHome\read_openrouter_key.ps1" -Encoding UTF8
+
+# A different worker may already provide the shared build token reader.
+if (-not (Test-Path -LiteralPath "$WorkerHome\read_token.ps1")) {
+    $token = [DieterCredential]::Read("DieterBuildToken")
+    try {
+        if (-not $token.Length) {
+            $token = Read-Host "Dieter build token" -AsSecureString
+        }
+        if (-not $token.Length) { throw "A Dieter build token is required." }
+        $token | ConvertFrom-SecureString | Set-Content -LiteralPath "$WorkerHome\build_token.dpapi" -Encoding ASCII
+    } finally {
+        if ($null -ne $token) { $token.Dispose() }
+    }
+    @'
+$token = Get-Content -LiteralPath "$PSScriptRoot\build_token.dpapi" | ConvertTo-SecureString
+try { [System.Net.NetworkCredential]::new("", $token).Password } finally { $token.Dispose() }
+'@ | Set-Content -LiteralPath "$WorkerHome\read_token.ps1" -Encoding UTF8
+}
+
 @'
 $ErrorActionPreference = "Stop"
 if (-not $env:DIETER_OPENCODE) { $env:DIETER_OPENCODE = Get-Content "$PSScriptRoot\deepseek-opencode.txt" }
