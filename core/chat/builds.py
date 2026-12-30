@@ -917,7 +917,7 @@ class Builds:
         return dict(record) if record and record.get("switch", "on") == "on" else None
 
     def runner_claim(self, provider_key, worker_id, model="", capabilities=None):
-        """Shared atomic claim for every lane (codex, antigravity, claude_duet).
+        """Shared atomic claim for every lane.
 
         Claims builds assigned to `provider_key` first, then unassigned (`''` / `'any'`) queued builds
         not pinned to another lane, enforcing area locks and pause gates.
@@ -936,8 +936,13 @@ class Builds:
             result = self.codex_work({**(capabilities or {}), "worker_id": worker_id, "model": model,
                                       "attempts": True})
             return self._row(result["build"]) if result.get("build") else None
+        with self._reservation_lock:
+            return self._pull_claim_locked(user_id, provider_key, worker_id, model, capabilities)
+
+    def _pull_claim_locked(self, user_id, provider_key, worker_id, model, capabilities):
         raw_capabilities = capabilities if isinstance(capabilities, dict) else {}
-        capabilities = self._clean_capabilities(raw_capabilities, on_pc=raw_capabilities.get("on_pc") is True)
+        capabilities = (self._deepseek_capabilities(user_id) if provider_key == lanes.DEEPSEEK else
+                        self._clean_capabilities(raw_capabilities, on_pc=raw_capabilities.get("on_pc") is True))
         now = time.time()
         conn = self._conn()
         claimed_token = ""
@@ -1991,8 +1996,9 @@ class Builds:
                     if {"on_pc", "dieter_repo"} <= capabilities:
                         capabilities.add("pc_repo")
             else:
-                agy_live = ((key == lanes.ANTIGRAVITY and self.antigravity_alive(user_id))
-                            or (key == lanes.DEEPSEEK and self.deepseek_alive(user_id)))
+                # A DeepSeek ticket authorizes only one named report. Its check-in must
+                # never promise capacity for unrelated automatic work.
+                agy_live = key == lanes.ANTIGRAVITY and self.antigravity_alive(user_id)
                 if not claiming and explicit_lane != key and not agy_live:
                     reasons.append("pull-only lane")
                 active = self._conn().execute(
@@ -2324,11 +2330,15 @@ class Builds:
             for user_id in users:
                 token = set_current_user_id(user_id)
                 try:
-                    self.set_setting(user_id, f"{provider_key}_seen", time.time())
-                    self.set_setting(user_id, f"{provider_key}_capabilities", json.dumps(clean_caps, sort_keys=True))
                     if provider_key != lanes.DEEPSEEK:
+                        self.set_setting(user_id, "antigravity_seen", time.time())
+                        self.set_setting(user_id, "antigravity_capabilities", json.dumps(clean_caps, sort_keys=True))
                         self.drain(user_id)
-                    build = self.runner_claim(provider_key, worker_id, model=model, capabilities=reported)
+                    with self._reservation_lock:
+                        if provider_key == lanes.DEEPSEEK:
+                            self.set_setting(user_id, "deepseek_seen", time.time())
+                            self.set_setting(user_id, "deepseek_capabilities", json.dumps(clean_caps, sort_keys=True))
+                        build = self.runner_claim(provider_key, worker_id, model=model, capabilities=reported)
                     if build:
                         current = self._requirements_for(build)
                         result = {"build": build["id"], "repo": build.get("repo") or ""}

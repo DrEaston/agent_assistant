@@ -1,4 +1,5 @@
 """Offline acceptance for Studio #453. No external services, keys or installed CLI."""
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -210,6 +211,25 @@ class Lane(unittest.TestCase):
             self.assertEqual(self.b.deepseek_usage(1, group)[0]["usd"], .6)
         self.assertEqual(pull_request_builder("deepseek/fix", ""), "deepseek")
         self.assertEqual(pull_request_builder("fix", "Built by: DeepSeek"), "deepseek")
+
+    def test_simultaneous_checkins_share_one_slot(self):
+        first = self.queue()
+        second = self.queue()
+        self.b._set(second, chat_id=2)
+        barrier = threading.Barrier(2)
+
+        def take(name):
+            token = set_current_user_id(1)
+            try:
+                barrier.wait(timeout=10)
+                return self.b.runner_work("deepseek", {"worker_id": name, "model": worker.MODEL})["build"]
+            finally:
+                reset_current_user_id(token)
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertCountEqual(list(pool.map(take, ("one", "two"))), [first, None])
+        self.assertTrue(self.b.deepseek_alive(1))
+        self.assertEqual(self.b._row(second)["status"], "queued")
 
     def test_forged_capabilities(self):
         self.queue()

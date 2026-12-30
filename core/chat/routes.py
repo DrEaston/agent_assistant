@@ -1268,7 +1268,8 @@ def _apply_report_reply(build, reply):
         if not text:
             return
         pr = build.get("pull_request")
-        head = "Claude Code couldn't finish" if failed else "Claude Code replied"
+        author = "DeepSeek" if build.get("builder_lane") == "deepseek" else "Claude Code"
+        head = f"{author} couldn't finish" if failed else f"{author} replied"
         head += f" (pull request #{pr})" if pr else ""
         room = 480 - len(head)
         text = text if len(text) <= room else text[:room - 1].rstrip() + "…"
