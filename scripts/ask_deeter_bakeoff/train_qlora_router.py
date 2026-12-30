@@ -212,8 +212,10 @@ def main(argv=None):
     opts = parser.parse_args(argv)
     if opts.epochs < 1 or opts.clarify_weight < 1:
         parser.error("Epochs and clarify weight must be positive")
-    if not opts.dry_run and (not opts.base or not opts.base.is_dir() or not opts.out or not opts.cases):
-        parser.error("Supply --base (local folder), --cases (training set) and --out")
+    if not opts.dry_run and (not opts.base or not opts.base.is_dir() or not opts.out):
+        parser.error("Supply --base (local folder) and --out")
+    if not opts.dry_run and not opts.sweep and not opts.cases:
+        parser.error("Supply --cases (training set)")
     if opts.sweep:
         return sweep(opts)
     opts.arm, opts.rank = "independent", CONFIG["rank"]

@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 from time import perf_counter
 
@@ -54,16 +55,34 @@ def main(argv=None):
     parser.add_argument("--cases", type=Path)
     parser.add_argument("--calibration", type=Path)
     parser.add_argument("--out", type=Path, required=True)
-    for name, port, model in [("a", 11434, "qwen3:8b"), ("b", 8080, "specialist")]:
-        parser.add_argument("--" + name + "-url", default=f"http://127.0.0.1:{port}/v1")
-        parser.add_argument("--" + name + "-model", default=model)
+    parser.add_argument("--manage-servers", action="store_true")
+    for name in ("a", "b"):
+        parser.add_argument("--" + name + "-url")
+        parser.add_argument("--" + name + "-model")
     opts = parser.parse_args(argv)
+    for name, port, model in [("a", 11434, "qwen3:8b"), ("b", 8080, "specialist")]:
+        for key, default in (("url", f"http://127.0.0.1:{port}/v1"), ("model", model)):
+            attr = name + "_" + key
+            if getattr(opts, attr) is None:
+                override = os.getenv("DIETER_KIWI_" + attr.upper()) if opts.manage_servers else None
+                setattr(opts, attr, override or default)
     cases = load(opts.cases)
     dev = load(opts.calibration) if opts.calibration else list(examples(DEV))
     if {c["prompt"].strip().casefold() for c in cases} & {c["prompt"].strip().casefold() for c in dev}:
         parser.error("Calibration prompts must be separate from evaluation")
     if opts.out.resolve().is_relative_to(ROOT):
         parser.error("Choose a new output directory outside the repository")
+    if opts.manage_servers and set(opts.models) & {"a", "b"}:
+        from .local_server import managed_servers
+        try:
+            with managed_servers(opts):
+                return run(opts, cases, dev)
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.error(str(exc))
+    return run(opts, cases, dev)
+
+
+def run(opts, cases, dev):
     opts.out.mkdir(parents=True)
     if not opts.cases:
         (opts.out / "synthetic_cases.jsonl").write_text(
@@ -75,7 +94,8 @@ def main(argv=None):
         if name != "baseline":
             model = getattr(opts, name + "_model")
             label += " / " + model
-            local = Local(getattr(opts, name + "_url"), model)
+            local = Local(getattr(opts, name + "_url"), model,
+                          no_think=opts.manage_servers and model.lower().startswith("qwen3:"))
             router = Hybrid(local) if name == "b" else local
             if dev:
                 calibrate(local, dev)

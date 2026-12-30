@@ -144,10 +144,10 @@ def _supervise(root, deadline, argv):
 class LabRunner:
     """One run at a time. step() is called on every check-in; it never blocks longer than a poll."""
 
-    def __init__(self, *, probe=local_gpu_sample, python=sys.executable, p4_movie=None,
+    def __init__(self, *, probe=local_gpu_sample, python=None, p4_movie=None,
                  popen=subprocess.Popen, clock=time.time, state_dir=None):
         self.probe = probe
-        self.python = python
+        self.python = python if python is not None else (os.getenv("DIETER_LAB_PYTHON") or sys.executable)
         self.p4_movie = os.environ.get("DIETER_CALCIUM_P4_MOVIE", "") if p4_movie is None else p4_movie
         self.cases = os.getenv("DIETER_KIWI_CASES", "")
         self.base = os.getenv("DIETER_KIWI_BASE", "")
@@ -192,9 +192,12 @@ class LabRunner:
             return str(path.resolve()), path.stat().st_size, path.stat().st_mtime_ns
 
         argv = recipe(rid)["argv"]
+        if (str(self.python).startswith(("//", "\\\\")) or not Path(self.python).is_file()
+                or not os.access(self.python, os.X_OK)):
+            raise ValueError("missing interpreter")
         data = {}
         if "{CASES}" in argv:
-            data["ask"] = identity(self.cases)
+            data["ask"] = identity(self.cases) if self.cases else "builtin"
         if "{P4_MOVIE}" in argv:
             data["calcium"] = identity(self.p4_movie)
         if self.journal and job.get("campaign") and data:

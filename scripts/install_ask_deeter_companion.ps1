@@ -58,8 +58,32 @@ try { $verification = $verifyText | ConvertFrom-Json } catch { throw "Codex veri
 if ($verification.status -ne "verified" -or -not $verification.model) { throw "Codex did not report a verified model." }
 $model = $verification.model
 
+# Read only literal assignments. Never execute the previous launcher.
+function Get-LabAssignments($LauncherPath) {
+  $keys = @('DIETER_CALCIUM_P4_MOVIE', 'DIETER_KIWI_CASES', 'DIETER_KIWI_BASE',
+            'DIETER_KIWI_A_MODEL', 'DIETER_KIWI_A_URL', 'DIETER_KIWI_B_URL',
+            'DIETER_KIWI_B_MODEL', 'DIETER_LAB_PYTHON')
+  $saved = @{}
+  if (Test-Path -LiteralPath $LauncherPath) {
+    foreach ($line in Get-Content -LiteralPath $LauncherPath -Encoding UTF8) {
+      if ($line -match '^\s*\$env:(\w+)\s*=\s*(?:''((?:[^'']|'''')*)''|"([^"$`]*)")\s*;?\s*(?:#.*)?$' -and
+          $keys -contains $Matches[1]) {
+        $saved[$Matches[1]] = ([string]$Matches[2]).Replace("''", "'") + $Matches[3]
+      }
+    }
+  }
+  foreach ($key in $keys) {
+    $value = [Environment]::GetEnvironmentVariable($key, 'Process')
+    if (!$value) { $value = [Environment]::GetEnvironmentVariable($key, 'User') }
+    if (!$value) { $value = $saved[$key] }
+    if ($value) { '$env:' + $key + " = '" + $value.Replace("'", "''") + "'" }
+  }
+}
+
 $launcher = Join-Path $homeDir "run_ask_deeter_companion.ps1"
+$labAssignments = (Get-LabAssignments $launcher) -join [Environment]::NewLine
 @"
+$labAssignments
 `$env:DIETER_DEVICE_TOKEN = (& "$reader")
 if (-not `$env:DIETER_DEVICE_TOKEN) { throw "Dieter's device credential is unavailable." }
 & "$python" "$companion" --url https://askdieter.ai --model "$model" --billing-evidence "$BillingEvidence"

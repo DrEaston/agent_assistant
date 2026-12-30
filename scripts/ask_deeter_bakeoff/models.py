@@ -120,7 +120,8 @@ def proposal(data, catalog):
 
 
 class Local:
-    def __init__(self, url, model, threshold=.8):
+    def __init__(self, url, model, threshold=.8, *, no_think=False):
+        self.no_think = no_think
         u = urlsplit(url)
         if (u.scheme != "http" or u.hostname not in ("127.0.0.1", "::1", "localhost")
                 or u.username is not None or u.query or u.fragment or u.path.rstrip("/") != "/v1"
@@ -133,6 +134,8 @@ class Local:
         payload = dict(model=self.model, temperature=0, stream=False, messages=messages(prompt, catalog),
                        response_format=dict(type="json_schema",
                                             json_schema=dict(name="route", strict=True, schema=schema(catalog))))
+        if self.no_think:
+            payload["messages"][0]["content"] += "\n/no_think"
         conn = HTTPConnection(self.host, self.port, timeout=120)
         try:
             conn.request("POST", "/v1/chat/completions", json.dumps(payload),

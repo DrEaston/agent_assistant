@@ -130,23 +130,13 @@ def _diagnose_failure(rid: str, note: str) -> str:
     low = (note or "").lower()
     if rid == "ask_gpu_bakeoff" and ("error" in low or "crashed" in low or not low):
         return (
-            "Local model serving unavailable: ask_gpu_bakeoff expects local OpenAI-compatible HTTP "
-            "endpoints on 127.0.0.1:11434/v1 (qwen3:8b) and 127.0.0.1:8080/v1 (specialist). "
-            "Without a managed per-run server lifecycle (compatible with Bertha's DesktopGate GPU check), "
-            "loopback requests fail with ConnectionRefusedError."
+            "Check the installed local model and server (default 127.0.0.1:11434/v1, qwen3:8b). "
+            "The hybrid router can share this model when the specialist is offline."
         )
-    if rid == "ask_hybrid_sweep" and ("set up" in low or "missing" in low):
-        return (
-            "Training/evaluation dataset not configured: ask_hybrid_sweep requires DIETER_KIWI_CASES "
-            "({CASES}) to point to a verified local frozen cases.jsonl file on Bertha's companion."
-        )
-    if rid == "ask_qlora_sweep" and ("set up" in low or "missing" in low):
-        return (
-            "QLoRA configuration incomplete on Bertha: ask_qlora_sweep requires both DIETER_KIWI_CASES "
-            "({CASES}) and DIETER_KIWI_BASE ({BASE}, a local HuggingFace safetensors directory such as "
-            "Qwen/Qwen3-8B, not GGUF) wired into BerthaLab, plus transformers, peft, bitsandbytes, "
-            "and accelerate installed in research/.venv."
-        )
+    if rid in ("ask_hybrid_sweep", "ask_qlora_sweep") and ("set up" in low or "missing" in low):
+        base = "QLoRA requires a local model folder in DIETER_KIWI_BASE. " if rid == "ask_qlora_sweep" else ""
+        return (base + "Check DIETER_LAB_PYTHON and DIETER_KIWI_CASES if set. "
+                "Leave the cases file unset to use built-in frozen splits.")
     if "time limit" in low or "timeout" in low:
         return "The supervised job exceeded its fixed recipe timeout and was terminated cleanly."
     if "checkpoint" in low or "mismatch" in low:
@@ -344,18 +334,16 @@ def _interpret_and_recommend(
         failed_recipes = {r["recipe"] for r in failed_runs}
         if "ask_gpu_bakeoff" in failed_recipes:
             recs.append(
-                "Add a managed temporary llama-server.exe lifecycle inside ask_gpu_bakeoff (using Bertha's local "
-                "Qwen3-8B-Q4_K_M.gguf with clean shutdown in finally) so Choice A/B run without keeping a resident GPU process that trips DesktopGate."
+                "Verify that Ollama and the selected model are installed locally before retrying the GPU bake-off."
             )
         if "ask_hybrid_sweep" in failed_recipes or "ask_qlora_sweep" in failed_recipes:
             recs.append(
-                "Curate and freeze a disjoint synthetic cases.jsonl dataset (no overlap with built-in dev/blind/unseen "
-                "or v0 error-analysis prompts) and wire DIETER_KIWI_CASES into BerthaLab."
+                "Use the built-in frozen splits or point DIETER_KIWI_CASES to the same local file for both sweeps."
             )
         if "ask_qlora_sweep" in failed_recipes:
             recs.append(
                 "Wire Bertha's local Qwen/Qwen3-8B safetensors folder to DIETER_KIWI_BASE (with transformers, peft, "
-                "bitsandbytes, and accelerate in research/.venv) and verify train_qlora_router.py --sweep --dry-run before queuing QLoRA Sweep."
+                "bitsandbytes, and accelerate in the Lab Python environment) and verify train_qlora_router.py --sweep --dry-run before queuing QLoRA Sweep."
             )
         if not recs:
             recs.append(
