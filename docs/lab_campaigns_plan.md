@@ -83,7 +83,8 @@ and backup path. Scope every read, transition and callback to the owner.
   check-ins creating two runs. The paired companion's existing check-in is the
   only scheduler. Repeat the same queued run ID until acknowledged.
 * Apply a terminal event only once to the current run. Completion can improve
-  a champion. Failure and timeout leave it unchanged. Advance once, clear the
+  a champion. Failure and timeout leave it unchanged. Except for the repair
+  wait below, advance once, clear the
   active run and wait 45 seconds by default (configurable in the store) before
   the next eligible check-in. Finish after the last step. Show failed steps.
 * Pause holds queued work and lets a running step finish. Save progress while
@@ -95,6 +96,22 @@ and backup path. Scope every read, transition and callback to the owner.
   Deduplicate by run ID, retry delivery on check-in and keep advancement
   independent of delivery. Use fixed labels, step, outcome and finite numeric
   metrics only. Never forward unchecked section or metric names.
+
+### Waiting for a fix (Studio #447)
+
+When a campaign reports missing setup or a crash, keep the failed attempt
+and reserve its step. On the existing check-in, retry delivery of any unsent
+Studio evidence. Match the owner, recipe and cause, including the three known
+Kiwi cases in #446. Keep timeouts, checkpoint mismatches, GPU cooldown and
+individual runs on their existing paths. This is separate from recovering a
+possibly running research job in #405.
+
+Studio's scheduled refresh checks for a finished report and a successful
+main deployment containing its merged repair. A fix requiring personal
+approval stays out of automatic retries. Only the paired companion can
+start the step again, under the usual pause, stop, cooldown and GPU checks.
+Use a new run ID once per step. A repeat failure adds evidence and stops
+the campaign. Keep both attempts in the notebook and count the step once.
 
 ## 3. GPU admission and recovery (`runner`)
 

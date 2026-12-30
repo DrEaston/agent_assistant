@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from .lab_recipes import CAMPAIGNS, FAMILIES, RECIPES, RULES, recipe
@@ -169,7 +170,7 @@ def _step_index_in_campaign(campaign: dict, run_id: str, camp_runs: list[dict]) 
     total = len(steps)
     for idx, row in enumerate(camp_runs, 1):
         if row["id"] == run_id:
-            return idx, total
+            return row.get("step_number") or idx, total
     return 0, total
 
 
@@ -635,9 +636,10 @@ class LabNotebookStore:
             if not camp or cid in seen_campaigns:
                 continue
             seen_campaigns.add(cid)
-            done_n = sum(1 for r in c_runs if r["state"] == "completed")
-            fail_n = sum(1 for r in c_runs if r["state"] == "failed")
-            stop_n = sum(1 for r in c_runs if r["state"] == "stopped")
+            # Keep every attempt in the evidence, but count the final outcome of each step once.
+            retried = {r.get("retry_of") for r in c_runs}
+            outcomes = Counter(r["state"] for r in c_runs if r["id"] not in retried)
+            done_n, fail_n, stop_n = outcomes["completed"], outcomes["failed"], outcomes["stopped"]
             if fail_n and done_n == 0:
                 outcome = "Failed"
                 tone = "warn"

@@ -866,6 +866,8 @@ def tick(user_id):
         from core.chat import routes as chat_routes
 
         chat_routes.builds().sync_github_pulls(user_id, chat_builds.all_pull_requests())
+        from .lab_fixes import LabFixes
+        LabFixes(_state["db"]).refresh(user_id)
     except Exception as exc:
         print(f"Warning: pull request state could not sync: {type(exc).__name__}")
 

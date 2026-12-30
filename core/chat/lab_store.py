@@ -46,11 +46,13 @@ class Refused(Exception):
 
 
 class LabStore:
-    def __init__(self, db, clock=time.time, note_callback=None, cooldown_seconds=45, notebook_callback=None):
+    def __init__(self, db, clock=time.time, note_callback=None, cooldown_seconds=45, notebook_callback=None,
+                 fixes=None):
         self.db = db
         self.clock = clock
         self.note_callback = note_callback
         self.notebook_callback = notebook_callback
+        self.fixes = fixes
         self.cooldown = max(0, int(cooldown_seconds))
         self.lock = getattr(db, "_write_lock", LOCK)
         self._ready = False
@@ -62,7 +64,10 @@ class LabStore:
                 conn.execute(SCHEMA)
                 columns = {r[1] for r in conn.execute("PRAGMA table_info(lab_runs)")}
                 for name, kind in (("version", "TEXT NOT NULL DEFAULT ''"), ("campaign_id", "TEXT"),
-                                   ("retry_at", "REAL DEFAULT 0"), ("pending_note", "TEXT")):
+                                   ("retry_at", "REAL DEFAULT 0"), ("pending_note", "TEXT"),
+                                   ("step_number", "INTEGER"), ("retry_of", "TEXT"),
+                                   ("failure_reason", "TEXT"), ("fix_report_id", "INTEGER"),
+                                   ("fix_live_sha", "TEXT")):
                     if name not in columns:
                         conn.execute(f"ALTER TABLE lab_runs ADD COLUMN {name} {kind}")
                 conn.execute(CAMPAIGN_SCHEMA)
@@ -111,6 +116,7 @@ class LabStore:
             except ValueError:
                 card = {}
         row.pop("pending_note", None)
+        row.pop("fix_live_sha", None)
         if not STAGE.fullmatch(row["stage"] or ""):
             row["stage"] = ""
         spec = recipe(row["recipe"]) or {}
@@ -127,12 +133,12 @@ class LabStore:
                 "SELECT id FROM lab_runs WHERE user_id=? AND state IN ('queued','running')", (owner,)):
             raise Refused("A run or campaign is already active. Wait for it, or stop it first.")
 
-    def _queue(self, conn, owner, rid, campaign=None):
+    def _queue(self, conn, owner, rid, campaign=None, step=None, retry_of=None):
         if not recipe(rid):
             raise Refused("That isn't one of the runs Deeter Lab allows.")
         run = secrets.token_hex(8)
-        conn.execute("INSERT INTO lab_runs(id,user_id,recipe,created_at,campaign_id) VALUES (?,?,?,?,?)",
-                     (run, owner, rid, self.clock(), campaign))
+        conn.execute("INSERT INTO lab_runs(id,user_id,recipe,created_at,campaign_id,step_number,retry_of) "
+                     "VALUES (?,?,?,?,?,?,?)", (run, owner, rid, self.clock(), campaign, step, retry_of))
         return run
 
     def request_run(self, user_id, recipe_id):
@@ -222,6 +228,18 @@ class LabStore:
                                  (self.clock(), owner, cutoff))
 
     def _deliver(self, owner):
+        if self.fixes:
+            # File outside the terminal-event transaction. A failed delivery survives a restart.
+            for run in self._rows("SELECT * FROM lab_runs WHERE user_id=? AND failure_reason IS NOT NULL "
+                                  "AND fix_report_id IS NULL ORDER BY rowid LIMIT 8", (owner,)):
+                try:
+                    report = self.fixes.record(run)
+                except Exception:
+                    continue
+                if report:
+                    with self._write() as conn:
+                        conn.execute("UPDATE lab_runs SET fix_report_id=? WHERE user_id=? AND id=?",
+                                     (report, owner, run["id"]))
         if self.note_callback:
             for run in self._rows("SELECT * FROM lab_runs WHERE user_id=? AND pending_note IS NOT NULL LIMIT 8", (owner,)):
                 try:
@@ -270,9 +288,13 @@ class LabStore:
                     conn.execute("UPDATE lab_campaigns SET state='stopped',note='Preset changed.' WHERE id=?", (c["id"],))
                     self._promote_next(conn, user_id, now)
                     return {}
-                if not c["active_run_id"] and c["state"] == "running" and now >= c["next_eligible_at"]:
-                    run = self._queue(conn, user_id, steps[c["current_index"]], c["id"])
-                    conn.execute("UPDATE lab_campaigns SET active_run_id=?,updated_at=? WHERE id=?", (run, now, c["id"]))
+                if c["state"] == "running" and now >= c["next_eligible_at"]:
+                    previous = c["active_run_id"]
+                    if not previous or (self.fixes and self.fixes.ready(user_id, previous)):
+                        run = self._queue(conn, user_id, steps[c["current_index"]], c["id"],
+                                          c["current_index"] + 1, previous)
+                        conn.execute("UPDATE lab_campaigns SET active_run_id=?,updated_at=?,note='' WHERE id=?",
+                                     (run, now, c["id"]))
             rows = self._rows("SELECT * FROM lab_runs WHERE user_id=? AND state IN ('queued','running')", (user_id,))
             if not rows:
                 return {}
@@ -290,6 +312,8 @@ class LabStore:
             if row["state"] == "running":
                 return {"recover": job} if capable else {}
             if (c and c["state"] == "paused") or row["retry_at"] > now:
+                return {}
+            if row["retry_of"] and not (self.fixes and self.fixes.ready(user_id, row["retry_of"])):
                 return {}
             if not capable and row["recipe"] != "ask_cpu_floor":
                 return {}
@@ -327,7 +351,7 @@ class LabStore:
         state = event.get("state")
         if state not in ("running", "completed", "stopped", "failed", "timeout"):
             return False
-        completed_campaign = False
+        deliver = False
         with self._write() as conn:
             rows = self._rows("SELECT * FROM lab_runs WHERE id=? AND user_id=?", (str(event.get("run")), user_id))
             if not rows or rows[0]["state"] not in ACTIVE:
@@ -370,9 +394,22 @@ class LabStore:
                 conn.execute("UPDATE lab_runs SET state=?,stage=?,progress=?,note=?,scorecard=?,finished_at=?,"
                              "version=?,stop_requested=0 WHERE id=?", (state, stage, 100 if state == "completed"
                              else progress, note, json.dumps(card) if card else "", now, version, run["id"]))
-                if c:
-                    completed_campaign = bool(self._advance(conn, user_id, c, run, state, card, now))
-        if completed_campaign and self.notebook_callback:
+                if c and self.fixes and state == "failed" and reason in ("missing", "crashed"):
+                    # Keep the terminal run as the step's reservation until Studio confirms the fix.
+                    repeated = bool(run["retry_of"])
+                    message = ("Stopped after one retry." if repeated else "Waiting for a Studio fix.")
+                    conn.execute("UPDATE lab_runs SET failure_reason=?,pending_note=? WHERE id=?",
+                                 (reason, f"{run['recipe']}. {note} {message}", run["id"]))
+                    conn.execute("UPDATE lab_campaigns SET state=?,note=?,updated_at=?,next_eligible_at=?,"
+                                 "pending_notebook=1 WHERE id=? AND user_id=?",
+                                 ("stopped" if repeated else c["state"], message, now, now + c["cooldown_seconds"],
+                                  c["id"], user_id))
+                    if repeated:
+                        self._promote_next(conn, user_id, now)
+                    deliver = True
+                elif c:
+                    deliver = self._advance(conn, user_id, c, run, state, card, now)
+        if deliver and (self.notebook_callback or self.fixes):
             with self.lock:
                 self._deliver(user_id)
         return True
@@ -388,10 +425,16 @@ class LabStore:
             row.update(total=len(steps), step=index + 1, recipe=steps[index],
                        label=(recipe(steps[index]) or {}).get("label", ""),
                        wait=max(0, int(row["next_eligible_at"] - self.clock())))
-            runs = self._rows("SELECT id,state,note FROM lab_runs WHERE user_id=? AND campaign_id=? ORDER BY rowid",
+            runs = self._rows("SELECT id,state,note,step_number,fix_report_id,failure_reason FROM lab_runs "
+                              "WHERE user_id=? AND campaign_id=? ORDER BY rowid",
                               (user_id, row["id"]))
-            row["failed"] = [i + 1 for i, r in enumerate(runs) if r["state"] == "failed"]
-            row["blocker"] = next((r["note"] for r in runs if r["id"] == row["active_run_id"]), "")
+            latest = {r["step_number"] or i: r for i, r in enumerate(runs, 1)}
+            row["failed"] = [step for step, r in latest.items() if r["state"] == "failed"]
+            current = next((r for r in runs if r["id"] == row["active_run_id"]), {})
+            row["blocker"] = current.get("note", "")
+            if current.get("failure_reason"):
+                report = current["fix_report_id"]
+                row["blocker"] = row["note"] + (f" Studio #{report}." if report else "")
         return rows
 
     def active_campaigns(self, user_id):
