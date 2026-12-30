@@ -1,7 +1,5 @@
-# Keeps open pull requests (held ones too) current with main (docs/build_collision_plan.md, phase 2).
-# A clean branch that is behind main is updated so ci reruns on the new head; a conflicted one is labelled
-# `needs-refresh` for an agent. Updating a branch with this workflow's own token doesn't start ci, so it only updates
-# when the REFRESH_TOKEN secret (a token allowed to push to pull requests) exists; otherwise it labels and comments.
+# Label conflicting pull requests `needs-refresh` and comment once. Clear the label when conflicts resolve.
+# Skip forks and leave branches untouched, even when they fall behind main.
 name: refresh-prs
 
 on:
