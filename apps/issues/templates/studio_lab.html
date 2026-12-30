@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Lab · Studio{% endblock %}
 {% block content %}
-{% call ui.page_header("Deeter Lab", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues")), sub="Run your local model comparisons on Bertha with one tap, and read the scorecards side by side.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now"), ("Lab", "/lab"), ("Bertha", "/apps/issues/bertha")), current="/lab") %}
+{% call ui.page_header("Deeter Lab", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues")), sub="Run your local model comparisons on Bertha with one tap, and read the scorecards side by side.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now"), ("Lab", "/lab"), ("Research", "/research"), ("Bertha", "/apps/issues/bertha")), current="/lab") %}
 <span class="small" role="status">{{ lab.summary }}</span>
 {% if lab.busy %}<a class="small" href="/lab">Refresh status</a>{% endif %}
 {% endcall %}
@@ -88,7 +88,7 @@
     <span class="title">{{ nb.title }}</span>
     <span class="small muted">{{ nb.status_label }} · Updated {{ nb.updated_when }}</span>
   </span>
-  <a class="button" href="{{ nb.url }}">Open Research Notebook</a>
+  <a class="button" href="/research/{{ 'kiwi' if f.id == 'ask' else f.id }}">Open Research Notebook</a>
 </div>
 {% endif %}
 {% if f.id == "ask" %}<p><a href="/lab/compare/kiwi">Compare Kiwi and frontier review scorecards</a> <span class="small muted">Opens files locally in your browser.</span></p>{% endif %}
@@ -169,6 +169,7 @@
 <strong>{{ run.label }}</strong><span class="small muted">{{ run.when }}</span>
 <div class="small muted">{{ run.state|capitalize }}{% if run.stage %} · {{ run.stage }}{% endif %}{% if run.state == "running" %} · {{ run.progress }}%{% endif %}{% if run.stop_requested %} · stopping{% endif %}</div>
 {% if run.note %}<div class="small">{{ run.note }}</div>{% endif %}
+{% if run.test_url %}<a class="small" href="{{ run.test_url }}">View test</a>{% endif %}
 </div>{% if run.state in ("queued", "running") and not run.stop_requested and not run.campaign_id %}<form method="post" action="/lab/stop"><input type="hidden" name="run" value="{{ run.id }}"><button type="submit">Stop</button></form>{% endif %}</div>{% endfor %}</div>
 {% else %}{{ ui.empty("No runs yet.") }}{% endif %}
 {% endcall %}

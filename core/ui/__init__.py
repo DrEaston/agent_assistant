@@ -37,6 +37,7 @@ def templates(*app_template_dirs):
     env.globals["preview_label"] = os.getenv("PREVIEW_LABEL", "")
     env.globals["nav_apps"] = nav_apps
     env.globals["is_pilot_scope"] = is_pilot_scope
+    env.globals["admin_navigation"] = admin_navigation.get
     env.globals["deep_model_label"] = deep_model_label
     return env
 
@@ -53,6 +54,8 @@ NAV_APPS = (
 )
 
 _VISIBLE_APPS = ContextVar("dieter_visible_apps", default=None)
+# Some apps render the shared dock without passing a Request to Jinja.
+admin_navigation = ContextVar("dieter_admin_navigation", default=False)
 
 
 def set_visible_apps(app_ids=None):

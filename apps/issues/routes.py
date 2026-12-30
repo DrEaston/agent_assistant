@@ -937,15 +937,62 @@ def studio_lab(request: Request, said: str = "", problem: str = ""):
     admin(request)
     from core.chat import routes as chat_routes
     from core.chat.lab_recipes import FAMILIES, RECIPES
+    from core.chat.lab_notebooks import test_url
 
     from .lab_summary import summarize
 
     lab = chat_routes.lab_view(_user_id())
+    for run in lab["runs"]:
+        run["test_url"] = test_url(run["recipe"])
     families = [{**f, "recipes": [(rid, r) for rid, r in RECIPES.items() if r["family"] == f["id"]],
                  "summary": summarize(f, lab["cards"].get(f["id"], {}).get("scorecard"))}
                 for f in FAMILIES]
     return render("studio_lab.html", request, title="Lab", families=families, lab=lab,
                   said=said, problem=problem, current=LAB)
+
+
+@router.post("/research/sync")
+def research_sync(request: Request, destination: str = Form("/research", alias="next")):
+    admin(request)
+    from core.chat import routes as chat_routes
+    from core.chat.lab_notebooks import TRACKS, test_url
+    from core.chat.lab_recipes import RECIPES
+
+    chat_routes.lab_notebooks().sync_all(_user_id())
+    allowed = {"/research/" + track for track in TRACKS.values()}
+    allowed.update(test_url(rid) for rid in RECIPES)
+    return RedirectResponse(destination if destination in allowed else "/research", status_code=303)
+
+
+@router.get("/research")
+@router.get("/research/{track}")
+@router.get("/research/{track}/{recipe_id}")
+def research_workspace(request: Request):
+    admin(request)
+    from core.chat import lab_notebooks as books, routes as chat_routes
+
+    # Only path segments select the page. Ignore query parameters on the shorter routes.
+    track = request.path_params.get("track", "")
+    recipe_id = request.path_params.get("recipe_id", "")
+    family = books.canonical_family(track)
+    if (track and not family) or (recipe_id and books.family_for_recipe(recipe_id) != family):
+        raise HTTPException(status_code=404, detail="Research test or track not found")
+    if track == "ask":
+        return RedirectResponse(books.test_url(recipe_id) if recipe_id else "/research/kiwi", status_code=303)
+
+    owner = _user_id()
+    store = chat_routes.lab_notebooks()
+    families = [family] if family else list(books.TRACKS)
+    store.ensure_synced(owner, families=families)
+    lab = chat_routes.lab_view(owner, monitor_only=True)
+    tracks = []
+    for key in families:
+        notebook = store.get(owner, books.project_id_for_family(key), books.notebook_slug(key))
+        tracks.append(books.track_view(key, notebook, lab["runs"], recipe_id))
+    overview = tracks[0] if family else None
+    test = books.build_test_detail(overview, recipe_id) if recipe_id else None
+    return render("studio_research.html", request, app=dict(APP, id="research"), lab=lab,
+                  tracks=tracks, overview=overview, test=test, test_url=books.test_url)
 
 
 def _studio_back(said="", problem="", then=""):

@@ -1321,6 +1321,7 @@ async def load_authenticated_user(request: Request, call_next):
     session = coach_cookie if user is coach_user else token
     audit = build_audit.stop_context.set(build_audit.stop_tag("session", session) if user else "")
     nav_token = None
+    admin_nav_token = core_ui.admin_navigation.set(current_user_is_admin(request))
     try:
         shared_recipe = re.fullmatch(r"/thanksgiving/menu/\d+", path) and request.method in ("GET", "HEAD")
         shared_recipe = shared_recipe or (re.fullmatch(
@@ -1373,6 +1374,7 @@ async def load_authenticated_user(request: Request, call_next):
         build_audit.stop_context.reset(audit)
         if nav_token is not None:
             core_ui.reset_visible_apps(nav_token)
+        core_ui.admin_navigation.reset(admin_nav_token)
         reset_current_user_id(user_token)
 
 

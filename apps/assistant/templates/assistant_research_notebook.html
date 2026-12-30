@@ -23,6 +23,12 @@
     {{ ui.empty("No Research Notebook yet. Complete a Deeter Lab campaign or click Sync from Lab to backfill existing runs.") }}
   {% else %}
     {% set p = notebook.payload %}
+    {% if notebook.track %}
+    <nav class="row" aria-label="Research tests">
+      <a class="button primary" href="/research/{{ notebook.track }}">Track overview</a>
+      {% for test in notebook.tests %}<a class="button" href="{{ test.url }}">{{ test.short_title }}</a>{% endfor %}
+    </nav>
+    {% endif %}
     {% call ui.banner(notebook.status_tone) %}
       <div class="row spread">
         <strong>{{ notebook.status_label }}</strong>
@@ -59,7 +65,8 @@
     {% endif %}
     {% endcall %}
 
-    {% call ui.section("Hypotheses & methodology") %}
+    <details class="card">
+    <summary>Hypotheses &amp; methodology</summary>
     <div class="cols">
       <div class="card stack">
         <strong>Hypotheses</strong>
@@ -70,7 +77,7 @@
         <ul>{% for item in p.methodology %}<li class="small">{{ item }}</li>{% endfor %}</ul>
       </div>
     </div>
-    {% endcall %}
+    </details>
 
     {% call ui.section("Model comparisons (completed runs)") %}
     {% if p.comparisons %}

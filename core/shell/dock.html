@@ -13,6 +13,10 @@
     {% for id, label, url in visible_nav %}
     <a href="{{ url }}" data-app="{{ id }}"{% if id == here %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
+    {% set admin_nav = (request.state.current_user and request.state.current_user.role == "admin") if request is defined and request else (admin_navigation is defined and admin_navigation()) %}
+    {% if not pilot_only and admin_nav %}
+    <a href="/research" data-app="research"{% if here == "research" %} aria-current="page"{% endif %}>Research</a>
+    {% endif %}
     {% if not pilot_only and (social_access or (request is defined and request and request.state.current_user and request.state.current_user.role == "admin")) %}
     <a href="/apps/social" data-app="social"{% if here == "social" %} aria-current="page"{% endif %}>Social Studio</a>
     {% endif %}

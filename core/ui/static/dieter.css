@@ -647,6 +647,12 @@ body.has-dock { padding-bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
   .cols.side-main { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
 }
 .cols > * { min-width: 0; }
+.research-tabs { display: flex; gap: var(--s2); overflow-x: auto; padding: var(--s1); }
+.research-tabs .button { flex: none; white-space: nowrap; }
+.research-test { display: block; color: var(--ink); text-decoration: none; overflow-wrap: anywhere; }
+.research-test:is(:hover, :focus-visible) { border-color: var(--nav-blue); }
+.research-charts { display: grid; gap: var(--s4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); }
+.research-charts > * { min-width: 0; overflow-wrap: anywhere; }
 .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3); }
 .tile {
   display: flex; flex-direction: column; gap: .3rem; min-height: 6rem; text-decoration: none; color: var(--ink);
