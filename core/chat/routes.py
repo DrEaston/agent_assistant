@@ -1110,6 +1110,27 @@ def runner_probe(provider: str, x_dieter_build: str = Header("")):
     return {"ok": True, "slots_setting": builds().codex_slots_wanted(), "dry_run_claim": True}
 
 
+@router.get("/chat/api/runners/status")
+def runner_lanes_status(x_dieter_build: str = Header("")):
+    """Read-only live snapshot of all build lanes, PC slots, queue, and Lab GPU status for the desktop app."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    from . import lanes as chat_lanes
+
+    store = builds()
+    conn = store._conn()
+    owner_row = conn.execute("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1").fetchone()
+    if owner_row is None:
+        owner_row = conn.execute("SELECT user_id AS id FROM dieter_chat_builds ORDER BY id DESC LIMIT 1").fetchone()
+    owner_id = int(owner_row["id"]) if owner_row else 1
+    pipeline = store.pipeline_status(owner_id)
+    try:
+        lab = lab_view(owner_id)
+    except Exception:
+        lab = None
+    return chat_lanes.desktop_lanes_snapshot(pipeline, lab=lab)
+
+
 @router.post("/chat/api/codex/probe")
 def codex_probe(x_dieter_build: str = Header("")):
     """A freshly installed PC worker checks it can reach Dieter before it replaces the old one (Studio #200). Unlike a
