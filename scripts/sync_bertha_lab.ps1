@@ -2,13 +2,15 @@
 # Run on Bertha as the companion user. Preview with -WhatIf.
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [string]$RepoPath = (Join-Path $PSScriptRoot '..'),
+    [string]$RepoPath,
     [string]$CompanionRoot = (Join-Path $env:USERPROFILE 'Deeter\companion'),
     [ValidateNotNullOrEmpty()][string]$TaskName = 'Deeter Ask - Bertha P24',
     [switch]$NoPull,
     [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 can leave PSScriptRoot empty in parameter defaults with -File.
+if (-not $RepoPath) { $RepoPath = Join-Path $PSScriptRoot '..' }
 
 function Assert-LabIdle {
     if ($Force) { return }
@@ -91,7 +93,7 @@ $root = (Get-Item -LiteralPath $CompanionRoot).FullName
 $lab = Join-Path $root 'lab-v2'
 Assert-RegularPath (Get-Item -LiteralPath $lab)
 $action = if ($NoPull) { 'Use local checkout' } else { 'Fast-forward main' }
-if (-not $PSCmdlet.ShouldProcess($lab, "$action, back up Lab and p24.py, sync modules, refresh manifest.json and PINNED, restart $TaskName")) {
+if (-not $PSCmdlet.ShouldProcess($lab, "$action, back up Lab and p24.py, sync modules and hardware probe, refresh manifest.json and PINNED, restart $TaskName")) {
     return
 }
 
@@ -121,9 +123,9 @@ if (-not $NoPull) {
     if ($LASTEXITCODE -ne 0 -or $head -ne $upstream) { throw 'Local HEAD differs from upstream main.' }
 }
 
-# Only committed, direct Python modules in these two packages are eligible.
+# P24 imports the display probe from lab-v2/scripts. Keep the local GPU gate separate.
 $packages = @('scripts/ask_deeter_bakeoff', 'scripts/calcium_bakeoff')
-$modules = @('core/chat/lab_recipes.py', 'core/chat/lab_scoring.py')
+$modules = @('core/chat/lab_recipes.py', 'core/chat/lab_scoring.py', 'scripts/research_probe.py')
 $protected = @('p24.py', 'bertha_gpu.py', 'bertha_lab.py', 'lab_runner.py', 'manifest.json')
 foreach ($package in $packages) {
     $files = @(git -C $repo ls-tree --name-only "HEAD:$package")

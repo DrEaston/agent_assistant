@@ -88,7 +88,7 @@ class SyncScript(unittest.TestCase):
         self.journal.parent.mkdir(parents=True)
         self.original = b"\xef\xbb\xbf# local\r\nPINNED = {'old': 'hash'}  # keep {}\r\nprint(PINNED)\r\n"
         self.launcher.write_bytes(self.original)
-        self.modules = ["core/chat/lab_recipes.py", "core/chat/lab_scoring.py"]
+        self.modules = ["core/chat/lab_recipes.py", "core/chat/lab_scoring.py", "scripts/research_probe.py"]
         for package in PACKAGES:
             self.modules.extend(f"{package}/{name}" for name in ("run_bakeoff.py", "models.py"))
         for relative in self.modules:
@@ -149,6 +149,16 @@ class SyncScript(unittest.TestCase):
         self.assertEqual(updated, self.original.replace(b"{'old': 'hash'}", self.manifest.read_bytes()))
         self.assertEqual({p.name for p in (self.lab / PACKAGES[0]).iterdir()}, {"models.py", "run_bakeoff.py"})
 
+    def test_file_preview_uses_script_checkout(self):
+        result = subprocess.run(
+            [SHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", str(SCRIPT), "-CompanionRoot", str(self.root), "-WhatIf"],
+            cwd=self.root, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("hardware probe", result.stdout)
+        self.assert_untouched(result.stdout)
+
     def test_dry_run(self):
         output = self.sync("-WhatIf")
         self.assertNotIn("PULL", output)
@@ -196,6 +206,11 @@ class SyncScript(unittest.TestCase):
     @unittest.skipUnless((ROOT / ".git").exists(), "requires a checkout")
     def test_local_commit_with_real_git(self):
         self.sync("-NoPull", real_git=True)
+        probe = "scripts/research_probe.py"
+        installed = (self.lab / probe).read_bytes()
+        self.assertEqual(installed, (ROOT / probe).read_bytes())
+        pins = ast.literal_eval(ast.parse(self.launcher.read_bytes()).body[0].value)
+        self.assertEqual(pins[probe], hashlib.sha256(installed).hexdigest())
         for package in PACKAGES:
             for module in (ROOT / package).glob("*.py"):
                 self.assertEqual((self.lab / package / module.name).read_bytes(), module.read_bytes())
