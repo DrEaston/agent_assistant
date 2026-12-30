@@ -13,6 +13,24 @@ from database import Database
 
 
 class DesktopLanesTabTests(unittest.TestCase):
+    def test_update_lab_uses_checkout_from_installed_shortcut(self):
+        installer = Path("scripts/install_deeter_launcher.ps1").read_text(encoding="utf-8")
+        self.assertIn("sync_bertha_lab.ps1", installer)
+        self.assertIn("-LabSyncPath", installer)
+        path = Path("scripts/deeter_workers_app.ps1")
+        # Windows PowerShell 5.1 reads unmarked files using the system code page.
+        self.assertTrue(path.read_bytes().startswith(b"\xef\xbb\xbf") or path.read_bytes().isascii())
+        app = path.read_text(encoding="utf-8")
+        self.assertIn('New-ActionButton $workersPanel "Update Lab"', app)
+        click = app.split("$updateLabBtn.Add_Click", 1)[1].split("$labTimer.Add_Tick", 1)[0]
+        self.assertIn('-File "{0}"', click)
+        self.assertIn("$LabSyncPath", click)
+        self.assertNotIn("-Force", click)
+        self.assertNotIn("-NoPull", click)
+        self.assertIn("$labProcess.ExitCode", app)
+        self.assertIn("$labTimer.Enabled -or (Get-Date) -lt $labResultUntil", app)
+        self.assertIn("Lab is busy", app)
+
     def test_desktop_lanes_snapshot_formats_lanes_machines_queue_and_lab(self):
         now = 1798597320.0
         pipeline = {

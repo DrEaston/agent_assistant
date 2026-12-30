@@ -19,6 +19,15 @@ PROTECTED = ("p24.py", "bertha_gpu.py", "bertha_lab.py", "lab_runner.py", "devic
 
 
 class SyncContract(unittest.TestCase):
+    def test_opt_in_user_schedule(self):
+        code = SCRIPT.with_name("install_bertha_lab_autosync.ps1").read_text(encoding="ascii")
+        for fragment in ("Deeter Lab - Bertha AutoSync", "sync_bertha_lab.ps1", "-OnlyIfChanged",
+                         "-LogonType Interactive -RunLevel Limited", "-Minutes 15",
+                         "-AllowStartIfOnBatteries", "-DontStopIfGoingOnBatteries",
+                         "-MultipleInstances IgnoreNew", "Register-ScheduledTask"):
+            self.assertIn(fragment, code)
+        self.assertNotIn("-Force", code)
+
     def test_windows_defaults_and_safety_guards(self):
         code = SCRIPT.read_text(encoding="ascii")
         for fragment in ("#requires -Version 5.1", "SupportsShouldProcess", "$PSScriptRoot",
@@ -62,10 +71,13 @@ function git {
     $global:LASTEXITCODE = 0
     switch ($args[2]) {
         'branch' { 'main' }
-        'rev-parse' { 'fixture' }
+        'rev-parse' { if ($global:pulled) { 'b' * 40 } else { 'a' * 40 } }
+        'merge-base' { }
         'ls-files' { }
-        'pull' { Write-Output 'PULL'; if ($env:FAIL_PULL) { $global:LASTEXITCODE = 1 } }
-        'diff' { }
+        'pull' { $global:pulled = $true; Write-Output 'PULL'; if ($env:FAIL_PULL) { $global:LASTEXITCODE = 1 } }
+        'diff' {
+            if ($args -contains '--name-only' -and $args[-1] -ccontains $env:CHANGED) { $env:CHANGED }
+        }
         'ls-tree' { 'run_bakeoff.py', 'models.py', 'README.md', 'token.py', 'credentials.py',
                     'p24.py', 'bertha_gpu.py', 'bertha_lab.py', 'lab_runner.py', 'manifest.json' }
         default { throw 'Unexpected git command' }
@@ -111,7 +123,7 @@ class SyncScript(unittest.TestCase):
              "-Command", harness + command + " " + flags],
             env=dict(os.environ, LOCALAPPDATA=str(self.root), SYNC_SCRIPT=str(SCRIPT),
                      FIXTURE_ROOT=str(self.root), FIXTURE_REPO=str(ROOT if real_git else self.repo),
-                     LOCK_LAUNCHER=env.get("LOCK_LAUNCHER", ""), JOB=env.get("JOB", ""),
+                     CHANGED=env.get("CHANGED", ""), LOCK_LAUNCHER=env.get("LOCK_LAUNCHER", ""), JOB=env.get("JOB", ""),
                      FAIL_COPY=env.get("FAIL_COPY", ""), FAIL_PULL=env.get("FAIL_PULL", "")),
             capture_output=True, text=True, timeout=30,
         )
@@ -124,6 +136,32 @@ class SyncScript(unittest.TestCase):
         self.assertFalse(list(self.root.glob("backup-before-sync-*")))
         for relative in self.modules:
             self.assertEqual((self.lab / relative).read_text(), "old")
+
+    def test_auto_skips_unrelated_changes_and_busy_lab(self):
+        for change in ("", "scripts/research_probe.py", "scripts/ask_deeter_bakeoff/token.py"):
+            output = self.sync("-OnlyIfChanged", CHANGED=change)
+            self.assertIn("No Lab changes", output)
+            self.assert_untouched(output)
+        self.journal.write_text('{"id": 123}')
+        output = self.sync("-OnlyIfChanged", success=False, CHANGED=self.modules[0])
+        self.assertNotIn("PULL", output)
+        self.assert_untouched(output)
+
+    def test_auto_updates_only_lab_files_and_retries_failed_validation(self):
+        change = "scripts/calcium_bakeoff/models.py"
+        source = self.repo / change
+        source.unlink()
+        self.assert_untouched(self.sync("-OnlyIfChanged", success=False, CHANGED=change))
+        pending = self.root / ".lab-sync-pending"
+        self.assertEqual(pending.read_text(), "a" * 40)
+        source.write_text("fixed")
+        output = self.sync("-OnlyIfChanged", CHANGED=change)
+        self.assertIn("TASK START", output)
+        self.assertFalse(pending.exists())
+        self.assertEqual((self.lab / change).read_text(), "fixed")
+        self.assertEqual((self.lab / "scripts/research_probe.py").read_text(), "old")
+        backup, = self.root.glob("backup-before-sync-*")
+        self.assertEqual((backup / "p24.py").read_bytes(), self.original)
 
     def test_backup_allowlist_and_restart(self):
         self.journal.write_text(json.dumps({"event": {"state": "completed"}}))

@@ -1,6 +1,7 @@
-# Deeter Workers desktop control app for Windows (Local Workers + Live Running Lanes graphic).
+﻿# Deeter Workers desktop control app for Windows (Local Workers + Live Running Lanes graphic).
 # Installed by scripts\install_deeter_launcher.ps1 into %LOCALAPPDATA%\Dieter\deeter_workers_app.ps1.
-param([switch]$AutoStart, [switch]$OpenLanes)
+param([switch]$AutoStart, [switch]$OpenLanes, [string]$LabSyncPath)
+if (-not $LabSyncPath) { $LabSyncPath = Join-Path $PSScriptRoot 'sync_bertha_lab.ps1' }
 
 $ErrorActionPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -337,10 +338,51 @@ function New-ActionButton([System.Windows.Forms.Control]$parent, [string]$text, 
     return $b
 }
 
-$startAllBtn   = New-ActionButton $workersPanel "Start All"   20  $btnY 118 ([System.Drawing.Color]::FromArgb(22, 163, 74))
-$restartAllBtn = New-ActionButton $workersPanel "Restart All" 146 $btnY 118 ([System.Drawing.Color]::FromArgb(37, 99, 235))
-$stopAllBtn    = New-ActionButton $workersPanel "Stop All"    272 $btnY 114 ([System.Drawing.Color]::FromArgb(185, 28, 28))
-$openSiteBtn   = New-ActionButton $workersPanel "Open Site"   394 $btnY 130 ([System.Drawing.Color]::FromArgb(51, 65, 85))
+$startAllBtn   = New-ActionButton $workersPanel "Start All"   20  $btnY 90  ([System.Drawing.Color]::FromArgb(22, 163, 74))
+$restartAllBtn = New-ActionButton $workersPanel "Restart All" 118 $btnY 100 ([System.Drawing.Color]::FromArgb(37, 99, 235))
+$stopAllBtn    = New-ActionButton $workersPanel "Stop All"    226 $btnY 84  ([System.Drawing.Color]::FromArgb(185, 28, 28))
+$updateLabBtn  = New-ActionButton $workersPanel "Update Lab"  318 $btnY 104 ([System.Drawing.Color]::FromArgb(15, 118, 110))
+$openSiteBtn   = New-ActionButton $workersPanel "Open Site"   430 $btnY 94  ([System.Drawing.Color]::FromArgb(51, 65, 85))
+
+$labTimer = New-Object System.Windows.Forms.Timer
+$labTimer.Interval = 500
+$labResultUntil = [DateTime]::MinValue
+$updateLabBtn.Add_Click({
+    $script:labResultUntil = (Get-Date).AddSeconds(20)
+    if (-not (Test-Path -LiteralPath $LabSyncPath -PathType Leaf)) {
+        $statusLine.Text = "Lab sync script missing. Reinstall the launcher from main."
+        return
+    }
+    try {
+        $info = New-Object System.Diagnostics.ProcessStartInfo
+        $info.FileName = Join-Path $PSHOME 'powershell.exe'
+        $info.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $LabSyncPath
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardError = $true
+        $script:labProcess = [Diagnostics.Process]::Start($info)
+        $script:labErrors = $labProcess.StandardError.ReadToEndAsync()
+        $updateLabBtn.Enabled = $false
+        $statusLine.Text = "Checking for an idle Lab and updating..."
+        $labTimer.Start()
+    } catch {
+        $statusLine.Text = "Could not start the Lab update."
+    }
+})
+$labTimer.Add_Tick({
+    if (-not $labProcess.HasExited -or -not $labErrors.IsCompleted) { return }
+    $labTimer.Stop()
+    $statusLine.Text = if ($labProcess.ExitCode -eq 0) {
+        "Lab updated. Companion started."
+    } elseif ($labErrors.Result -match 'unfinished run|Lab process is running|update is already running') {
+        "Lab is busy. Try again when idle."
+    } else {
+        "Lab update failed. Check the main checkout and Bertha companion task."
+    }
+    $script:labResultUntil = (Get-Date).AddSeconds(20)
+    $labProcess.Dispose()
+    $updateLabBtn.Enabled = $true
+})
 
 $logsLink = New-Object System.Windows.Forms.LinkLabel
 $logsLink.Text = "Open logs folder"
@@ -778,6 +820,7 @@ $refreshStatus = {
                 $r.Button.Enabled = $true
             }
         }
+        if ($labTimer.Enabled -or (Get-Date) -lt $labResultUntil) { return }
         if ($installedCount -eq 0) {
             $statusLine.Text = "No worker tasks installed yet."
         } elseif ($runningCount -eq $installedCount) {
@@ -867,6 +910,7 @@ $form.Add_Shown({
 })
 
 $form.Add_FormClosed({
+    $labTimer.Stop(); $labTimer.Dispose()
     $timer.Stop(); $timer.Dispose()
     $lanesTimer.Stop(); $lanesTimer.Dispose()
     $delayedRefresh.Stop(); $delayedRefresh.Dispose()
