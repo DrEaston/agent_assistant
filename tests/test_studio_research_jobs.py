@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from apps.issues.research_jobs import Directive, Journal, LocalGPU, Sample
+from apps.issues.research_jobs import Directive, Journal, LocalGPU, ProcessEvidence, Sample
 
 
 class Lifecycle(unittest.TestCase):
@@ -18,6 +18,7 @@ class Lifecycle(unittest.TestCase):
         self.current = self.free
         self.identity = (1, "paired", "paired")
         self.approved = {7: self.spec}
+        self.evidence = None
         self.open()
         self.j.register(self.spec, authorized=self.spec)
 
@@ -27,7 +28,8 @@ class Lifecycle(unittest.TestCase):
                 return self.current
             return replace(self.current, gpu=replace(self.current.gpu, challenge=challenge))
 
-        return Journal(self.path, binding=lambda: self.identity, measure=measure, clock=lambda: 100,
+        return Journal(self.path, inspect_process=lambda token: self.evidence,
+                       binding=lambda: self.identity, measure=measure, clock=lambda: 100,
                        clearance=lambda build, stage: self.approved.get(build))
 
     def open(self):
@@ -39,6 +41,7 @@ class Lifecycle(unittest.TestCase):
         return self.j.claim(spec or self.spec, "fixture", "a"*40)
 
     def event(self, token, state, output="", pid="12:345", **kw):
+        self.evidence = ProcessEvidence(token, pid, state != "running")
         return self.j.observe(7, "fixture", token, pid, state, output=output, **kw)
 
     def launch(self, reservation):
