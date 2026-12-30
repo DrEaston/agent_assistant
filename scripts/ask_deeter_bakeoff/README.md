@@ -33,6 +33,34 @@ be corrected in the launcher too. Set `DIETER_KIWI_BASE` to the separate
 local Hugging Face Qwen3-8B folder. Preflight checks files, imports and the
 sweep dry run without loading weights or testing GPU capacity.
 
+### One-time Windows setup for the pinned Lab v2 companion
+
+After the idle stability trial, wait until Lab and Ask are idle. From the
+companion user's clean checkout of main, run the following in PowerShell
+with Python 3.11 or newer.
+
+```powershell
+git pull --ff-only origin main
+if ($LASTEXITCODE -eq 0) { python -B -m scripts.setup_kiwi_lab --install }
+```
+
+The command checks the local research environment, model files and QLoRA
+dry run. If the pinned runner requires a cases path, it writes the existing
+synthetic training split under the user's Deeter research folder and sets
+`DIETER_KIWI_CASES` for that Windows user. The sweep still adds permission
+pairs once. An existing override stays in place. New runners can use
+the defaults directly.
+
+For the original [b13759 Windows CPU package](https://github.com/ggml-org/llama.cpp/releases/tag/b13759)
+with no CUDA device, setup downloads about 784 MB of CUDA 12.4 software,
+verifies both archives by SHA-256 and adds only missing libraries. Allow
+3 GB of free space. Weights stay local. The normal idle sync backs up
+the companion, updates modules and restarts the scheduled task. The
+custom runner and desktop GPU gate stay in place. Launch a Kiwi campaign
+separately after setup succeeds.
+
+### Manual comparison
+
 Start two trusted, offline, OpenAI-compatible servers with **already installed**
 weights and strict JSON schema support. Disable cloud routing, request logging
 and thinking mode. Use a local Ollama Qwen3 8B on port 11434 for A and a
