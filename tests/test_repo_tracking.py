@@ -6,14 +6,41 @@ import secrets
 import unittest
 import uuid
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from threading import Barrier
 from unittest import mock
 
 from fastapi.testclient import TestClient
 
 from apps.assistant import connector, project_builds, repos
 from core.connector.tools import ToolError
-from database import reset_current_user_id, set_current_user_id
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class WorkerAuditTests(unittest.TestCase):
+    def test_concurrent_calls_each_commit_one_metadata_record(self):
+        db = Database(":memory:")
+        conn = db.connect()
+        self.addCleanup(conn.close)
+        workers = 8
+        start = Barrier(workers)
+
+        def write_calls(worker):
+            user = {"id": worker + 10, "device_token_id": worker + 1}
+            start.wait(timeout=10)
+            for i in range(50):
+                repos.Repos(db).audit_tool_call(user, f"tool_{i}", ok=i % 2 == 0)
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(write_calls, range(workers)))
+
+        self.assertFalse(conn.in_transaction)
+        rows = conn.execute("SELECT * FROM assistant_device_tool_calls").fetchall()
+        self.assertCountEqual(
+            [(r["token_id"], r["user_id"], r["tool_name"], r["ok"]) for r in rows],
+            [(w + 1, w + 10, f"tool_{i}", int(i % 2 == 0)) for w in range(workers) for i in range(50)])
+        self.assertCountEqual(rows[0].keys(), ["id", "token_id", "user_id", "tool_name", "called_at", "ok"])
 
 
 class RepoTrackingTests(unittest.TestCase):
