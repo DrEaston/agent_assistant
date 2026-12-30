@@ -55,6 +55,11 @@ def snr(d):
     return (max(d) - percentile(d, 0.5)) / sigma if sigma > 1e-12 else float("inf")
 
 
+def quiet_snr(d):
+    """Same peak above median as snr(), scaled by the quiet part of the trace."""
+    return transient(d) / quiet_sigma(d)
+
+
 def correlation(a, b):
     n = len(a)
     if n < 2:
@@ -85,6 +90,7 @@ def region_metrics(method_trace, ref_trace, raw_trace, g=0.92, active_sigmas=4.0
     m, r, w = dff(method_trace), dff(ref_trace), dff(raw_trace)
     ref_amp = transient(r)
     snr_raw, snr_m = snr(w), snr(m)
+    quiet_raw = quiet_snr(w)
     threshold = active_sigmas * robust_sigma(w)
     return {
         "correlation": correlation(m, r),
@@ -92,6 +98,7 @@ def region_metrics(method_trace, ref_trace, raw_trace, g=0.92, active_sigmas=4.0
         "peak_shift": peak_frame(m) - peak_frame(r),
         "peak_frame": peak_frame(m),
         "snr_gain": snr_m / snr_raw if 0 < snr_raw < float("inf") else None,
+        "quiet_snr_gain": quiet_snr(m) / quiet_raw if 0 < quiet_raw < float("inf") else None,
         "spike_correlation": correlation(ar1_deconvolve(m, g), ar1_deconvolve(r, g)),
         "active": 1 if max(m) - percentile(m, 0.5) > threshold else 0,
     }

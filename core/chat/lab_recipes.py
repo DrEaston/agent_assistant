@@ -55,6 +55,12 @@ RECIPES = {
         "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.run_bakeoff", "--movie", "{P4_MOVIE}", "--device", "cuda",
                  "--max-vram-gb", MAX_VRAM_GB, "--out", "{OUT}"),
     },
+    "calcium_v2_bakeoff": {
+        "models": ("SUPPORT", "ConvAttn", "DenoiseUNet", "Mean4", "Median4"),
+        "family": "calcium", "label": "Run P4 V2 Bake-Off (CUDA)", "gpu": True, "timeout": 43200,
+        "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.run_bakeoff", "--movie", "{P4_MOVIE}", "--device", "cuda",
+                 "--max-vram-gb", MAX_VRAM_GB, "--preset", "v2_bakeoff", "--out", "{OUT}"),
+    },
     "ask_hybrid_sweep": {
         "models": (), "family": "ask", "label": "Run Hybrid Sweep", "gpu": False, "timeout": 3600,
         "argv": ("{PY}", "-m", "scripts.ask_deeter_bakeoff.sweep_hybrid", "--cases", "{CASES}", "--out", "{OUT}"),

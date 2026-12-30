@@ -26,6 +26,20 @@ P4 = dict(dff_snr_gain=2, spike_correlation=.6, abs_peak_shift=1, false_activity
 
 
 class CampaignTests(unittest.TestCase):
+    def test_calcium_v2_recipe_and_quiet_gain(self):
+        rid = "calcium_v2_bakeoff"
+        spec = lab_recipes.recipe(rid)
+        self.assertTrue(spec["gpu"])
+        self.assertEqual(spec["family"], "calcium")
+        argv = lab_recipes.build_argv(rid, python="python", out="out", p4_movie="movie.npy")
+        for flag, value in [("--preset", "v2_bakeoff"), ("--device", "cuda"),
+                            ("--max-vram-gb", "20"), ("--movie", "movie.npy")]:
+            self.assertEqual(argv[argv.index(flag) + 1], value)
+        rows = {name: dict(P4, quiet_snr_gain=1.25)
+                for name in ("SUPPORT", "ConvAttn", "DenoiseUNet", "Mean4", "Median4")}
+        self.assertEqual(clean_scorecard({**rows, "unknown": P4}, rid), rows)
+        self.assertEqual(clean_scorecard(rows), rows)
+
     def test_support_deep_sweep_recipe_and_scores(self):
         rid = "calcium_support_deep_sweep"
         spec = lab_recipes.recipe(rid)
