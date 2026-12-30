@@ -65,9 +65,11 @@ def gpu_sample(query=_nvidia, usage=_windows_usage):
     free = query("gpu=memory.free")
     rows = query("compute-apps=pid,used_gpu_memory")
     unknown = {"gpu": "unknown"}
-    # An empty compute list cannot exclude graphics workloads.
-    if not free.isdecimal() or not int(free) or not rows:
+    if not free.isdecimal() or not int(free) or not isinstance(rows, str):
         return unknown
+    # An empty compute list cannot exclude graphics workloads.
+    if rows == "":
+        return {"gpu": "unknown", "vram": int(free)}
     pids = set()
     fallback = False
     for row in rows.splitlines():
