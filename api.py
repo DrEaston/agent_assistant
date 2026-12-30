@@ -701,10 +701,8 @@ def _conversation_companion_lane(lane, user_id):
     """
     if lane != "bertha" or user_id is None:
         return None
-    rows = Repos(db)._conn().execute(
-        "SELECT id FROM assistant_device_tokens WHERE user_id = ? AND revoked = 0 AND lower(trim(label)) = ?",
-        (int(user_id), BERTHA_DEVICE_LABEL)).fetchall()
-    return f"device-{rows[0]['id']}" if len(rows) == 1 else None
+    token_id = Repos(db).unique_device_id(user_id, BERTHA_DEVICE_LABEL)
+    return f"device-{token_id}" if token_id is not None else None
 
 
 chat_routes.configure_conversation_companion(CompanionBroker(), _conversation_companion_identity,

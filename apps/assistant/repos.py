@@ -194,6 +194,16 @@ class Repos:
                                  (int(token_id), self._user()))
             self.db._commit()
 
+    def unique_device_id(self, user_id, label):
+        """Return the token id only when one unrevoked device matches for this user."""
+        # Keep the shared connection locked through fetch, just as for connector_user.
+        # The schema lock in _conn() alone ends before simultaneous check-ins run this query.
+        with self.db._write_lock:
+            rows = self._conn().execute(
+                "SELECT id FROM assistant_device_tokens WHERE user_id = ? AND revoked = 0 "
+                "AND lower(trim(label)) = lower(trim(?)) LIMIT 2", (int(user_id), label)).fetchall()
+        return rows[0]["id"] if len(rows) == 1 else None
+
     def user_for_token(self, token):
         """The user id a device token belongs to (None when unknown or revoked); notes it was used."""
         token = str(token or "").strip()
