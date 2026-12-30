@@ -111,11 +111,14 @@ class TimelineTests(unittest.TestCase):
 
     def test_studio_281_duration_samples_keep_antigravity_separate(self):
         ended = time.time()
-        build = self._build("codex")
-        self.builds._set(build, status="replied", builder_lane="antigravity",
-                         created_at=ended - 600, updated_at=ended)
+        # _set stamps updated_at itself. Database setup time is not part of either sample.
+        for lane, seconds in (("antigravity", 600), ("deepseek", 420)):
+            build = self._build("codex")
+            with mock.patch("core.chat.builds.time.time", return_value=ended):
+                self.builds._set(build, status="replied", builder_lane=lane, created_at=ended - seconds)
         samples = self.builds.duration_samples(1)
         self.assertAlmostEqual(samples["antigravity"][0], 10.0, places=1)
+        self.assertEqual(samples["deepseek"], [7.0])
         self.assertEqual(samples["codex"], [])
 
     def test_studio_181_timeline_identifies_each_builder_once(self):
