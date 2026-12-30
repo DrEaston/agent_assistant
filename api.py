@@ -4206,6 +4206,8 @@ def app_area_from_url(page_url):
         return "Scheduler"
     if page_url.startswith("/apps/trainer"):
         return "Trainer"
+    if page_url.startswith("/academy") or page_url.startswith("/apps/academy"):
+        return "Academy"
     if page_url.startswith("/apps/music") or page_url.startswith("/apps/playlists"):
         return "Music"
     if page_url.startswith("/apps/assistant") or page_url.startswith("/apps/planner") or page_url.startswith("/dashboard"):
@@ -4219,6 +4221,8 @@ def app_area_from_feedback_text(text):
     normalized = (text or "").lower()
     if any(token in normalized for token in ["trainer app", "dieter trainer", "strava", "workout", "run graph", "bike graph"]):
         return "Trainer"
+    if any(token in normalized for token in ["academy", "deeter academy", "dieter academy", "learning campaign"]):
+        return "Academy"
     if any(token in normalized for token in ["recipe app", "kitchen app", "dieter kitchen", "grocery", "recipe", "bake mode"]):
         return "Kitchen / Recipes"
     if any(token in normalized for token in ["music app", "playlist", "spotify", "dieter music"]):
@@ -4267,6 +4271,8 @@ def normalize_app_feedback_area(area, page_url=""):
         return "Scheduler"
     if "trainer" in lower or "workout" in lower or "strava" in lower:
         return "Trainer"
+    if "academy" in lower:
+        return "Academy"
     if "music" in lower or "playlist" in lower or "spotify" in lower:
         return "Music"
     if "auth" in lower or "login" in lower or "guest" in lower:

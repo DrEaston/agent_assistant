@@ -48,6 +48,7 @@ NAV_APPS = (
     ("kitchen", "Kitchen", "/apps/recipes"),
     ("assistant", "Assistant", "/apps/assistant"),
     ("trainer", "Trainer", "/apps/trainer"),
+    ("academy", "Academy", "/academy"),
     ("issues", "Studio", "/apps/issues"),
 )
 

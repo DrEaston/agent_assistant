@@ -3,6 +3,7 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from database import get_current_user_id
 from . import presentation
+from .manifest import APP as ACADEMY_APP
 from .store import AcademyStore
 
 router = APIRouter(); store = None; templates = None
@@ -11,7 +12,9 @@ def configure(database, jinja):
     global store, templates
     store, templates = AcademyStore(database), jinja
 
-def render(name, **context): return HTMLResponse(templates.get_template(name).render(**context))
+def render(name, **context):
+    context.setdefault("app", ACADEMY_APP)
+    return HTMLResponse(templates.get_template(name).render(**context))
 
 def _campaign_or_404(campaign_id):
     campaign = store.campaign(get_current_user_id(), campaign_id)

@@ -166,6 +166,17 @@
           <span class="small muted">Connect Strava</span>
           {% endif %}
         </a>
+        <a class="tile accent-academy" href="/academy">
+          <span class="kicker">Academy</span>
+          {% if personal.learning %}
+          {% set next_lesson = personal.learning[0] %}
+          <span class="tile-title">{{ next_lesson.title }}</span>
+          <span class="small muted">{{ next_lesson.campaign }} · Mastery {{ next_lesson.mastery }}/{{ next_lesson.target }}</span>
+          {% else %}
+          <span class="tile-title">Explore learning campaigns</span>
+          <span class="small muted">Build verified skills from real projects</span>
+          {% endif %}
+        </a>
         <a class="tile accent-music" href="/apps/music/playlists">
           <span class="kicker">Music</span>
           {% if playlist_drafts %}

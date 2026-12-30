@@ -419,7 +419,7 @@ class StudioStore:
         title = row.get("report_title") or "Coding update"
         detail = " ".join(str(row.get("outcome") or row.get("request") or "Build replied.").split())[:240]
         pr = row.get("pull_request")
-        live = {"Kitchen": "/apps/recipes", "Trainer": "/apps/trainer", "Academy": "/apps/assistant/academy", "Studio / Security": "/apps/issues/now", "Assistant": "/apps/assistant"}[group]
+        live = {"Kitchen": "/apps/recipes", "Trainer": "/apps/trainer", "Academy": "/academy", "Studio / Security": "/apps/issues/now", "Assistant": "/apps/assistant"}[group]
         return {"group": group, "title": title, "detail": detail,
                 "url": f"https://github.com/DrEaston/agent_assistant/pull/{pr}" if pr else f"/apps/issues/{row['report_id']}" if row.get("report_id") else "/apps/issues/now",
                 "live_url": live, "version": str(int(float(row.get("updated_at") or 0)))}
