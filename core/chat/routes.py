@@ -195,6 +195,17 @@ def _companion_enabled():
     return raw not in {"0", "false", "no", "off"}
 
 
+def subscription_turn(user_id, text):
+    """One isolated, tool-free request for an app. Never use a metered fallback."""
+    if not _companion_enabled() or not _ask_companion:
+        return None
+    capability = _ask_companion.capability(user_id, "chatgpt")
+    if not capability:
+        return None
+    return _ask_companion.submit(user_id, "chatgpt", capability["models"][0],
+                                 [{"role": "user", "text": text}], worker_id=capability["worker_id"])
+
+
 def _ask_providers(capability=""):
     providers = [dict(item) for item in ASK_PROVIDERS]
     if not _companion_enabled():

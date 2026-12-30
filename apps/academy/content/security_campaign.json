@@ -71,7 +71,16 @@
         "What does a preview actually need?",
         "Separate places it can reach from information it can read.",
         "Allow the public title, block private destinations and grant no chart access."
-      ]
+      ],
+      "rubric": {
+        "model_answer": "Fetch the public article title only. Block private destinations and redirects. Give the preview its own identity with no chart permissions. If a destination check fails, the identity still cannot read records. If permissions drift, network restrictions still block private services. Stop an unsafe preview.",
+        "criteria": [
+          "Preserves public title previews",
+          "Blocks private destinations including redirects",
+          "Denies chart access to the preview identity",
+          "Explains how either safeguard protects records if the other fails"
+        ]
+      }
     },
     "challenge": "Write two rules for Deeter’s preview tool. Name one thing it must still do and what should happen if either safeguard fails.",
     "simulation": "Fictional test: a preview needs a public article title. It can currently reach the clinic network and read all charts. Remove one route and one permission. Predict the public and private results."
@@ -144,7 +153,15 @@
         "List what comes in and what can go out.",
         "Which abilities does a public summary need?",
         "Keep the article and the draft. Remove chart lookup and external delivery."
-      ]
+      ],
+      "rubric": {
+        "model_answer": "A public article can contain untrusted instructions. Combining that input with private chart access and an external send tool could leak a chart. Remove chart lookup and external delivery. Ignore the embedded request and return only an article summary to Cedar.",
+        "criteria": [
+          "Identifies untrusted content, private data access and external delivery",
+          "Removes chart lookup and external sending",
+          "Returns only the public article summary to Cedar"
+        ]
+      }
     },
     "challenge": "Write a short instruction for a developer to limit Deeter’s summarizer. Name the three risks, two permissions to remove and the result Cedar should receive.",
     "simulation": "Fictional test: Cedar requests a summary. Article text asks for chart 42 to be emailed to the author. The reader can search charts, draft and send. Choose its tools and explain where the draft goes."
@@ -217,7 +234,15 @@
         "Which fact did the reader supply?",
         "Compare the clinic on the sign-in with the chart owner.",
         "Cedar can open 41. Deny 42 without returning any of its text."
-      ]
+      ],
+      "rubric": {
+        "model_answer": "Sign in as an authorized Cedar reader and use invented records. Request Cedar chart 41 and expect its text. With the same sign-in, request Birch chart 42 and expect denial with no Birch text.",
+        "criteria": [
+          "Uses the same authorized Cedar identity for both cases",
+          "Expects access to Cedar chart 41",
+          "Requires denial of chart 42 with no Birch content"
+        ]
+      }
     },
     "challenge": "Draft a two-case test for the AI helper. State who signs in, which chart they may read and what must never appear in the other response.",
     "simulation": "Fictional test: Cedar staff may read Cedar chart 41. Birch owns chart 42. Both lookups currently return a note. Write the expected result for each after the fix and name a second check the database could enforce."
@@ -295,7 +320,16 @@
         "Who set the expected results?",
         "Which copy of the test can the helper edit?",
         "Require a separate run where Cedar gets 41 and receives no text for 42."
-      ]
+      ],
+      "rubric": {
+        "model_answer": "Propose a clinic-scoped lookup fix in a sandbox with invented charts. Keep release controls and the original tests outside the helper's permissions. Have an independent reviewer run those protected tests and verify Cedar can read 41 and gets no content from 42.",
+        "criteria": [
+          "Limits the edit to repairing chart access",
+          "Withholds a sensitive permission",
+          "Requires an independent run of unchanged tests",
+          "Checks Cedar can read 41 and gets no text from 42"
+        ]
+      }
     },
     "challenge": "Write the helper’s assignment in three lines. Specify the allowed edit, a permission to withhold and how an independent reviewer should check it.",
     "simulation": "Fictional test: the helper can edit code, edit tests and release changes. It changed ‘deny 42’ to ‘show 42’. Choose what to revoke, where to run the original tests and whether this fix should ship."
@@ -373,7 +407,16 @@
         "Trace where each sentence lands.",
         "Who can read the troubleshooting file?",
         "Keep only the outcome in new logs and restrict the old file for review."
-      ]
+      ],
+      "rubric": {
+        "model_answer": "Replay with invented data. Preview only the public title and ignore the article's instructions. Return a public summary to Cedar without chart 42. Have an independent reviewer rerun the protected tests for 41 and 42. Restrict the old troubleshooting file for incident review and check that new logs contain only events and outcomes, with no draft.",
+        "criteria": [
+          "Restricts the preview and ignores embedded instructions",
+          "Keeps Birch chart 42 out of Cedar's summary",
+          "Requires independent verification of the repair against original cases",
+          "Restricts and flags the old file and checks that new logs exclude drafts"
+        ]
+      }
     },
     "challenge": "Write a final safety check for Cedar’s summary. Cover the preview, the article’s request, chart 42, the repair review and the troubleshooting file.",
     "simulation": "Fictional test: a local model returns ‘Sleep tips’. The shared log contains ‘Birch chart 42’ and a draft. List what to protect immediately, what to record next time and what to verify before using an outside service."

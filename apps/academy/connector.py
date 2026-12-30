@@ -1,10 +1,13 @@
 """Narrow connector tools for building and checking reviewed Academy campaigns."""
 
+import json
+
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
 from database import get_current_user_id
 
 from . import classes as academy_classes
 from .store import AcademyStore
+from .grader import material
 
 
 _state = {"db": None, "research": None, "report_filer": None}
@@ -18,13 +21,16 @@ CHAT_SAFE_TOOLS = frozenset({
     "academy_evidence_read",
     "academy_reward_events_read",
     "academy_report_lesson_improvement",
+    "academy_feedback_record",
+    "academy_feedback_list",
 })
 
 CHAT_NOTES = """Academy (lessons, class assignment mockups, and reviews on /academy*):
 - Before discussing a question or recording feedback, call academy_lesson_read with the current page's campaign_id + skill_id
   (or class_slug + assignment_slug on /academy/classes/... pages). On a review page, call academy_evidence_read too.
 - Help talk through confusing wording, concepts, examples, or assignment rubrics. Never award mastery, change XP, or invent grades.
-- Whenever the user tells you how a lesson, assignment, question, hint, example, or rubric needs to improve, call
+- Discuss freely. Only when explicitly asked to save chapter or review feedback, call academy_feedback_record.
+  Include evidence_id for review feedback. Only when asked to file a Studio change, call
   academy_report_lesson_improvement to turn their input directly into an executable Studio report (with a short summary, clear
   what-to-change description, and concrete done_when verification criteria). Reply concisely with the created Studio report # and link."""
 
@@ -62,7 +68,13 @@ def create_campaign(args):
 
 
 def read_campaign(args):
-    return {"campaign": _campaign(args.get("campaign_id"))}
+    campaign = _campaign(args.get("campaign_id"))
+    for skill in campaign["skills"]:
+        quest = skill["quest"]
+        if quest:
+            data = AcademyStore.load_json(quest["structured_json"], {})
+            quest["structured_json"] = json.dumps(_strip_private_rubric(data))
+    return {"campaign": campaign}
 
 
 def read_review_queue(args):
@@ -232,13 +244,42 @@ def read_evidence(args):
     if not evidence:
         raise ToolError("That Academy evidence record wasn't found.")
     skill = next((s for s in campaign["skills"] if s["id"] == evidence["skill_id"]), None)
+    quest = _store().attempt_quest(skill, evidence)
+    context = material(campaign["id"], quest)
     return {
+        "chapter": context if evidence["assessor"] else _strip_private_rubric(context),
         "campaign_id": campaign["id"],
         "campaign_title": campaign["title"],
         "skill": {"id": skill["id"], "title": skill["title"], "goal": skill["goal"]} if skill else None,
         "evidence": evidence,
         "page": site_url(f"/academy/{campaign['id']}/review/{evidence_id}"),
     }
+
+
+def record_feedback(args):
+    campaign = _campaign(args.get("campaign_id"))
+    skill_id = whole_number(args.get("skill_id"), "skill_id")
+    uid = get_current_user_id()
+    if not any(s["id"] == skill_id for s in campaign["skills"]):
+        raise ToolError("That chapter wasn't found in this campaign.")
+    evidence_id = None
+    if args.get("evidence_id") is not None:
+        evidence_id = whole_number(args["evidence_id"], "evidence_id")
+        evidence = _store().evidence_for(uid, campaign["id"], evidence_id)
+        if not evidence or evidence["skill_id"] != skill_id:
+            raise ToolError("That attempt does not belong to this chapter.")
+    text = AcademyStore._clean_text(args.get("feedback"), 4000)
+    category = args.get("category") or "other"
+    if not text or category not in FEEDBACK_CATEGORIES:
+        raise ToolError("Supply feedback and a valid category.")
+    return _store().record_lesson_feedback(
+        uid, target_kind="review" if evidence_id else "chapter", summary=text[:120], what=text,
+        campaign_id=campaign["id"], skill_id=skill_id, evidence_id=evidence_id, category=category)
+
+
+def list_feedback(args):
+    campaign = _campaign(args.get("campaign_id"))
+    return {"feedback": _store().lesson_feedback_for(get_current_user_id(), campaign_id=campaign["id"], limit=50)}
 
 
 def report_lesson_improvement(args):
@@ -405,7 +446,8 @@ STRUCTURED_HELP = (
     "slides [{title, body}] one idea each, 70 words or fewer; "
     "visual {kind: flow|timeline|compare, steps: [2-6 short labels], caption} drawn as an inline diagram; "
     "contrast {breaks: what actually breaks, stops: what stops it}; "
-    "check {question, options, answer, explanation} instant-feedback retrieval check; hints [3 hints, gentlest first]; scenario {input, observed, consequence}.")
+    "check {question, options, answer, explanation} instant-feedback retrieval check; hints [3 hints, gentlest first]; scenario {input, observed, consequence}. "
+    "Optional rubric {model_answer (1-1200 characters), criteria (2-6 distinct checks of 1-240 characters each)}.")
 
 
 def tools():
@@ -437,6 +479,14 @@ def tools():
                  "campaign_id": campaign_id,
                  "evidence_id": {"type": "integer", "description": "Evidence ID from the review page URL."},
              }, ("campaign_id", "evidence_id"), read_only=True),
+        Tool("academy_feedback_record", "Save Academy feedback",
+             "Only on explicit request, save a chapter or review comment without filing a Studio report.",
+             record_feedback, {"campaign_id": campaign_id, "skill_id": {"type": "integer"},
+                               "evidence_id": {"type": "integer"}, "feedback": {"type": "string"},
+                               "category": {"type": "string", "enum": list(FEEDBACK_CATEGORIES)}},
+             ("campaign_id", "skill_id", "feedback")),
+        Tool("academy_feedback_list", "Read Academy feedback", "Read the latest 50 campaign comments.",
+             list_feedback, {"campaign_id": campaign_id}, ("campaign_id",), read_only=True),
         Tool("academy_report_lesson_improvement", "Turn lesson feedback into an executable Studio report",
              "File an executable Studio report in the Academy area from the learner's input on how a chapter or "
              "class assignment needs to improve. Links the Studio report back to the lesson page. Cannot award mastery.",
