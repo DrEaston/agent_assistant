@@ -46,10 +46,11 @@ class Refused(Exception):
 
 
 class LabStore:
-    def __init__(self, db, clock=time.time, note_callback=None, cooldown_seconds=45):
+    def __init__(self, db, clock=time.time, note_callback=None, cooldown_seconds=45, notebook_callback=None):
         self.db = db
         self.clock = clock
         self.note_callback = note_callback
+        self.notebook_callback = notebook_callback
         self.cooldown = max(0, int(cooldown_seconds))
         self.lock = getattr(db, "_write_lock", LOCK)
         self._ready = False
@@ -69,6 +70,8 @@ class LabStore:
                 for name in ("requested_by", "reason"):
                     if name not in columns:
                         conn.execute(f"ALTER TABLE lab_campaigns ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+                if "pending_notebook" not in columns:
+                    conn.execute("ALTER TABLE lab_campaigns ADD COLUMN pending_notebook INTEGER NOT NULL DEFAULT 0")
                 conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS lab_one_campaign ON lab_campaigns(user_id) "
                              "WHERE state IN ('running','paused')")
                 conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS lab_one_step ON lab_runs(campaign_id) "
@@ -219,16 +222,28 @@ class LabStore:
                                  (self.clock(), owner, cutoff))
 
     def _deliver(self, owner):
-        if not self.note_callback:
-            return
-        for run in self._rows("SELECT * FROM lab_runs WHERE user_id=? AND pending_note IS NOT NULL LIMIT 8", (owner,)):
-            try:
-                project = RULES[RECIPES[run["recipe"]]["family"]]["project_id"]
-                self.note_callback(owner, project, run["id"], run["pending_note"])
-            except Exception:
-                continue  # The outbox survives a failed project write.
-            with self._write() as conn:
-                conn.execute("UPDATE lab_runs SET pending_note=NULL WHERE user_id=? AND id=?", (owner, run["id"]))
+        if self.note_callback:
+            for run in self._rows("SELECT * FROM lab_runs WHERE user_id=? AND pending_note IS NOT NULL LIMIT 8", (owner,)):
+                try:
+                    project = RULES[RECIPES[run["recipe"]]["family"]]["project_id"]
+                    self.note_callback(owner, project, run["id"], run["pending_note"])
+                except Exception:
+                    continue  # The outbox survives a failed project write.
+                with self._write() as conn:
+                    conn.execute("UPDATE lab_runs SET pending_note=NULL WHERE user_id=? AND id=?", (owner, run["id"]))
+        if self.notebook_callback:
+            for camp in self._rows(
+                "SELECT id FROM lab_campaigns WHERE user_id=? AND pending_notebook=1 LIMIT 4", (owner,)
+            ):
+                try:
+                    self.notebook_callback(owner, camp["id"])
+                except Exception:
+                    continue  # The outbox survives a transient notebook write error.
+                with self._write() as conn:
+                    conn.execute(
+                        "UPDATE lab_campaigns SET pending_notebook=0 WHERE user_id=? AND id=?",
+                        (owner, camp["id"]),
+                    )
 
     def directive(self, user_id, *, capable=True):
         """Only the paired check-in schedules steps. Old companions cannot launch campaigns."""
@@ -297,11 +312,14 @@ class LabStore:
         note = summary(index - 1, total, rid, state, card)
         conn.execute("UPDATE lab_runs SET pending_note=? WHERE id=? AND user_id=?", (note, run["id"], owner))
         conn.execute("UPDATE lab_campaigns SET current_index=?,state=?,active_run_id=NULL,champion_run_id=?,"
-                     "champion_score=?,champions=?,next_eligible_at=?,updated_at=?,note=? WHERE user_id=? AND id=?",
+                     "champion_score=?,champions=?,next_eligible_at=?,updated_at=?,note=?,pending_notebook=? "
+                     "WHERE user_id=? AND id=?",
                      (index, status, best.get("run"), best.get("score"), json.dumps(winners),
-                      now + c["cooldown_seconds"] if index < total else now, now, note, owner, c["id"]))
+                      now + c["cooldown_seconds"] if index < total else now, now, note,
+                      1 if status == "completed" else 0, owner, c["id"]))
         if status == "completed":
             self._promote_next(conn, owner, now)
+        return status == "completed"
 
     def report(self, user_id, event):
         if not isinstance(event, dict):
@@ -309,6 +327,7 @@ class LabStore:
         state = event.get("state")
         if state not in ("running", "completed", "stopped", "failed", "timeout"):
             return False
+        completed_campaign = False
         with self._write() as conn:
             rows = self._rows("SELECT * FROM lab_runs WHERE id=? AND user_id=?", (str(event.get("run")), user_id))
             if not rows or rows[0]["state"] not in ACTIVE:
@@ -352,7 +371,10 @@ class LabStore:
                              "version=?,stop_requested=0 WHERE id=?", (state, stage, 100 if state == "completed"
                              else progress, note, json.dumps(card) if card else "", now, version, run["id"]))
                 if c:
-                    self._advance(conn, user_id, c, run, state, card, now)
+                    completed_campaign = bool(self._advance(conn, user_id, c, run, state, card, now))
+        if completed_campaign and self.notebook_callback:
+            with self.lock:
+                self._deliver(user_id)
         return True
 
     def campaigns(self, user_id, active=False):

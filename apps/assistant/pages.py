@@ -109,16 +109,27 @@ def projects_page(*, projects, categories=()):
                   page_url="/apps/assistant/projects")
 
 
-def project_page(*, project, actions, goals, blockers, notes, todos, photos=(), done="", error="",
+def project_page(*, project, actions, goals, blockers, notes, todos, photos=(), notebooks=(), done="", error="",
                  home=None, activity=None, prompt=None, time=None, start=None):
     from .projects import CATEGORIES, category, label
     project = dict(project, number=label(project["id"]), category=category(project.get("category")))
     return render("assistant_project.html", title=project["name"], project=project, categories=CATEGORIES,
                   actions=actions, goals=goals,
-                  blockers=blockers, notes=notes, todos=todos, photos=list(photos or ()), done=done, error=error,
+                  blockers=blockers, notes=notes, todos=todos, photos=list(photos or ()),
+                  notebooks=list(notebooks or ()), done=done, error=error,
                   home=home or {"lives_in": "dieter", "label": ""},
                   activity=activity, prompt=prompt, time=time or {}, start=start, current="/apps/assistant/projects",
                   page_url=f"/projects/{project['id']}")
+
+
+def research_notebook_page(*, project, notebook, notebooks=(), done=""):
+    from .projects import label
+    project = dict(project, number=label(project["id"]))
+    title = notebook["title"] if notebook else f"Research Notebooks · {project['name']}"
+    page_url = notebook["url"] if notebook else f"/projects/{project['id']}/notebooks"
+    return render("assistant_research_notebook.html", title=title, project=project, notebook=notebook,
+                  notebooks=list(notebooks or ()), done=done, current="/apps/assistant/projects",
+                  page_url=page_url)
 
 
 def action_page(*, project, action, steps):

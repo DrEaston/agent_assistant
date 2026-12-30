@@ -45,7 +45,7 @@
 <div class="card-grid">
 {% for key, preset in (lab.presets or {}).items() %}
 {% set c = lab.campaigns.get(key) %}
-<div class="card stack">
+<div class="card stack"{% if c %} id="campaign-{{ c.id }}"{% endif %}>
   <div class="row spread"><strong>{{ preset.title }}</strong>
     {% if c %}<span class="tag">{{ c.state|capitalize }}</span>{% endif %}
   </div>
@@ -81,6 +81,16 @@
 {% for f in families %}
 {% call ui.section(f.title) %}
 <p class="small muted">{{ f.about }}</p>
+{% set nb = (lab.notebooks or {}).get(f.id) %}
+{% if nb %}
+<div class="card row spread">
+  <span class="label-stack">
+    <span class="title">{{ nb.title }}</span>
+    <span class="small muted">{{ nb.status_label }} · Updated {{ nb.updated_when }}</span>
+  </span>
+  <a class="button" href="{{ nb.url }}">Open Research Notebook</a>
+</div>
+{% endif %}
 {% if f.id == "ask" %}<p><a href="/lab/compare/kiwi">Compare Kiwi and frontier review scorecards</a> <span class="small muted">Opens files locally in your browser.</span></p>{% endif %}
 <div class="card-grid">
 {% for label, what, models in f.choices %}
@@ -127,7 +137,11 @@
 {% endcall %}
 {% endfor %}
 {% call ui.section("Active and recent runs") %}
-{% if lab.runs %}<div class="card flush">{% for run in lab.runs %}<div class="list-row"><div class="grow stack">
+<form method="post" action="/lab/notebooks/backfill" class="row">
+  <button type="submit">Sync Research Notebooks</button>
+  <span class="small muted">Creates or updates project Research Notebooks from completed and failed Lab runs without duplicates.</span>
+</form>
+{% if lab.runs %}<div class="card flush">{% for run in lab.runs %}<div class="list-row" id="run-{{ run.id }}"><div class="grow stack">
 <strong>{{ run.label }}</strong><span class="small muted">{{ run.when }}</span>
 <div class="small muted">{{ run.state|capitalize }}{% if run.stage %} · {{ run.stage }}{% endif %}{% if run.state == "running" %} · {{ run.progress }}%{% endif %}{% if run.stop_requested %} · stopping{% endif %}</div>
 {% if run.note %}<div class="small">{{ run.note }}</div>{% endif %}
