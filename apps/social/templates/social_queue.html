@@ -1,38 +1,154 @@
 {% extends "layout.html" %}
 {% import "components.html" as ui %}
 {% block title %}Social Studio{% endblock %}
-{% block content %}
-  {% call ui.page_header("Social Studio", crumbs=[("Deeter", "/")], sub="Sourced drafts only. Approval never publishes anything.") %}
-  <form method="post" action="/apps/social/draft-week"><button type="submit">Draft this week</button></form>
-  {% endcall %}
-<main class="wrap">
-  {% if saved %}{% call ui.banner("ok") %}Draft queue updated.{% endcall %}{% endif %}
-  {% for skip in skips %}{% call ui.banner() %}<strong>{{ "Running progress" if skip.kind == "running" else "Science / engineering / Deeter" }} is waiting for the week of {{ skip.week }}.</strong> {{ skip.reason }}{% endcall %}{% endfor %}
-  <article class="card stack"><strong>Voice preferences</strong><p class="small muted">Only preferences you explicitly save here influence later drafts.</p>{% for style in styles %}<div class="list-row">{{ style }}</div>{% endfor %}<form method="post" action="/apps/social/style" class="row"><input name="preference" maxlength="300" required placeholder="For example: Keep captions matter-of-fact"><button type="submit" class="quiet">Save preference</button></form></article>
-  {% for draft in drafts %}
-  <article class="card stack">
-    <div class="row spread"><div><span class="tag">{{ draft.kind_label }}</span> <span class="muted">Week of {{ draft.week }}</span></div>{{ ui.tag(draft.status|title, "ok" if draft.status in ("approved", "copied") else "warn" if draft.status == "rejected" else none) }}</div>
-    <form method="post" action="/apps/social/{{ draft.id }}/save" class="stack">
-      <label for="caption-{{ draft.id }}">Caption</label>
-      <textarea id="caption-{{ draft.id }}" name="caption" maxlength="2200" rows="6" required>{{ draft.caption }}</textarea>
-      <div class="small muted">{{ draft.caption|length }} characters</div>
-      <button type="submit" class="quiet">Save edit</button>
-    </form>
-    <div><strong>Sources</strong>{% for claim in draft.claims %}<div class="list-row"><div class="grow"><div>{{ claim.claim_text }}</div><a href="{{ claim.source_url }}">{{ claim.source_label }}</a></div></div>{% endfor %}</div>
-    <div class="stack"><strong>Photos and graphics</strong>
-      {% for asset in draft.assets %}<div class="list-row"><a href="/media/{{ asset.media_id }}">{{ asset.asset_kind|title }}</a><span class="small muted">{{ asset.alt_text }}</span></div>{% endfor %}
-      {% if photos %}<form method="post" action="/apps/social/{{ draft.id }}/photo" class="stack"><label>Approved Media photo<select name="media_id" required>{% for photo in photos %}<option value="{{ photo.id }}">{{ photo.title }}</option>{% endfor %}</select></label><label>Alt text<input name="alt_text" required maxlength="300"></label><button type="submit" class="quiet">Attach photo</button></form>{% else %}<p class="small muted">Approve a kept picture on its Media page to suggest it here.</p>{% endif %}
-      <form method="post" action="/apps/social/{{ draft.id }}/graphic"><button type="submit" class="quiet">Make sourced graphic</button></form>
+{% macro post(draft) %}
+  {% set url = "/apps/social/" ~ draft.id %}
+  {% set ready = draft.status in ("approved", "copied") %}
+  <article class="card stack post-preview" id="post-{{ draft.id }}">
+    <div class="row spread">
+      <strong>{{ draft.kind_label }}</strong>
+      {{ ui.tag({"proposed":"Suggested", "editing":"Edited", "approved":"Ready to copy", "copied":"Copied", "rejected":"Discarded"}[draft.status], "ok" if ready else "accent") }}
     </div>
-    <div class="row">
-      {% if draft.status in ("proposed", "editing") %}<form method="post" action="/apps/social/{{ draft.id }}/review/approve"><button type="submit">Approve</button></form>{% endif %}
-      {% if draft.status != "rejected" %}<form method="post" action="/apps/social/{{ draft.id }}/review/reject"><button type="submit" class="quiet danger">Reject</button></form>{% endif %}
-      {% if draft.status in ("approved", "copied") %}<form method="post" action="/apps/social/{{ draft.id }}/review/copy"><button type="submit" class="quiet">Copy caption</button></form>{% endif %}
-      {% if draft.status == "rejected" %}<form method="post" action="/apps/social/{{ draft.id }}/review/edit"><button type="submit">Return to editing</button></form>{% endif %}
+    {% for asset in draft.previews %}
+    <a href="/media/{{ asset.media_id }}"><img loading="lazy" src="/media/{{ asset.media_id }}/file" alt="{{ asset.alt_text }}"></a>
+    {% endfor %}
+    <p class="post-caption">{{ draft.caption }}</p>
+    <div class="small muted">Drafted {{ draft.date }}</div>
+    {% if draft.status == "rejected" %}
+    <form method="post" action="{{ url }}/review/edit"><button>Restore draft</button></form>
+    {% else %}
+    <div class="row post-actions">
+      {% if ready %}
+      <form method="post" action="{{ url }}/review/copy" data-copy><button class="primary">Copy caption</button></form>
+      {% else %}
+      <form method="post" action="{{ url }}/review/approve"><button class="primary">Approve draft</button></form>
+      {% endif %}
+      <button type="button" class="quiet" data-edit aria-controls="edit-{{ draft.id }}">Edit</button>
+      <form method="post" action="{{ url }}/review/reject"><button class="quiet danger">Discard</button></form>
     </div>
+    <div class="small muted" role="status" hidden></div>
+    <details class="post-editor" id="edit-{{ draft.id }}" hidden>
+      <summary>Close editor</summary>
+      <form method="post" action="{{ url }}/save" class="stack">
+        <label for="caption-{{ draft.id }}">Caption</label>
+        <textarea id="caption-{{ draft.id }}" name="caption" maxlength="2200" rows="5" required>{{ draft.caption }}</textarea>
+        <button class="primary">Save edit</button>
+      </form>
+    </details>
+    {% endif %}
+    <details class="small">
+      <summary>Check sources ({{ draft.claims|length }})</summary>
+      {% for claim in draft.claims %}
+      <div class="list-row"><div class="grow">
+        <p>{{ claim.claim_text }}</p>
+        <a href="{{ claim.source_url }}">{{ claim.source_label }}</a>
+      </div></div>
+      {% endfor %}
+    </details>
+    {% if draft.status != "rejected" %}
+    <details class="small stack">
+      <summary>Add a visual</summary>
+      {% if photos %}
+      <form method="post" action="{{ url }}/photo" class="stack">
+        <label>Approved photo
+          <select name="media_id" required>
+            {% for photo in photos %}<option value="{{ photo.id }}">{{ photo.title }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>Describe the photo<input type="text" name="alt_text" required maxlength="300"></label>
+        <button class="quiet">Attach photo</button>
+      </form>
+      {% else %}
+      <p>Approve a photo for Social Studio in <a href="/media">Media</a> to use it here.</p>
+      {% endif %}
+      <form method="post" action="{{ url }}/graphic"><button class="quiet">Make graphic from facts</button></form>
+    </details>
+    {% endif %}
   </article>
-  {% else %}
-  {{ ui.empty("No drafts yet. Draft this week checks recent genuine sources and creates only supported drafts.") }}
-  {% endfor %}
-</main>
+{% endmacro %}
+{% block content %}
+  {{ ui.page_header("Social Studio", sub="Private drafts. Approval lets you copy a caption. Nothing gets published.") }}
+  <main class="wrap stack">
+    {% if saved %}{% call ui.banner("ok") %}Saved privately.{% endcall %}{% endif %}
+    <div class="row spread">
+      <h2>Suggested posts</h2>
+      <form method="post" action="/apps/social/draft-week"><button class="quiet small">Check for ideas</button></form>
+    </div>
+    {% for draft in drafts if draft.status in ("proposed", "editing", "approved") %}
+      {{ post(draft) }}
+    {% else %}
+      {{ ui.empty("No suggestions waiting. New drafts appear when there’s a story to tell.") }}
+    {% endfor %}
+    {% set history = drafts|selectattr("status", "in", ("copied", "rejected"))|list %}
+    {% if history %}
+    <details class="stack">
+      <summary>Copied and discarded ({{ history|length }})</summary>
+      {% for draft in history %}{{ post(draft) }}{% endfor %}
+    </details>
+    {% endif %}
+    <details class="card stack">
+      <summary>Voice preferences</summary>
+      <p class="small muted">Only preferences you save here guide future drafts. Caption edits stay with that post.</p>
+      {% for style in styles %}
+      <form method="post" action="/apps/social/style" class="stack">
+        <input type="hidden" name="previous" value="{{ style }}">
+        <input type="text" name="preference" aria-label="Saved preference {{ loop.index }}" value="{{ style }}" maxlength="300" required>
+        <button class="quiet small">Update preference</button>
+      </form>
+      {% endfor %}
+      <form method="post" action="/apps/social/style" class="stack">
+        <label>New preference<input type="text" name="preference" maxlength="300" required placeholder="Keep it conversational"></label>
+        <button class="quiet">Save preference</button>
+      </form>
+    </details>
+    {% if skips %}
+    <details class="small muted stack">
+      <summary>Why some ideas were skipped</summary>
+      {% for skip in skips %}<p><strong>{{ "Running" if skip.kind == "running" else "What I’m building" }}</strong> · {{ skip.reason }}</p>{% endfor %}
+    </details>
+    {% endif %}
+  </main>
+{% endblock %}
+{% block after %}
+<script>
+  for (const edit of document.querySelectorAll('[data-edit]')) {
+    const panel = document.getElementById(edit.getAttribute('aria-controls'));
+    edit.onclick = () => {
+      panel.hidden = false;
+      panel.open = true;
+      panel.querySelector('textarea').focus();
+    };
+    panel.ontoggle = () => { panel.hidden = !panel.open; };
+  }
+  for (const form of document.querySelectorAll('[data-copy]')) {
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const card = form.closest('article');
+      const status = card.querySelector('[role="status"]');
+      status.hidden = false;
+      try {
+        const response = await fetch(form.action, {method: 'POST'});
+        if (!response.ok || !response.headers.get('content-type')?.startsWith('text/plain')) {
+          status.textContent = 'Reload this page to check the latest draft.';
+          return;
+        }
+        const caption = await response.text();
+        try {
+          await navigator.clipboard.writeText(caption);
+          status.textContent = 'Caption copied. Nothing was published.';
+          card.querySelector('.tag').textContent = 'Copied';
+        } catch {
+          const field = document.createElement('textarea');
+          field.readOnly = true;
+          field.value = caption;
+          status.textContent = 'Select and copy the caption here.';
+          status.append(field);
+          field.select();
+        }
+      } catch {
+        status.textContent = 'Couldn’t load the caption. Please try again.';
+      }
+    };
+  }
+</script>
 {% endblock %}

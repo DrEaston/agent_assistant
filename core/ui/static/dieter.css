@@ -168,6 +168,11 @@ details > summary { cursor: pointer; }
   color: var(--muted); margin: 0 0 var(--s2); font-weight: 700;
 }
 .stack > * + * { margin-top: var(--s3); }
+.post-preview { overflow-wrap: anywhere; scroll-margin-block: 5rem 13rem; }
+.post-preview img { display: block; margin-inline: auto; max-height: 46vh; border-radius: var(--r-control); }
+.post-caption { white-space: pre-wrap; line-height: 1.55; }
+.post-preview summary:not(.button) { padding-block: var(--s2); }
+.post-preview:has(.post-editor[open]) .post-actions { display: none; }
 .row { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
 .spread { justify-content: space-between; }
 .grow { flex: 1; min-width: 0; }
@@ -552,6 +557,11 @@ body.has-dock { padding-bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
 }
 .dock-apps a:hover { color: var(--ink); }
 .dock-apps a[aria-current="page"] { color: var(--nav-blue); }
+@media (max-width: 899px) and (hover: none) {
+  .dock-apps:has([data-app="social"]) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .dock-apps:has([data-app="social"]) a { align-content: center; overflow-wrap: anywhere; }
+  body.has-dock:has([data-app="social"]) { padding-bottom: calc(12rem + env(safe-area-inset-bottom, 0px)); }
+}
 .ask-open {
   grid-area: ask; justify-content: space-between; border-radius: var(--r-pill); border-color: var(--line-strong);
   padding: 0 .35rem 0 1.1rem; min-height: 48px; color: var(--muted); font-weight: 500;
@@ -577,6 +587,7 @@ body.has-dock { padding-bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
   }
   .dock-brand { display: block; font-weight: 800; font-size: var(--text-lg); letter-spacing: -.02em; color: var(--ink); text-decoration: none; }
   .dock-apps { display: flex; gap: var(--s1); }
+  .dock-apps:has([data-app="social"]) { overflow-x: auto; align-items: center; }
   .dock-apps a { font-size: var(--text-sm); padding: .5rem .8rem; }
   .dock-apps a[aria-current="page"] { background: color-mix(in srgb, var(--brand-blue) 9%, transparent); }
   .ask-open { margin-left: auto; flex: 0 1 20rem; min-width: 10rem; min-height: 42px; }

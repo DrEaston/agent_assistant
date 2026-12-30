@@ -31,6 +31,7 @@ class SocialStoreTests(unittest.TestCase):
         self.store = SocialStore(self.db)
 
     def tearDown(self):
+        self.db.close()
         self.tmp.cleanup()
 
     def test_studio_237_manual_week_has_two_independent_sourced_drafts(self):
@@ -276,6 +277,58 @@ class SocialStoreTests(unittest.TestCase):
         self.assertEqual(caption, draft["caption"])
         for excluded in ("Restricted", "External", "private body", "/apps/", "Claude", "Studio #"):
             self.assertNotIn(excluded, provider.calls[0]["message"])
+
+
+    def test_studio_449_owner_launcher_and_private_preview(self):
+        from apps.launcher import today
+        from apps.social import routes
+        from core import ui
+
+        request = Mock()
+        request.state.current_user = {"role": "admin"}
+        user = {"user_name": "", "now": datetime(2026, 5, 10)}
+        self.assertNotIn("/apps/social", today.render(**user).body.decode())
+        owner = today.render(**user, studio={"open": 0}).body.decode()
+        self.assertIn('data-app="social"', owner)
+        self.assertIn('class="tile accent-today" href="/apps/social"', owner)
+        token = ui.set_visible_apps({"trainer"})
+        try:
+            self.assertNotIn("/apps/social", today.render(**user, studio={}).body.decode())
+        finally:
+            ui.reset_visible_apps(token)
+
+        draft, = WeeklyDraftService(self.store, FakeProvider([RUN_ANSWER]), lambda *_: RUNS).run(1, "2026-05-04")
+        self.assertNotIn(draft["caption"], owner)
+        self.store.attach_media(1, draft["id"], "photo1", "Mountain trail")
+        media = Mock()
+        media.social_items.return_value = [{"id": "photo1", "title": "Trail"}]
+        with patch.object(routes, "_admin") as admin, patch.object(routes, "_store", return_value=self.store), \
+             patch.object(routes, "get_current_user_id", return_value=1), \
+             patch.object(routes.media_connector, "store", return_value=media):
+            page = routes.queue(request).body.decode()
+            admin.assert_called_once_with(request)
+            self.assertIn("Suggested posts", page)
+            self.assertIn('class="post-caption">' + draft["caption"], page)
+            self.assertIn('class="post-editor" id="edit-1" hidden', page)
+            self.assertIn("Check sources (2)", page)
+            self.assertIn("Nothing gets published", page)
+            self.assertIn("/media/photo1/file", page)
+            self.assertNotIn("Week of", page)
+            self.assertNotIn("Copy caption", page)
+            media.social_items.return_value = []
+            self.assertNotIn("/media/photo1/file", routes.queue(request).body.decode())
+            routes.act(request, draft["id"], "approve")
+            self.assertIn("Copy caption", routes.queue(request).body.decode())
+            self.assertEqual(draft["caption"], routes.act(request, draft["id"], "copy").body.decode())
+            self.assertIn("Copied and discarded (1)", routes.queue(request).body.decode())
+            self.assertFalse(any("publish" in route.path for route in routes.router.routes))
+
+    def test_studio_449_style_updates_are_explicit_and_owner_scoped(self):
+        for user_id in (1, 2):
+            self.store.add_style_preference(user_id, "Keep it short")
+        self.store.add_style_preference(1, "Use plain language", "Keep it short")
+        self.assertEqual(["Keep it short"], self.store.style_preferences(2))
+        self.assertEqual(["Use plain language"], self.store.style_preferences(1))
 
 
 if __name__ == "__main__":
