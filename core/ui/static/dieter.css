@@ -171,6 +171,9 @@ details > summary { cursor: pointer; }
 .post-preview { overflow-wrap: anywhere; scroll-margin-block: 5rem 13rem; }
 .post-preview img { display: block; margin-inline: auto; max-height: 30vh; border-radius: var(--r-control); }
 .post-preview > a { display: block; }
+@media (max-width: 360px) {
+  .post-preview img { max-height: 26vh; }
+}
 .post-actions button { padding-inline: var(--s2); }
 .post-caption { white-space: pre-wrap; line-height: 1.55; }
 .post-preview summary:not(.button) { padding-block: var(--s2); }
