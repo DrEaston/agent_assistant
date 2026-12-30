@@ -305,12 +305,37 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(all(int(r["peak_frame"]) in test for r in reg))
         self.assertIsNotNone(card["Mean4"]["false_activity_rate"])
 
+    def test_calibration_companion_forwards_only_top_level_file(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from core.chat import lab_scoring as scoring
+
+        with tempfile.TemporaryDirectory() as out, redirect_stdout(StringIO()) as output:
+            card = run_bakeoff.calibrate_eval.main(["--synthetic", "--out", out])
+            saved = json.loads((Path(out) / "scorecard.json").read_text())
+            self.assertEqual(saved, card)
+            # Older companions clean once before the recipe-specific check.
+            forwarded = scoring.clean_scorecard(saved)
+            self.assertEqual(saved, scoring.clean_scorecard(forwarded, scoring.CALIBRATION))
+            self.assertEqual(set(scoring.BASELINES), set(scoring.clean_scorecard(forwarded, "calcium_p4_cuda")))
+            table = [line.split() for line in output.getvalue().splitlines()]
+            self.assertEqual(["method", *sorted(scoring.CALIBRATION_FIELDS)], [table[0][0], *sorted(table[0][1:])])
+            printed = {row[0]: dict(zip(table[0][1:], map(float, row[1:]))) for row in table[1:]}
+            for radius in range(2, 7):
+                data = json.loads((Path(out) / f"radius-{radius}" / "scorecard.json").read_text())
+                for method in scoring.BASELINES:
+                    key = f"r{radius}-{method}"
+                    self.assertEqual(data[method], forwarded[key])
+                    self.assertEqual({k: data[method][k] for k in scoring.CALIBRATION_FIELDS}, printed[key])
+                    self.assertEqual(3, saved[method]["radius"])
+
     def test_cli_baselines_only(self):
         from scripts.lab_runner import read_scorecard
 
         with tempfile.TemporaryDirectory() as out:
             card = run_bakeoff.main(["--synthetic", "--methods", "", "--out", out])
             self.assertIn("Median4", card)
+            self.assertNotIn("r2-Raw", card)
             self.assertNotEqual(card["Raw"]["active_cells"], card["Mean4"]["active_cells"])
             sweep = read_scorecard(out, "", "calcium_eval_calibrate")
             self.assertEqual(15, len(sweep))

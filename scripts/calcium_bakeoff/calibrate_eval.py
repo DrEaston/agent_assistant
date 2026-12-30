@@ -55,12 +55,12 @@ def sweep(movies, rois, out, alpha=.7, labelled=False, radius=3):
                 selected[name] = flags, traces
         cards[r] = clean_card(card)
         write_json(Path(out) / f"radius-{r}" / "scorecard.json", cards[r])
-    return cards[radius], selected
+    return cards, selected
 
 
 def main(argv=None):
     from scripts.calcium_bakeoff.run_bakeoff import main as run
-    return run([*(sys.argv[1:] if argv is None else argv), "--methods", ""])
+    return run([*(sys.argv[1:] if argv is None else argv), "--methods", ""], calibration=True)
 
 
 if __name__ == "__main__":
