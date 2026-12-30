@@ -35,14 +35,20 @@ class CompanionBroker:
             }
             self._condition.notify_all()
 
+    def last_seen(self, user_id, provider="chatgpt", worker_id=None):
+        """Return the latest heartbeat even after its eligibility expires."""
+        with self._condition:
+            matches = (w for (u, p, wid), w in self._workers.items()
+                       if u == str(user_id) and p == provider and (worker_id is None or wid == str(worker_id)))
+            last = max(matches, key=lambda w: w["checked_at"], default=None)
+            if last is not None:
+                return dict(last, fresh=self.clock() - last["checked_at"] <= self.evidence_ttl)
+
     def capability(self, user_id, provider="chatgpt", worker_id=None):
         """Fresh eligibility for one named device, or (automatic) the newest fresh device."""
-        fresh = [w for (u, p, wid), w in list(self._workers.items())
-                 if u == str(user_id) and p == provider and (worker_id is None or wid == str(worker_id))
-                 and self.clock() - w["checked_at"] <= self.evidence_ttl]
-        if not fresh:
-            return None
-        return dict(max(fresh, key=lambda w: w["checked_at"]))
+        last = self.last_seen(user_id, provider, worker_id)
+        if last and last.pop("fresh"):
+            return last
 
     def busy(self, user_id, worker_id=None):
         """True while a turn is queued or claimed (for one device, or any of the user's)."""

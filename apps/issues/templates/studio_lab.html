@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Lab · Studio{% endblock %}
 {% block content %}
-{% call ui.page_header("Deeter Lab", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues")), sub="Run your local model comparisons on Bertha with one tap, and read the scorecards side by side.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now"), ("Lab", "/lab")), current="/lab") %}
+{% call ui.page_header("Deeter Lab", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues")), sub="Run your local model comparisons on Bertha with one tap, and read the scorecards side by side.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now"), ("Lab", "/lab"), ("Bertha", "/apps/issues/bertha")), current="/lab") %}
 <span class="small" role="status">{{ lab.summary }}</span>
 {% if lab.busy %}<a class="small" href="/lab">Refresh status</a>{% endif %}
 {% endcall %}

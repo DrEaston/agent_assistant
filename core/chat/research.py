@@ -39,8 +39,10 @@ class ResearchMonitor:
     def view(self, owner, pinned):
         with self.lock:
             last = self.latest.get((owner, pinned))
-            if last and 0 <= self.clock() - last[0] < 15:
-                return last[1].copy()
+            if last:
+                age = self.clock() - last[0]
+                if 0 <= age < 15:
+                    return dict(last[1], sample_age=int(age))
         return _summary({})
 
 

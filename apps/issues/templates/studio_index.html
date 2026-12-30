@@ -5,7 +5,7 @@
 {% call ui.page_header("Studio", crumbs=[("Deeter", "/")],
     sub="Problems and change requests you jot down here. Ask Claude to look at them from any chat.",
     tabs=[("Open (" ~ counts.active ~ ")", "/apps/issues"), ("Done (" ~ counts.done ~ ")", "/apps/issues?show=done"),
-          ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now"), ("Morning", "/apps/issues/morning")],
+          ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now"), ("Morning", "/apps/issues/morning"), ("Lab", "/lab"), ("Bertha", "/apps/issues/bertha")],
     current="/apps/issues" if show == "active" else "/apps/issues?show=" ~ show) %}
   <a class="button" href="/apps/issues/development">Development</a>
   <a class="button primary" href="/apps/issues/new">New request</a>

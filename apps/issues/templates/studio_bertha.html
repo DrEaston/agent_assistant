@@ -1,0 +1,134 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Bertha · Studio{% endblock %}
+{% macro back() %}<input type="hidden" name="then" value="bertha">{% endmacro %}
+{% macro report(item) %}
+  {% if item.report_id %}<a href="/apps/issues/{{ item.report_id }}">#{{ item.report_id }} {{ item.title or "" }}</a>{% endif %}
+{% endmacro %}
+{% block content %}
+{% set m = monitor %}
+{% set lab = m.lab %}
+{% set companion = m.companion %}
+{% call ui.page_header("Bertha", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues")),
+    tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"),
+          ("Now", "/apps/issues/now"), ("Lab", "/lab"), ("Bertha", "/apps/issues/bertha")), current="/apps/issues/bertha") %}
+  <a class="button" href="/apps/issues/bertha">Refresh status</a>
+{% endcall %}
+<main class="wrap">
+{% call ui.banner("ok" if m.health == "healthy" else "warn") %}
+  <div class="stack">
+    <div><strong>{{ m.health|capitalize }}</strong> · {{ m.message }}</div>
+    <div class="stat-grid small">
+      <div><strong>Codex worker</strong><br>{{ m.codex_seen }}</div>
+      <div><strong>Ask companion</strong><br>{{ companion.seen }}</div>
+    </div>
+  </div>
+{% endcall %}
+{% if said %}{% call ui.banner("ok") %}{{ said }}{% endcall %}{% endif %}
+{% if problem %}{% call ui.banner("warn") %}{{ problem }}{% endcall %}{% endif %}
+{% call ui.section("Hardware") %}
+  <div class="card stack">
+    <div class="stat-grid">
+      <div><div class="small muted">CPU / RAM</div>{{ lab.research.cpu }}</div>
+      <div><div class="small muted">GPU / VRAM</div>{{ lab.research.gpu }}</div>
+    </div>
+    <div class="small muted">{% if lab.research.sample_age is defined %}Sampled {{ lab.research.sample_age }}s ago{% else %}No fresh hardware sample{% endif %}</div>
+  </div>
+{% endcall %}
+{% call ui.section("Codex") %}
+  <div class="card stack">
+    <div class="row spread">
+      <strong>{% if m.paused_until %}Paused until {{ m.paused_until }}{% else %}Enabled{% endif %}</strong>
+      <form method="post" action="/apps/issues/now/lane-pause">
+        {{ back() }}<input type="hidden" name="runner" value="codex">
+        <button name="action" value="{{ 'clear' if m.paused_until else 'set' }}">{{ "Resume Codex" if m.paused_until else "Pause Codex for 12h" }}</button>
+      </form>
+    </div>
+    <form method="post" action="/apps/issues/now/codex-slots" class="row">
+      {{ back() }}<span class="small grow">Slots per computer</span>
+      {% for n in (1, 2) %}
+      <button name="slots" value="{{ n }}" aria-label="Set {{ n }} Codex slot{{ 's' if n == 2 }}"
+              aria-pressed="{{ 'true' if m.setting == n else 'false' }}"{% if m.setting == n %} class="primary"{% endif %}>{{ n }}</button>
+      {% endfor %}
+    </form>
+    {% for slot in m.slots %}
+    <div class="list-row">
+      <div class="grow stack">
+        <div class="row"><strong>Slot {{ slot.number }}</strong>{{ ui.tag(slot.status|capitalize, "ok" if slot.status == "ready" else "warn" if slot.status == "offline" else None) }}</div>
+        <div class="small muted">{{ slot.seen }}</div>
+        {% if slot.reason %}<div class="small">{{ slot.reason }}</div>{% endif %}
+        {% if slot.build_id %}
+        <div>Build #{{ slot.build_id }} {{ report(slot) }}</div>
+        <form method="post" action="{% if slot.report_id %}/apps/issues/{{ slot.report_id }}/stop-build{% else %}/chat/api/builds/{{ slot.build_id }}/stop?then=bertha{% endif %}">
+          {{ back() }}<input type="hidden" name="build_id" value="{{ slot.build_id }}">
+          <button>Stop build #{{ slot.build_id }}</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+{% endcall %}
+{% call ui.section("Ask and Lab") %}
+  <div class="card stack">
+    <div class="row spread">
+      <strong>Companion{% if lab.companion_version %} v{{ lab.companion_version }}{% endif %}</strong>
+      {{ ui.tag("Unpaired" if not lab.paired else "Offline" if not companion.fresh else "Busy" if companion.busy else "Ready") }}
+    </div>
+    <div class="small muted">{{ companion.models|join(", ") or "No model reported" }}</div>
+    {% set active = lab.active_campaign %}
+    {% if active %}
+      <div><strong>{{ active.title }}</strong> · {{ active.state|capitalize }} · Step {{ active.step }}/{{ active.total }}</div>
+      {% if active.blocker %}<div class="small">{{ active.blocker }}</div>{% endif %}
+      <div class="row">
+      {% for action in (("resume" if active.state == "paused" else "pause"), "stop") %}
+        <form method="post" action="/lab/campaign/{{ action }}">
+          {{ back() }}<input type="hidden" name="campaign" value="{{ active.id }}">
+          <button{% if action == "resume" and not lab.paired %} disabled{% endif %}>{{ action|capitalize }} campaign</button>
+        </form>
+      {% endfor %}
+      </div>
+    {% else %}<div class="small muted">No active campaign.</div>{% endif %}
+    {% for c in lab.queued_campaigns %}<div class="small">Queued · {{ c.title }}</div>{% endfor %}
+    {% for run in lab.runs if run.state in ("queued", "running") %}
+      <div>{{ run.label }} · {{ run.state|capitalize }} · {{ run.stage }} {{ run.progress }}%</div>
+      {% if run.stop_requested %}<span>Stopping…</span>
+      {% elif not run.campaign_id %}
+      <form method="post" action="/lab/stop">
+        {{ back() }}<input type="hidden" name="run" value="{{ run.id }}"><button>Stop run</button>
+      </form>
+      {% endif %}
+    {% endfor %}
+  </div>
+{% endcall %}
+<details class="card">
+  <summary>Phone SSH commands</summary>
+  <p class="small"><code>bs</code> for status · <code>bl</code> for logs · <code>br codex</code> or <code>br ask</code> to restart a task.</p>
+</details>
+{% call ui.section("Recent builds") %}
+  {% if m.recent %}<div class="card flush">
+    {% for build in m.recent %}
+    <div class="list-row"><div class="grow stack">
+      <div class="row"><strong>Build #{{ build.id }}</strong>{{ ui.tag(build.status|capitalize) }}
+        {% if build.pr %}<a href="{{ build.url }}">PR #{{ build.pr }}</a>{% endif %}
+      </div>
+      {{ report(build) }}
+      {% if build.reason %}<div class="small">{{ build.reason }}</div>{% endif %}
+      <div class="small muted">{{ build.when }}</div>
+    </div></div>
+    {% endfor %}
+  </div>{% else %}{{ ui.empty("No builds recorded for this computer.") }}{% endif %}
+{% endcall %}
+{% call ui.section("Recent Lab runs") %}
+  {% if lab.runs %}<div class="card flush">
+    {% for run in lab.runs[:10] %}
+    <div class="list-row"><div class="grow stack">
+      <div><strong>{{ run.label }}</strong> · {{ run.state|capitalize }}</div>
+      <div class="small muted">{{ run.when }}{% if run.stage %} · {{ run.stage }}{% endif %} · {{ run.progress }}%</div>
+      {% if run.note %}<div class="small">{{ run.note }}</div>{% endif %}
+    </div></div>
+    {% endfor %}
+  </div>{% else %}{{ ui.empty("No Lab runs yet.") }}{% endif %}
+{% endcall %}
+</main>
+{% endblock %}
