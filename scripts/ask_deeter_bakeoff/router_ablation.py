@@ -348,6 +348,8 @@ def _featurize(row, catalog=MULTI_APP_TOOLS):
 class TrainedFastRouter:
     """Zero-dependency trained discriminative router (L2 multinomial softmax + dev temperature/threshold calibration)."""
 
+    thresholds = (0.35, 0.45, 0.55, 0.65, 0.75, 0.85)
+
     def __init__(self, catalog=MULTI_APP_TOOLS, *, seed=42):
         self.catalog = catalog
         self.labels = list(catalog.keys())
@@ -357,9 +359,12 @@ class TrainedFastRouter:
         self.threshold = 0.55
         self.seed = seed
 
+    def _logits(self, feats):
+        return [sum(w.get(f, 0.0) * v for f, v in feats.items()) for w in self.weights]
+
     def _probs(self, feats, temp=None):
         t = self.temperature if temp is None else temp
-        logits = [sum(w.get(f, 0.0) * v for f, v in feats.items()) / max(0.05, t) for w in self.weights]
+        logits = [x / max(0.05, t) for x in self._logits(feats)]
         mx = max(logits)
         exps = [math.exp(x - mx) for x in logits]
         total = sum(exps) or 1.0
@@ -401,7 +406,7 @@ class TrainedFastRouter:
 
         # 2) Abstention threshold minimizing asymmetric safety loss on dev
         best_th, best_loss = 0.5, float("inf")
-        for th in (0.35, 0.45, 0.55, 0.65, 0.75, 0.85):
+        for th in self.thresholds:
             loss = 0.0
             for _, r in cached:
                 res, _, _ = self.predict(r, threshold=th)
@@ -431,13 +436,107 @@ class TrainedFastRouter:
         ranked_names = [self.labels[i] for i in order]
         top_non_clarify = [name for name in ranked_names if name != "clarify"][:3]
         top = ranked_names[0]
-        conf = probs[order[0]]
+        conf = self._confidence(prompt, probs, order)
         if top == "clarify":
             return models.ask(), conf, top_non_clarify
         args = extract_arg(top, prompt, self.catalog)
         if conf < th or not cases.valid(top, args, self.catalog):
-            return models.ask(), 1.0 - conf, top_non_clarify
+            return models.ask(), self._abstention_confidence(conf), top_non_clarify
         return models.Result(ranked_names[:3], args), conf, top_non_clarify
+
+    def _confidence(self, prompt, probs, order):
+        return probs[order[0]]
+
+    def _abstention_confidence(self, conf):
+        return 1.0 - conf
+
+
+_CLAUSE = re.compile(r"\b(?:and|or|also|then|plus|as well as)\b|[;&+?!,]", re.I)
+_GENERIC = {"show", "find", "search", "read", "open", "my", "this", "on", "today", "recent", "weekly"}
+
+
+class CalibratedFastRouter(TrainedFastRouter):
+    """Reuse the sparse word, bigram and character model, with train-only calibration."""
+
+    # Margins can be smaller than the maximum probability. Break ties in
+    # calibration loss in favor of the more conservative threshold.
+    thresholds = tuple(reversed((0.15, 0.25, *TrainedFastRouter.thresholds)))
+
+    def __init__(self, catalog=MULTI_APP_TOOLS, *, seed=42):
+        super().__init__(catalog, seed=seed)
+        self.cues = {}
+        for tool, (app, _, description) in catalog.items():
+            if tool != "clarify":
+                for word in models.words(description + " " + app).keys() - _GENERIC:
+                    self.cues.setdefault(word, set()).add(tool)
+
+    def _logits(self, feats):
+        # With only a few examples per tool a catalog synonym may be unseen
+        # in training. Give each matching tool a fixed inverse-frequency prior
+        # before learning residual weights and scaling the logits.
+        logits = super()._logits(feats)
+        for feature in feats:
+            if feature.startswith("w:") and (matches := self.cues.get(feature[2:])):
+                boost = math.log((len(self.labels) - 1) / len(matches))
+                for tool in matches:
+                    logits[self.label_to_idx[tool]] += boost
+        return logits
+
+    def fit(self, train_rows, *, epochs=45, lr=1.4, l2=2e-4, clarify_weight=2.0):
+        # Reserve one example per tool and per kind of abstention. Never use
+        # the benchmark dev split, even for temperature or threshold selection.
+        rng = random.Random(self.seed)
+        groups = {}
+        for row in train_rows:
+            # These requests never reach the classifier at inference time.
+            if not row.get("allowed", True) or has_unnegated_write(row["prompt"]):
+                continue
+            label = row["expected"]
+            kind = row.get("tag", "") if label == "clarify" else ""
+            groups.setdefault((label, kind), []).append(row)
+        fit_rows, calibration = [], []
+        for group in groups.values():
+            if len(group) > 1:
+                calibration.append(group.pop(rng.randrange(len(group))))
+            fit_rows.extend(group)
+        cases.assert_disjoint_splits(fit_rows, calibration)
+        return super().fit(fit_rows, calibration, epochs=epochs, lr=lr, l2=l2, clarify_weight=clarify_weight)
+
+    def _ambiguous(self, prompt):
+        # Distinct objects on either side of a connector signal two requests,
+        # even within one app. Avoid splitting a single object like "rice and beans".
+        targets = []
+        specific = False
+        for clause in _CLAUSE.split(prompt):
+            hits = [self.cues[word] for word in models.words(clause) if word in self.cues]
+            if hits:
+                # Let specific terms narrow shared cues such as "plan" or "list".
+                specific |= any(len(hit) == 1 for hit in hits)
+                targets.append(set.intersection(*hits) or set.union(*hits))
+        if len(targets) > 1 and not set.intersection(*targets):
+            return True
+        if not specific and targets:
+            return len({self.catalog[t][0] for t in set.intersection(*targets)}) > 1
+        return not targets and bool(_VAGUE_REF.search(prompt) or _MULTI_INTENT.search(prompt))
+
+    def _confidence(self, prompt, probs, order):
+        if self._ambiguous(prompt):
+            return 0.0
+        # A close runner-up, diffuse predictions and competing apps all
+        # reduce confidence, even if the most likely tool clears the old gate.
+        margin = probs[order[0]] - probs[order[1]]
+        entropy = -sum(p * math.log(p) for p in probs if p) / math.log(len(probs))
+        domains = Counter()
+        for label, p in zip(self.labels, probs):
+            if label != "clarify":
+                domains[self.catalog[label][0]] += p
+        strongest = domains.most_common(2)
+        second = strongest[1][1] if len(strongest) == 2 else 0.0
+        return (margin + 1.0 - entropy) / 2 * (1.0 - second)
+
+    def _abstention_confidence(self, conf):
+        # Uncertain reads remain candidates for the specialist.
+        return conf
 
 
 # ---------- Evaluation & Cascade Budget Simulation ----------
@@ -554,6 +653,7 @@ def run_ablation(a_url=None, a_model="qwen3:8b"):
     tfidf = BaselineTfidfRouter(MULTI_APP_TOOLS)
     bm25 = EnhancedTextRouter(MULTI_APP_TOOLS)
     trained = TrainedFastRouter(MULTI_APP_TOOLS).fit(splits["train"], splits["dev"])
+    calibrated = CalibratedFastRouter().fit(splits["train"])
 
     holdout = splits["blind"] + splits["hard_cases"]
     # Preserve the original benchmark as a single comparable group, including its tagged rows.
@@ -568,6 +668,7 @@ def run_ablation(a_url=None, a_model="qwen3:8b"):
     evaluate("text_tfidf", tfidf.predict)
     evaluate("text_bm25_char", bm25.predict)
     d_trained = evaluate("trained_fast_router", trained.predict)
+    d_calibrated = evaluate("calibrated_fast_router", calibrated.predict)
 
     specialist_fn = None
     local_kiwi = None
@@ -582,9 +683,9 @@ def run_ablation(a_url=None, a_model="qwen3:8b"):
 
         specialist_fn = _kiwi_topk
 
-    for budget in (10, 20):
-        name = f"cascade_{budget}"
-        final = _cascade_decisions(holdout, d_trained, budget, specialist_fn)
+    for name, budget, decisions in (("cascade_10", 10, d_trained), ("cascade_20", 20, d_trained),
+                                    ("calibrated_cascade_15", 15, d_calibrated)):
+        final = _cascade_decisions(holdout, decisions, budget, specialist_fn)
         scorecard[name] = _routing_metrics(final)
         breakdown[name] = _breakdown(categories, final)
 
@@ -603,6 +704,10 @@ def run_ablation(a_url=None, a_model="qwen3:8b"):
         "trained_config": {
             "temperature": trained.temperature,
             "threshold": trained.threshold,
+        },
+        "calibrated_config": {
+            "temperature": calibrated.temperature,
+            "threshold": calibrated.threshold,
         },
         "online_kiwi": bool(local_kiwi),
         "cascade_specialist": "local Kiwi" if local_kiwi else "simulated perfect specialist (upper bound)",

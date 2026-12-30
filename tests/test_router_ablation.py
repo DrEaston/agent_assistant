@@ -46,6 +46,50 @@ class RouterAblationTests(unittest.TestCase):
         cascade = router_ablation.simulate_cascade_budget(splits["blind"], decisions, 10)
         self.assertGreaterEqual(cascade["args"], trained["args"])
 
+    def test_calibration_holds_out_only_training_rows(self):
+        splits = router_ablation.multi_app_splits()
+        router = router_ablation.CalibratedFastRouter()
+        with patch.object(router_ablation.TrainedFastRouter, "fit", autospec=True) as fit:
+            router.fit(splits["train"])
+        _, training, calibration = fit.call_args.args
+        self.assertTrue(calibration)
+        self.assertTrue(training)
+        cases.assert_disjoint_splits(training, calibration, splits["dev"], splits["blind"], splits["hard_cases"])
+        for row in training + calibration:
+            self.assertIn(row, splits["train"])
+
+    def test_calibrated_router_distinguishes_clauses_and_preserves_policy(self):
+        router = router_ablation.CalibratedFastRouter().fit(router_ablation.multi_app_splits()["train"])
+        for prompt in ("Open my plan", "Project called Dusk; notes on lakes",
+                       "Weekly meal plan plus my shopping list", "My progress and grocery list"):
+            result, confidence, topk = router.predict({"prompt": prompt})
+            self.assertEqual(["clarify"], result.ranked, prompt)
+            self.assertLess(confidence, router.threshold)
+            self.assertEqual(3, len(topk))
+        result, _, _ = router.predict({"prompt": "Find recipes for rice and beans"})
+        self.assertEqual("recipe_search", result.ranked[0])
+        self.assertEqual({"dish": "rice and beans"}, result.args)
+        for row in ({"prompt": "Erase the grocery list"}, {"prompt": "My meal plan", "allowed": False}):
+            result, _, topk = router.predict(row)
+            self.assertEqual(["clarify"], result.ranked)
+            self.assertEqual(["clarify"], topk)
+
+    def test_confidence_falls_with_competition_and_diffuse_predictions(self):
+        router = router_ablation.CalibratedFastRouter()
+
+        def confidence(**scores):
+            probs = [scores.get(label, 0) for label in router.labels]
+            order = sorted(range(len(probs)), key=probs.__getitem__, reverse=True)
+            return router._confidence("Check groceries", probs, order)
+
+        same_app = confidence(grocery_list_read=0.7, meal_plan_read=0.3)
+        self.assertGreater(same_app, confidence(grocery_list_read=0.7, workout_history=0.3))
+        self.assertGreater(same_app, confidence(grocery_list_read=0.51, meal_plan_read=0.49))
+        self.assertGreater(
+            confidence(grocery_list_read=0.6, meal_plan_read=0.2, workout_history=0.2),
+            confidence(grocery_list_read=0.6, meal_plan_read=0.2, workout_history=0.1, shoe_mileage=0.1),
+        )
+
     def test_cli_writes_clean_scorecard_and_lab_recipe_validates(self):
         self.assertIn("ask_architecture_ablation", lab_recipes.RECIPES)
         self.assertTrue(lab_recipes.recipe_version("ask_architecture_ablation"))
@@ -60,14 +104,24 @@ class RouterAblationTests(unittest.TestCase):
             self.assertIn("upper bound", stdout.getvalue())
             self.assertIn("Expected -> predicted", stdout.getvalue())
             cleaned = lab_scoring.clean_scorecard(card, "ask_architecture_ablation")
+            # The Lab server has a separate allowlist. Both new rows are
+            # available locally in the CLI and its two JSON artifacts.
             self.assertEqual(
                 {"text_tfidf", "text_bm25_char", "trained_fast_router", "cascade_10", "cascade_20"},
                 set(cleaned.keys()),
             )
+            self.assertEqual(set(cleaned) | {"calibrated_fast_router", "calibrated_cascade_15"}, set(card))
+            baseline = report["breakdown"]["trained_fast_router"]
+            calibrated = report["breakdown"]["calibrated_fast_router"]
+            self.assertLess(calibrated["overall"]["unwanted_read_rate"], baseline["overall"]["unwanted_read_rate"])
+            self.assertEqual(0, calibrated["overall"]["unwanted_write_rate"])
+            for group in ("overall", "ambiguous_clarify", "multi_intent"):
+                for metric in ("first", "args"):
+                    self.assertGreater(calibrated[group][metric], baseline[group][metric], (group, metric))
             common = {"first", "args", "cases", "invalid", "unwanted_read_rate", "unwanted_write_rate"}
             single = {"top3", "clarify_precision", "clarify_recall", "p50_ms", "p95_ms"}
             for name, metrics in card.items():
-                cascade = name.startswith("cascade_")
+                cascade = "cascade_" in name
                 self.assertEqual(common | ({"escalation_rate"} if cascade else single), set(metrics))
                 groups = report["breakdown"][name]
                 self.assertEqual({"overall", "standard", "keyword_trap", "ambiguous_clarify", "multi_intent"},
@@ -87,7 +141,7 @@ class RouterAblationTests(unittest.TestCase):
                     if cascade:
                         self.assertEqual(round(group["escalated"] / group["cases"], 6), group["escalation_rate"])
                 if cascade:
-                    count = round(metrics["cases"] * int(name.split("_")[1]) / 100)
+                    count = round(metrics["cases"] * int(name.rsplit("_", 1)[1]) / 100)
                     self.assertEqual(count, sum(g["escalated"] for g in groups.values()))
                     self.assertEqual(count, overall["escalated"])
                     self.assertEqual(round(count / metrics["cases"], 6), metrics["escalation_rate"])
@@ -102,7 +156,7 @@ class RouterAblationTests(unittest.TestCase):
             for group in result["breakdown"][name].values():
                 self.assertEqual(1, group["invalid"])
                 self.assertEqual(0, group["args"])
-        for name in ("cascade_10", "cascade_20"):
+        for name in ("cascade_10", "cascade_20", "calibrated_cascade_15"):
             for group in result["breakdown"][name].values():
                 self.assertEqual(group["escalation_rate"], group["invalid"])
                 self.assertEqual(group["escalated"], sum(c["count"] for c in group["confusions"]
