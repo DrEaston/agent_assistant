@@ -119,14 +119,15 @@ def github_evidence(kind, value, number=None, request=_request, *, merge_sha=Non
     from datetime import datetime
 
     try:
-        if kind == "merge":
+        if kind in ("merge", "review-finished"):
             repo = REPO if value == "dieter" else value.removeprefix("github:")
             if value.startswith("local:"):
                 # Local projects use the same owner and repository name as the build worker.
                 repo = REPO.split("/")[0] + "/" + value.removeprefix("local:")
             if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or ".." in repo:
                 return False
-            return _state(number, repo, request) == "merged"
+            state = _state(number, repo, request)
+            return state == "merged" or (kind == "review-finished" and state == "closed")
         if kind == "deploy" and value:
             response = request("GET", "/actions/workflows/deploy.yml/runs",
                                params={"branch": "main", "status": "success", "per_page": 1})
@@ -169,7 +170,7 @@ def sync(notify, user_id, request=_request):
     watch(notify, user_id, state=lambda number, repo: _state(number, repo, request))
     for item in notify.posted(user_id):
         if (item.get("kind") == "merge" and str(item.get("url") or "").startswith("/apps/issues/merges/")
-                and int(item["key"].rsplit(":", 1)[1]) not in held):
+                and item["key"].count(":") == 1 and int(item["key"].rsplit(":", 1)[1]) not in held):
             notify.done(user_id, item["key"])
     return posted
 

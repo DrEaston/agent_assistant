@@ -25,6 +25,15 @@ class NotifyStoreTests(unittest.TestCase):
         notify_store._sources[:] = self.sources
         self.tmp.cleanup()
 
+    def test_page_and_refresh_share_one_notification_schema_setup(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with patch.object(NotifyStore, "_repair_urls", wraps=NotifyStore._repair_urls) as repair:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                reads = list(pool.map(lambda _: NotifyStore(self.db).posted(1), range(2)))
+            self.assertEqual([[], []], reads)
+            repair.assert_called_once()
+
     def test_post_once_then_done_or_dismissed_for_good(self):
         first = self.store.post(1, "trainer", "recovery:1", "How are the legs?", url="/apps/trainer", push=True)
         again = self.store.post(1, "trainer", "recovery:1", "How are the legs today?")
@@ -91,6 +100,39 @@ class NotifyStoreTests(unittest.TestCase):
         self.store.post(1, "assistant", "claude-tools:1", "Reconnect Claude", kind="reminder")
         self.assertEqual([item["key"] for item in self.store.for_you(1)],
                          ["claude-tools:1", "note:choice", "note:status"])
+
+    def test_answered_studio_notice_drops_out_before_push_or_refresh(self):
+        from apps.issues.store import SCHEMA
+        self.store._conn().executescript(SCHEMA)
+        self.store._conn().execute("INSERT INTO studio_questions(id,report_id,question,answered_at) "
+                                   "VALUES(7,1,'Which one?',CURRENT_TIMESTAMP)")
+        self.store.post(1, "studio", "studio-q:7", "Which one?", kind="question", push=True)
+        self.assertFalse(self.store.for_you(1))
+        self.assertFalse(self.store.to_push())
+        self.assertEqual(1, len(self.store.posted(1)))
+
+    def test_attention_is_shared_by_list_count_push_and_digest(self):
+        from core import now
+        for key, app, kind, title in [
+                ("social-week:1", "social", "review", "New drafts"),
+                ("note:1", "assistant", "note", "Claude\u2019s reply is in."),
+                ("note:2", "assistant", "note", "Research update: charts ready"),
+                ("note:3", "studio", "note", "Build #14 succeeded"),
+                ("note:4", "assistant", "note", "Research update: urgent security issue"),
+                ("studio-q:1", "studio", "question", "Which theme?")]:
+            self.store.post(1, app, key, title, kind=kind, push=True, url="/projects/7")
+        notify_store.add_source("studio", lambda *_: [
+            {"kind": "question", "key": "studio-q:1", "title": "Same question"},
+            {"kind": "question", "key": "studio-q:2", "title": "Which font?", "url": "/apps/issues/questions?first=2"}])
+        items = self.store.for_you(1)
+        self.assertEqual(["studio-q:1", "note:4", "studio-q:2"], [i["key"] for i in items])
+        self.assertTrue(items[0]["posted"])
+        self.assertEqual(3, self.store.count(1))
+        self.assertEqual({"note:4", "studio-q:1"}, {i["key"] for i in self.store.to_push()})
+        data = now.build_now(builds=[], questions=[], for_you=items, startables=[])
+        self.assertEqual(3, len(data["needs"]))
+        self.assertIn("3 things", now.digest(data)[0])
+        self.assertEqual({"/projects/7", "/apps/issues?show=done"}, {i["history_url"] for i in self.store.recent(1)})
 
     def test_replacing_older_items_of_a_kind(self):
         self.store.post(1, "trainer", "recovery:1", "Old", kind="recovery")

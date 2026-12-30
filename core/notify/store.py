@@ -74,21 +74,76 @@ def agent_owned(item):
 # an agent-owned wait look like his task.  Unknown/legacy notices remain actionable so an older genuine request is
 # never silently hidden.
 INFORMATIONAL_KINDS = frozenset({"meal-plan", "usage_warning", "coordination", "build-failure", "product-update"})
-HUMAN_ONLY_KINDS = frozenset({"question", "project-action", "recovery", "todo", "review", "merge", "note",
+HUMAN_ONLY_KINDS = frozenset({"approval", "question", "project-action", "recovery", "todo", "review", "merge", "note",
                               "reminder"})
+
+
+def optional_learning(task):
+    """Keep self-paced lessons in Academy. An explicit reminder or commitment still uses the scheduler."""
+    title = task.get("title") or ""
+    notes = task.get("notes") or ""
+    if (task.get("starts_at") or task.get("ends_at")
+            or re.search(r"\b(required|mandatory|deadline|due by|remind me|appointment|urgent)\b",
+                         f"{title} {notes}", re.I)):
+        return False
+    # Legacy self-paced tutorials link to their project notes, sometimes before a chapter is published.
+    return (task.get("source") == "academy"
+            or bool(re.search(r"\b(?:tutorial|lesson|course|module|quest)\b", title, re.I)
+                    and (str(task.get("url") or "").startswith("/academy/")
+                         or re.search(r"\b(?:academy|self[- ]paced|optional)\b", f"{title} {notes}", re.I))))
+
+
+def generic_handoff(text):
+    return bool(re.fullmatch(r"(?:(?:claude|codex|chatgpt)['\u2019]s reply is in|open this project for your next step)[.!]?",
+                             str(text or "").strip(), re.I))
+
+
+def update_history(item):
+    """Recognize routine results, retaining decisions, alerts and actionable exceptions."""
+    if item.get("kind") not in ("note", "research-update", "build-complete", "project-action", ""):
+        return ""
+    title = item.get("title") or ""
+    text = f"{title} {item.get('body') or ''}"
+    if (item.get("owner") == "curtis" or item.get("option_list") or item.get("options") not in (None, "", "[]")
+            or re.search(r"\?|\b(urgent|critical|security|incident|failed|failure|outage|blocked|approval|approve|"
+                         r"review|choose|decide|decision|please|action required|needs? you)\b", text, re.I)):
+        return ""
+    if item.get("kind") == "research-update" or re.search(
+            r"(?:^|: )(?:research update|research (?:run|job)|lab run|experiment) (?:finished|complete[d]?)\b"
+            r"|(?:^|: )research update:", title, re.I):
+        url = clean_url(item.get("url"))
+        return url if url.startswith(("/projects/", "/lab/")) else "/lab"
+    if item.get("kind") == "build-complete" or re.search(
+            r"(?:^|: )(?:build|deploy|deployment)(?: #\d+)? (?:finished|completed|succeeded)[.!]?$", title, re.I):
+        return "/apps/issues?show=done"
+    return ""
 
 
 def human_actionable(item):
     item = item or {}
-    if agent_owned(item):
+    if agent_owned(item) or update_history(item):
         return False
     owner = str(item.get("owner") or "").strip()
-    if owner == "curtis":
-        return True
     kind = str(item.get("kind") or "").strip()
+    if item.get("app") == "social" and str(item.get("key") or "").startswith("social-week:"):
+        return False
+    if kind in ("note", "project-action", "question", "reminder", ""):
+        title = str(item.get("title") or "").rsplit(": ", 1)[-1]
+        if not item.get("option_list") and item.get("options") in (None, "", "[]") and generic_handoff(title):
+            return False
+    if owner == "curtis" or kind in ("research-update", "build-complete", "security-alert", "incident"):
+        return True
     if kind in INFORMATIONAL_KINDS:
         return False
     return kind in HUMAN_ONLY_KINDS or not kind
+
+
+def project_review(title):
+    """A specific project PR handoff survives unrelated board updates until GitHub confirms closure."""
+    note = str(title or "").rsplit(": ", 1)[-1]
+    match = re.fullmatch(r"(?:(?:review (?:and|&) )?merge (?:PR|pull request) #(\d+)"
+                         r"|review (?:PR|pull request) #(\d+)(?: (?:and|&) merge)?)(?: if satisfied)?[.!]?", note, re.I)
+    return int(match[1] or match[2]) if match else None
 
 
 def action_url(item):
@@ -210,26 +265,24 @@ def add_source(app, fn):
 
 class NotifyStore:
     def __init__(self, db):
-        self.db, self._ready = db, False
+        self.db = db
         self.github_evidence = None
         self.after_post = None  # set by routes.configure: push what was just posted (core/notify/push.py)
 
     def _conn(self):
         """The connection, with the table made on first use (after the live database is restored, not before)."""
-        conn = self.db.connect()
-        if not self._ready:
-            conn.executescript(SCHEMA)
-            have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_notifications)")}
-            for column, kind in (("minutes", "INTEGER"), ("options", "TEXT DEFAULT ''"), ("reply_to", "TEXT DEFAULT ''"),
-                                 ("answer", "TEXT"), ("answered_at", "REAL"), ("answer_read_at", "REAL"),
-                                 ("owner", "TEXT DEFAULT ''"), ("dismissed_by", "TEXT DEFAULT ''"),
-                                 ("dismiss_reason", "TEXT DEFAULT ''")):
-                if column not in have:  # older tables
-                    conn.execute(f"ALTER TABLE dieter_notifications ADD COLUMN {column} {kind}")
-            self._repair_urls(conn)
-            self.db._commit()
-            self._ready = True
-        return conn
+        # Page reads and background refreshes can be the first caller at the same time.
+        return self.db.run_schema_once("dieter_notifications", SCHEMA, self._upgrade)
+
+    def _upgrade(self, conn):
+        have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_notifications)")}
+        for column, kind in (("minutes", "INTEGER"), ("options", "TEXT DEFAULT ''"), ("reply_to", "TEXT DEFAULT ''"),
+                             ("answer", "TEXT"), ("answered_at", "REAL"), ("answer_read_at", "REAL"),
+                             ("owner", "TEXT DEFAULT ''"), ("dismissed_by", "TEXT DEFAULT ''"),
+                             ("dismiss_reason", "TEXT DEFAULT ''")):
+            if column not in have:  # older tables
+                conn.execute(f"ALTER TABLE dieter_notifications ADD COLUMN {column} {kind}")
+        self._repair_urls(conn)
 
     @staticmethod
     def _repair_urls(conn):
@@ -341,6 +394,9 @@ class NotifyStore:
         if not board:
             return ""
         if kind == "question" and match[1] == "ask":
+            if (board["question"] and (board["updated_at"] or 0) > row["created_at"]
+                    and hashlib.sha1(board["question"].encode()).hexdigest()[:10] != digest):
+                return "Project question replaced"
             if (board["waiting_on"] in ("nobody", "claude") and not board["question"]
                     and (board["updated_at"] or 0) >= row["created_at"]):
                 return "Project no longer waiting for an answer"
@@ -351,6 +407,18 @@ class NotifyStore:
             words = " ".join(str(text or "").split())[:300]
             return hashlib.sha1(words.encode()).hexdigest()[:10] == digest
 
+        note = board["waiting_note"] or ""
+        if not matches(note):
+            # A later board update can replace the handoff. Verify the original title against its key.
+            note = row["title"].rsplit(": ", 1)[-1] if ": " in row["title"] else ""
+        pr = project_review(note)
+        if matches(note) and pr:
+            if github and "assistant_project_home" in tables:
+                home = conn.execute("SELECT lives_in FROM assistant_project_home WHERE user_id=? AND project_id=?",
+                                    (user, project)).fetchone()
+                if home and github("review-finished", home[0], pr):
+                    return "Project pull request merged or closed"
+            return ""
         actions = conn.execute("SELECT action,status FROM recommended_actions WHERE project_id=? ORDER BY id DESC",
                                (project,))
         for action in actions:
@@ -358,17 +426,9 @@ class NotifyStore:
                 if action["status"] == "done":
                     return "Project action finished"
                 break
-        note = board["waiting_note"] or ""
-        if not matches(note):
-            # A later board update can replace the handoff. Verify the original title against its key.
-            note = row["title"].partition(": ")[2]
-        pr = re.fullmatch(r"(?:(?:review (?:and|&) )?merge (?:PR|pull request) #(\d+)"
-                          r"|review (?:PR|pull request) #(\d+) (?:and|&) merge)(?: if satisfied)?[.!]?", note, re.I)
-        if github and matches(note) and pr and "assistant_project_home" in tables:
-            home = conn.execute("SELECT lives_in FROM assistant_project_home WHERE user_id=? AND project_id=?",
-                                (user, project)).fetchone()
-            if home and github("merge", home[0], int(pr[1] or pr[2])):
-                return "Project pull request merged"
+        if (matches(note) and (board["updated_at"] or 0) > row["created_at"]
+                and board["waiting_on"] != "you"):
+            return "Project no longer waiting on this handoff"
         return ""
 
     def dismiss_settled(self, user_id, item_id, agent, reason):
@@ -429,9 +489,14 @@ class NotifyStore:
                      "AND dismissed_at IS NULL", (time.time(), user_id, key))
         self.db._commit()
 
-    def done_prefix(self, user_id, prefix, keep_key=None):
+    def done_prefix(self, user_id, prefix, keep_key=None, keep_reviews=False):
         """Close every waiting item whose key starts with prefix (e.g. all of one project's questions),
-        except keep_key."""
+        except keep_key. A new board handoff does not settle an unrelated PR."""
+        if keep_reviews:
+            for item in self.posted(user_id):
+                if item["key"].startswith(prefix) and item["key"] != keep_key and not project_review(item["title"]):
+                    self.done(user_id, item["key"])
+            return
         conn = self._conn()
         conn.execute("UPDATE dieter_notifications SET done_at = ? WHERE user_id = ? AND substr(key, 1, ?) = ? "
                      "AND key != ? AND done_at IS NULL AND dismissed_at IS NULL",
@@ -523,17 +588,61 @@ class NotifyStore:
             "SELECT * FROM dieter_notifications WHERE user_id = ? AND (done_at > ? OR dismissed_at > ?) "
             "ORDER BY COALESCE(done_at, dismissed_at) DESC LIMIT 30",
             (user_id, time.time() - days * 86400, time.time() - days * 86400)).fetchall()
-        return [self._view(dict(r)) for r in rows]
+        recent = [self._view(dict(r)) for r in rows]
+        cutoff = time.time() - days * 86400
+        for item in self.posted(user_id):
+            if (item.get("due_at") or 0) > cutoff and (link := update_history(item)):
+                recent.append(dict(item, history_url=link))
+        return sorted(recent, key=lambda i: i["done_at"] or i["dismissed_at"] or i["due_at"], reverse=True)[:30]
+
+    def _attention(self, item, now):
+        """Apply the same source checks at read and delivery time, including before the next hourly tick."""
+        if not human_actionable(item):
+            return False
+        key = item.get("key") or ""
+        todo = re.fullmatch(r"todo:(\d+):(\d{4}-\d\d-\d\d)", key)
+        if item["kind"] == "todo" and todo:
+            row = self._conn().execute("SELECT * FROM scheduler_items WHERE user_id=? AND id=?",
+                                       (item["user_id"], todo[1])).fetchone()
+            day = datetime.fromtimestamp(now or time.time(), timezone(timedelta(hours=-7))).date().isoformat()
+            return bool(row and row["status"] == "open" and day == todo[2] == str(row["scheduled_for"])[:10]
+                        and not optional_learning(dict(row)))
+        if item["app"] == "studio" and key.startswith("studio-q:") and item["kind"] == "question":
+            conn = self._conn()
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='studio_questions'").fetchone():
+                question = conn.execute("SELECT answered_at FROM studio_questions WHERE id=?", (key.removeprefix("studio-q:"),)).fetchone()
+                if question and question["answered_at"] is not None:
+                    return False
+        if item["app"] == "assistant" and key.startswith(("ask:", "project-action:")):
+            if self.settled(item):
+                return False
+            pr = project_review(item["title"])
+            match = re.fullmatch(r"project-action:(\d+):[a-f0-9]{10}", key)
+            if pr and match:
+                conn = self._conn()
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE name='assistant_project_home'").fetchone():
+                    home = conn.execute("SELECT lives_in FROM assistant_project_home WHERE user_id=? AND project_id=?",
+                                        (item["user_id"], match[1])).fetchone()
+                    if home and re.fullmatch(r"github:[\w.-]+/[\w.-]+", home[0]):
+                        repo = home[0].removeprefix("github:")
+                        item.update(url=f"https://github.com/{repo}/pull/{pr}", kind="merge",
+                                    body="Review the changes and merge if satisfied.",
+                                    review_key=f"merge:{repo.lower()}:{pr}")
+        return True
 
     def to_push(self, now=None):
         """Human-actionable posted items marked for push, recomputed immediately before delivery."""
         rows = self._conn().execute(
             "SELECT * FROM dieter_notifications WHERE push = 1 AND pushed_at IS NULL AND done_at IS NULL "
             "AND dismissed_at IS NULL AND due_at <= ? ORDER BY due_at", (now or time.time(),)).fetchall()
-        items = [dict(r) for r in rows if human_actionable(dict(r))]
+        items = [item for item in map(dict, rows) if self._attention(item, now)]
+        ready = []
         for item in items:
+            if item.get("review_key") and self.item(item["user_id"], item["review_key"]):
+                continue  # The dedicated merge card owns delivery.
             item["url"] = action_url(item)
-        return items
+            ready.append(item)
+        return ready
 
     def mark_pushed(self, item_id):
         conn = self._conn()
@@ -567,7 +676,7 @@ class NotifyStore:
         agents own stay off it (Studio #250); incidents() lists them."""
         if not user_id:
             return []
-        items = [item for item in self.posted(user_id, now=now) if human_actionable(item)]
+        items = [item for item in self.posted(user_id, now=now) if self._attention(item, now)]
         for app, fn in _sources:
             try:
                 for live in fn(user_id, admin) or []:
@@ -579,18 +688,22 @@ class NotifyStore:
         # A due to-do changes presentation from Today to Overdue without becoming a second action. Live sources
         # are appended last, so they replace the older posted representation while preserving its history.
         deduped = []
-        todo_positions = {}
+        positions = {}
         for item in items:
             todo_id = item.get("todo_id")
-            if todo_id is None:
+            key = item.get("key") or ""
+            if todo_id is not None:
+                identity = (item["app"], int(todo_id))
+            elif key.startswith(("studio-q:", "merge:")) or item.get("review_key"):
+                identity = item.get("review_key") or key
+            else:
                 deduped.append(item)
                 continue
-            identity = (item.get("app"), int(todo_id))
-            if identity in todo_positions:
-                deduped[todo_positions[identity]] = item
-            else:
-                todo_positions[identity] = len(deduped)
+            if identity not in positions:
+                positions[identity] = len(deduped)
                 deduped.append(item)
+            elif todo_id is not None or (key.startswith("merge:") and item.get("posted")):
+                deduped[positions[identity]] = item
         return deduped
 
     def count(self, user_id, admin=False):

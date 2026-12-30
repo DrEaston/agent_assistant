@@ -12,6 +12,14 @@
   <div class="row"><a class="button" href="/academy/{{ continue.id }}/chapter/{{ continue.resume.id }}">Start chapter</a><a class="button quiet" href="/academy/{{ continue.id }}">Mission map</a></div>
 </section>
 {% endif %}
+{% if lessons %}
+<section class="stack" aria-label="Self-paced lessons">
+  <h2 class="section-title">Self-paced lessons</h2>
+  {% for lesson in lessons %}
+  <a class="card link-row" href="{{ lesson.url }}">{{ lesson.title }}</a>
+  {% endfor %}
+</section>
+{% endif %}
 {% if tracks %}
 <nav class="row academy-filters" aria-label="Topic tracks" data-academy-filters>
   <button type="button" class="chip" data-track="" aria-pressed="true">All</button>

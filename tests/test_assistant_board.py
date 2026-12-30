@@ -73,6 +73,21 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(posted[0]["title"], "Alpha: Review the outline")
         self.assertEqual((posted[0]["url"], posted[0]["push"]), (f"/projects/{self.alpha}", 1))
 
+    def test_generic_reply_does_not_replace_a_decision_or_create_a_task(self):
+        self.board.ask(self.notify, self.alpha, "Which edition?")
+        self.board.handoff(self.notify, self.alpha, "Claude's reply is in.")
+        self.board.handoff(self.notify, self.beta, "Open this project for your next step.")
+        self.assertEqual("Which edition?", self.board.state(self.alpha)["question"])
+        self.assertEqual(["Alpha: Which edition?"], [i["title"] for i in self.notify.posted(1)])
+        self.assertEqual(1, len(self.db.get_open_recommended_actions(self.alpha)))
+
+    def test_a_new_handoff_replaces_a_task_but_keeps_a_pr_review(self):
+        self.board.handoff(self.notify, self.alpha, "Review PR #4 and merge if satisfied.")
+        self.board.handoff(self.notify, self.alpha, "Choose a jacket")
+        self.board.handoff(self.notify, self.alpha, "Choose a cover")
+        self.assertEqual(["Alpha: Choose a cover", "Alpha: Review PR #4 and merge if satisfied."],
+                         [i["title"] for i in self.notify.posted(1)])
+
     def test_claude_reports_and_bad_input(self):
         self.board.report("Opened #103: the board page.", self.alpha)
         self.assertEqual(self.board.last_runs()[0]["summary"], "Opened #103: the board page.")

@@ -17,6 +17,7 @@ import time
 from urllib.parse import quote
 
 from core.connector.tools import whole_minutes
+from core.notify.store import generic_handoff
 from database import get_current_user_id
 
 WAITING = {"you": "Waiting on you", "claude": "Claude's on it", "nobody": "Ready to pick up"}
@@ -152,6 +153,8 @@ class Board:
         question = " ".join(str(question or "").split())[:500]
         if not question:
             raise Invalid("What's the question?")
+        if generic_handoff(question):
+            return self._project(project_id)
         self._notify = notify  # the same store closes it when the project stops waiting on him
         project = self.set_waiting(project_id, "you", f"A question from Claude", question, minutes)
         key = "ask:%s:%s" % (project["id"], hashlib.sha1(question.encode()).hexdigest()[:10])
@@ -165,10 +168,12 @@ class Board:
         action = " ".join(str(action or "").split())[:300]
         if not action:
             raise Invalid("What's his next step?")
+        if generic_handoff(action):
+            return self._project(project_id)
         self._notify = notify
         project = self.set_waiting(project_id, "you", action, minutes=minutes)
         key = "project-action:%s:%s" % (project["id"], hashlib.sha1(action.encode()).hexdigest()[:10])
-        notify.done_prefix(self._user(), "project-action:%s:" % project["id"], keep_key=key)
+        notify.done_prefix(self._user(), "project-action:%s:" % project["id"], keep_key=key, keep_reviews=True)
         notify.post(self._user(), "assistant", key, f"{project['name']}: {action}"[:200],
                     url=f"/projects/{project['id']}", kind="project-action", push=True,
                     body="This project is waiting for you. Tap to open it.", minutes=minutes)
@@ -241,6 +246,8 @@ class Board:
             try:
                 project = self._project(row["project_id"])
             except Invalid:
+                continue
+            if generic_handoff(row["question"]):
                 continue
             out.append({"project_id": project["id"], "project": project["name"], "question": row["question"],
                         "since": row["updated_at"], "minutes": row["minutes"]})
