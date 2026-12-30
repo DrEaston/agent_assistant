@@ -6,7 +6,8 @@ import re
 import stat
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from threading import Lock
 from pathlib import Path
 
 
@@ -88,9 +89,30 @@ class LockedOutput:
     _identity: tuple
     _digest: str
 
+    _read_lock: Lock = field(default_factory=Lock, init=False, compare=False)
+
+    def check_open(self):
+        if self._stream.closed or _identity(self._stream) != self._identity:
+            raise ValueError("Research output no longer available")
+
+    def chunks(self):
+        """Read-only simulated consumer. Never reopen a path or expose a descriptor."""
+        offset = 0
+        size = self._identity[-1]
+        while offset < size:
+            with self._read_lock:
+                self.check_open()
+                self._stream.seek(offset)
+                block = self._stream.read(min(size - offset, 1024 * 1024))
+                if not block:
+                    raise ValueError("Short research input")
+                self.check_open()
+            offset += len(block)
+            yield block
+
     def digest_for(self, build, attempt, kind):
-        if (self._name != _filename(build, attempt, kind)
-                or self._stream.closed or _identity(self._stream) != self._identity):
+        self.check_open()
+        if self._name != _filename(build, attempt, kind):
             raise ValueError("Unverified research output")
         return self._digest
 

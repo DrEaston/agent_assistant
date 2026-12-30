@@ -34,6 +34,21 @@ class ResearchFiles(unittest.TestCase):
                     self.fail("unexpected open")
             opener.assert_not_called()
 
+    def test_handoff_readers_keep_separate_offsets_and_stop_on_release(self):
+        data = b"x" * 2**20 + b"tail"
+        self.path.write_bytes(data)
+        if os.name != "nt":
+            self.enterContext(patch("apps.issues.research_files._open_local",
+                                    lambda root, name: (root / name).open("rb")))
+        with self.check(max_bytes=len(data)) as verified:
+            first, second = verified.chunks(), verified.chunks()
+            self.assertEqual(next(first), data[:-4])
+            self.assertEqual(next(second), data[:-4])
+            self.assertEqual(next(first), b"tail")
+            self.assertEqual(list(first), [])
+        with self.assertRaises(ValueError):
+            next(second)
+
     def test_bounded_stream_rejects_short_long_or_expired_read(self):
         data = b"a" * (2**20 + 3)
 

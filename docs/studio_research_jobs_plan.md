@@ -162,3 +162,18 @@ This adapter is tested with temporary files only. Live use still requires
 an approved directory and budgets, trusted exit and producer evidence,
 verified checkout, authenticated clearance, an immutable handoff to the
 fixed recipe and the separate GPU coverage check. No dispatcher is attached.
+
+### Integration checkpoint for simulated input handoff
+
+After committing launch intent, begin_launch returns the attempt and the
+exact recipe and inputs checked during launch. Preparation receives the
+approved source bytes. Training receives the verified dataset and, on
+resume, the latest verified checkpoint. Evaluation receives the final
+training output. The local consumer reads locked outputs through chunks()
+inside the original verification context, outside the journal transaction.
+If the handle closes during consumption, stop and reconcile the launch.
+Never look up a replacement or retry an uncertain start.
+
+The simulation uses disposable files. A real process still needs a private
+handoff and trusted exit evidence. No process is started here. The live
+authorization, checkout, resource checks and rollout gates still apply.

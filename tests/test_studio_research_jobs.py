@@ -62,7 +62,8 @@ class Lifecycle(unittest.TestCase):
         return self.j.observe(7, "fixture", token, pid, state, output=output, **kw)
 
     def launch(self, reservation):
-        return self.j.begin_launch(self.spec, "fixture", self.spec.revision, reservation)
+        launch = self.j.begin_launch(self.spec, "fixture", self.spec.revision, reservation)
+        return launch.attempt if launch else None
 
     def run_stage(self, expected):
         (name, _, _, output), reservation, _ = self.claim()
@@ -71,6 +72,39 @@ class Lifecycle(unittest.TestCase):
         self.assertTrue(self.event(token, "running"))
         self.assertFalse(self.event(token, "completed", "wrong"))
         self.assertTrue(self.event(token, "completed", output))
+
+    def test_launch_keeps_exact_verified_inputs_across_lookup_changes(self):
+        def start():
+            reservation = self.claim()[1]
+            launch = self.j.begin_launch(self.spec, "fixture", self.spec.revision, reservation)
+            self.assertFalse(self.j.db.in_transaction)
+            self.assertNotIn(launch.attempt, repr(launch))
+            self.assertNotIn("seed", repr(launch.inputs))
+            self.assertTrue(self.event(launch.attempt, "running"))
+            return launch
+
+        prepare = start()
+        self.checkouts.clear()
+        self.assertEqual((prepare.inputs.recipe, prepare.inputs.source), (b"prepare", b"seed"))
+        self.assertTrue(self.event(prepare.attempt, "completed", "dataset"))
+        self.checkouts["train"] = Checkout(self.spec.revision, True, "train", b"train")
+        training = start()
+        self.assertIsNone(training.inputs.resume)
+        self.evidence = ProcessEvidence(training.attempt, "12:345", True)
+        self.outputs[training.attempt] = Artifact(
+            7, training.attempt, "12:345", "checkpoint", "checkpointed", b"resume here")
+        self.assertTrue(self.j.observe(7, "fixture", training.attempt, "12:345",
+                                       "checkpointed", output="checkpoint"))
+        self.open()
+        resumed = start()
+        self.assertIs(resumed.inputs.source, self.outputs[prepare.attempt].content)
+        self.assertIs(resumed.inputs.resume, self.outputs[training.attempt].content)
+        self.outputs.clear()
+        self.assertTrue(self.event(resumed.attempt, "completed", "checkpoint"))
+        self.checkouts["evaluate"] = Checkout(self.spec.revision, True, "evaluate", b"evaluate")
+        evaluation = start()
+        self.assertIs(evaluation.inputs.source, self.outputs[resumed.attempt].content)
+        self.assertIsNone(evaluation.inputs.resume)
 
     def test_chain(self):
         imaging = replace(self.free, gpu=replace(self.free.gpu, imaging_active=True))
@@ -240,7 +274,28 @@ class Lifecycle(unittest.TestCase):
             path.write_bytes(data)
             with verify() as verified:
                 supply(verified)
-                self.assertIsNotNone(self.launch(self.claim()[1]))
+                reservation = self.claim()[1]
+                calls = []
+
+                def release(build, stage):
+                    calls.append(stage)
+                    if len(calls) == 2:
+                        verified._stream.close()
+                    return self.spec
+
+                with patch.object(self.j, "clearance", release):
+                    self.assertIsNone(self.launch(reservation))
+                self.assertEqual(calls, ["train", "train"])
+                self.assertEqual(self.j.summary(7)["state"], "blocked")
+            with verify() as verified:
+                supply(verified)
+                reservation = self.claim()[1]
+                launch = self.j.begin_launch(self.spec, "fixture", self.spec.revision, reservation)
+                self.outputs.clear()
+                self.assertIs(launch.inputs.source, verified)
+                self.assertEqual(b"".join(launch.inputs.source.chunks()), data)
+            with self.assertRaises(ValueError):
+                next(launch.inputs.source.chunks())
         self.assertNotIn(str(path), str(self.j.summary(7)))
 
     def test_only_latest_verified_training_checkpoint_can_resume(self):
@@ -334,7 +389,7 @@ class Lifecycle(unittest.TestCase):
         with ThreadPoolExecutor(2) as pool:
             attempts = [x for x in pool.map(launch, range(2)) if x]
         self.assertEqual(len(attempts), 1)
-        token = attempts[0]
+        token = attempts[0].attempt
         self.assertFalse(self.event(reservation, "running"))
         self.assertTrue(self.event(token, "running"))
         self.assertFalse(self.j.observe(7, "other", token, "12:345", "cancelled"))

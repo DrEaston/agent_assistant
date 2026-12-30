@@ -124,6 +124,21 @@ class Artifact:
     content: bytes | LockedOutput
 
 
+@dataclass(frozen=True, repr=False)
+class LaunchInputs:
+    """Local references captured by admission. Never include these in Studio events."""
+    stage: str
+    recipe: bytes
+    source: bytes | LockedOutput
+    resume: bytes | LockedOutput | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class Launch:
+    attempt: str
+    inputs: LaunchInputs
+
+
 class Journal:
     """One private SQLite file shared by all local slots. Only takes a supplied Studio build."""
 
@@ -187,7 +202,7 @@ class Journal:
         approved.validate()
         return "" if approved == spec else "approval or dependency unavailable"
 
-    def _output_digest(self, build, stage, attempt, process, outcome):
+    def _verified_output(self, build, stage, attempt, process, outcome):
         kind = STAGES[stage][3]
         artifact = self.inspect_artifact(build, attempt, kind)
         if (type(artifact) is not Artifact or not positive(artifact.build)
@@ -196,32 +211,45 @@ class Journal:
             raise ValueError("Unverified fixture output")
         if type(artifact.content) is LockedOutput:
             # The companion must finish streaming before entering the transaction.
-            return artifact.content.digest_for(build, attempt, kind)
-        return _digest(artifact.content)
+            digest = artifact.content.digest_for(build, attempt, kind)
+        else:
+            digest = _digest(artifact.content)
+        return digest, artifact.content
 
-    def _matches_output(self, build, stage, resume=""):
+    def _saved_input(self, build, stage, resume=""):
         saved = self.db.execute("SELECT * FROM research_outputs WHERE build=? AND stage=?",
                                 (build, stage)).fetchone()
         outcome = "checkpointed" if resume else "completed"
         if not saved or saved["outcome"] != outcome or (resume and saved["attempt"] != resume):
-            return False
-        return saved["digest"] == self._output_digest(
+            return None
+        digest, content = self._verified_output(
             build, stage, saved["attempt"], saved["process"], outcome)
+        return content if digest == saved["digest"] else None
 
-    def _inputs_valid(self, spec, row):
+    def _inputs(self, spec, row):
         stage = row["stage"]
         name = STAGES[stage][0]
         checkout = self.inspect_checkout(spec.build, name)
         if (type(checkout) is not Checkout or checkout.clean is not True
                 or checkout.revision != spec.revision or checkout.stage != name
                 or _digest(checkout.recipe) != spec.recipe_digests[stage]):
-            return False
+            return None
+        resume = None
         if stage == 0:
-            return _digest(checkout.source) == spec.source_digest
-        if not self._matches_output(spec.build, stage - 1):
-            return False
-        return not row["resume"] or (name == "train" and self._matches_output(
-            spec.build, stage, row["resume"]))
+            if _digest(checkout.source) != spec.source_digest:
+                return None
+            source = checkout.source
+        else:
+            source = self._saved_input(spec.build, stage - 1)
+            if source is None:
+                return None
+        if row["resume"]:
+            if name != "train":
+                return None
+            resume = self._saved_input(spec.build, stage, row["resume"])
+            if resume is None:
+                return None
+        return LaunchInputs(name, checkout.recipe, source, resume)
 
     def _admission(self, spec, row):
         stage = row["stage"]
@@ -230,20 +258,25 @@ class Journal:
         try:
             reason = self._permission(spec, stage)
             if reason:
-                return reason
+                return reason, None
             sample = self.measure(challenge)
-            if not self._inputs_valid(spec, row):
-                return "recipe or input unavailable"
+            inputs = self._inputs(spec, row)
+            if inputs is None:
+                return "recipe or input unavailable", None
             reason = self._permission(spec, stage)
             if reason:
-                return reason
+                return reason, None
+            for item in (inputs.source, inputs.resume):
+                if type(item) is LockedOutput:
+                    item.check_open()
         except (OSError, ValueError):
-            return "admission check unavailable"
+            return "admission check unavailable", None
         now = self.clock()
         if (type(sample) is not Sample or type(sample.measured) not in (float, int)
                 or not started <= sample.measured <= now or not 0 <= now - started < FRESH_SECONDS):
-            return "measurement unavailable"
-        return sample.blocker(spec, stage, challenge)
+            return "measurement unavailable", None
+        reason = sample.blocker(spec, stage, challenge)
+        return reason, None if reason else inputs
 
     def _matching(self, spec, worker, revision):
         spec.validate()
@@ -264,7 +297,7 @@ class Journal:
                                   WHERE state IN ('reserved','starting','running','unknown')""").fetchone():
                 reason = "local experiment reserved"
             else:
-                reason = self._admission(spec, row)
+                reason, _ = self._admission(spec, row)
             if reason:
                 self.db.execute("UPDATE research SET state='blocked',reason=? WHERE build=?", (reason, spec.build))
                 return None
@@ -285,13 +318,13 @@ class Journal:
             return STAGES[row["stage"]], row["attempt"], row["resume"]
 
     def begin_launch(self, spec, worker, revision, reservation):
-        """Commit a single simulated launch intent before returning its new attempt token."""
+        """Commit a single simulated launch intent before returning its token and exact inputs."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             pending = self._reserved(spec, worker, revision)
             if not pending or pending["attempt"] != reservation:
                 return None
-            reason = self._admission(spec, pending)
+            reason, inputs = self._admission(spec, pending)
             if reason:
                 self.db.execute("""UPDATE research SET state='blocked',reason=?,attempt=''
                                    WHERE build=?""", (reason, spec.build))
@@ -299,7 +332,7 @@ class Journal:
             attempt = secrets.token_hex(24)
             self.db.execute("UPDATE research SET state='starting',attempt=? WHERE build=?",
                             (attempt, spec.build))
-            return attempt
+            return Launch(attempt, inputs)
 
     def cancel_reservation(self, spec, worker, revision, reservation):
         """Only a pre-launch reservation can be released without a verified exit."""
@@ -375,7 +408,7 @@ class Journal:
                 if output != STAGES[stage][3] or (state == "checkpointed" and STAGES[stage][0] != "train"):
                     return False
                 try:
-                    digest = self._output_digest(build, stage, attempt, identity, state)
+                    digest, _ = self._verified_output(build, stage, attempt, identity, state)
                     if not self._bound(approved["owner"], approved["device"]):
                         return False
                 except (OSError, ValueError):
