@@ -192,7 +192,7 @@ def set_lane(args):
     report_id = _report(args.get("report_id"))["id"]
     lane = args.get("lane")
     if lane not in REPORT_LANES:
-        raise ToolError("Use 'claude_duet' to reserve the report or an empty string for normal scheduling.")
+        raise ToolError("Use 'claude_duet' or 'deepseek' to reserve the report or an empty string for normal scheduling.")
     _store_call(lambda: routes.store().set_builder_lane(report_id, lane))
     updated = routes.store().report(report_id)
     return dict(_brief(updated), builder_lane=updated["builder_lane"])
@@ -591,7 +591,7 @@ def request_change(args):
 
 
 REPORT_ID = {"report_id": {"type": "integer", "description": "From studio_list_reports."}}
-REPORT_LANES = ("", lanes.CLAUDE_DUET)
+REPORT_LANES = ("", lanes.CLAUDE_DUET, lanes.DEEPSEEK)
 AFTER = {"type": "array", "items": {"type": "integer"},
          "description": "Optional: report numbers this one goes after (not started until they're done). [] clears."}
 
@@ -955,8 +955,8 @@ def tools():
              "report while one it goes after isn't done. Change it when he asks, or set it when you send a request.",
              set_priority,
              dict(REPORT_ID, priority={"type": "string", "enum": list(PRIORITIES)}, after=AFTER), ("report_id",)),
-        Tool("studio_set_lane", "Assign a Studio report to Claude Duet or restore normal scheduling",
-             "Use 'claude_duet' to reserve a report for Claude Duet's next hourly check, or an empty string "
+        Tool("studio_set_lane", "Assign a Studio report to Claude Duet or DeepSeek or restore normal scheduling",
+             "Use 'claude_duet' or 'deepseek' to reserve a report for that worker, or an empty string "
              "to restore normal scheduling. This also moves queued builds and leaves running builds alone.",
              set_lane, dict(REPORT_ID, lane={"type": "string", "enum": list(REPORT_LANES)}),
              ("report_id", "lane")),

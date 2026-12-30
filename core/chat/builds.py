@@ -77,6 +77,7 @@ def pr_in_text(text, last=False):
 
 
 _BRANCH_BUILDERS = (
+    ("deepseek/", lanes.DEEPSEEK),
     ("antigravity/", lanes.ANTIGRAVITY),
     ("codex/", lanes.CODEX),
     ("claude-duet/", lanes.CLAUDE_DUET),
@@ -84,6 +85,7 @@ _BRANCH_BUILDERS = (
     ("claude/", lanes.CLAUDE),
 )
 _BODY_BUILDERS = {
+    "deepseek": lanes.DEEPSEEK,
     "antigravity": lanes.ANTIGRAVITY,
     "codex": lanes.CODEX,
     "claude": lanes.CLAUDE,
@@ -105,7 +107,7 @@ def pull_request_builder(branch, body):
         if head.startswith(prefix):
             return lane
     match = re.search(
-        r"(?im)^\s*Built by:\s*(Antigravity|Codex|Claude\s+Code|Claude\s+Duet|Claude|Duet)\s*$",
+        r"(?im)^\s*Built by:\s*(DeepSeek|Antigravity|Codex|Claude\s+Code|Claude\s+Duet|Claude|Duet)\s*$",
         str(body or ""),
     )
     if match:
@@ -207,6 +209,10 @@ CREATE TABLE IF NOT EXISTS dieter_build_executions (
     ended_at REAL, outcome TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS dieter_build_executions_build ON dieter_build_executions (build_id, id);
+CREATE TABLE IF NOT EXISTS dieter_deepseek_usage (
+    execution_id INTEGER PRIMARY KEY, model TEXT NOT NULL, elapsed REAL NOT NULL, outcome TEXT NOT NULL,
+    input_tokens INTEGER, output_tokens INTEGER, cache_read INTEGER, cache_write INTEGER, usd REAL, source TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS dieter_build_provider_exclusions (
     build_id INTEGER NOT NULL, provider_key TEXT NOT NULL, reason TEXT DEFAULT '', created_at REAL NOT NULL,
     PRIMARY KEY (build_id, provider_key)
@@ -779,7 +785,7 @@ class Builds:
             target_sql = " AND report_id=?" if report_id else ""
             target_params = (report_id,) if report_id else ()
             active = conn.execute(
-                "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='working' "
+                "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='working' "
                 "AND claimed_by_worker=? AND lease_until>?" + target_sql + " ORDER BY id LIMIT 1",
                 (user_id, lanes.CLAUDE_DUET, worker_id, now, *target_params)).fetchone()
             return self._row(active["id"]) if active else None
@@ -938,9 +944,21 @@ class Builds:
         conn.execute("BEGIN IMMEDIATE")
         try:
             active = conn.execute(
-                "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='working' "
+                "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='working' "
                 "AND claimed_by_worker=? AND lease_until>? ORDER BY id LIMIT 1",
                 (user_id, provider_key, worker_id, now)).fetchone()
+            def eligible(row):
+                if provider_key != lanes.DEEPSEEK:
+                    return True
+                verified = raw_capabilities.get("public_repos", ["DrEaston/agent_assistant"])
+                return (self._deepseek_allowed(row) and isinstance(verified, list)
+                        and (row.get("repo") or REPO) in verified
+                        and (not raw_capabilities.get("report_id")
+                             or row.get("report_id") == raw_capabilities["report_id"]))
+
+            if active and not eligible(dict(active)):
+                conn.rollback()
+                return None
             build_id = active["id"] if active else None
             if build_id is None:
                 rows = conn.execute(
@@ -952,7 +970,7 @@ class Builds:
                     (user_id, provider_key, provider_key, now, provider_key)).fetchall()
                 for raw in rows:
                     row = dict(raw)
-                    if not self.runner_may_claim(row, provider_key, capabilities):
+                    if not eligible(row) or not self.runner_may_claim(row, provider_key, capabilities):
                         continue
                     token = secrets.token_urlsafe(24)
                     changed = conn.execute(
@@ -985,11 +1003,13 @@ class Builds:
         lane = (build or {}).get("builder_lane") or ""
         raw_caps = capabilities if isinstance(capabilities, dict) else {}
         clean_caps = self._clean_capabilities(raw_caps, on_pc=raw_caps.get("on_pc") is True)
+        if provider_key == lanes.DEEPSEEK:
+            clean_caps = self._deepseek_capabilities(user_id)
         if (not build or build.get("status") not in ("queued", "working")
                 or (lane not in (provider_key, "", "any"))
                 or not self._report_may_start(build, provider_key)
                 or not self._worker_can_run(build, clean_caps)
-                or self._blocked(build, self.running(user_id))):
+                or self._blocked(build, [b for b in self.running(user_id) if b["id"] != build.get("id")])):
             return False
         option = next((item for item in self.provider_options(
             build, user_id, claiming=True, claiming_capabilities=clean_caps)
@@ -1263,7 +1283,7 @@ class Builds:
         assigned_lane = pinned_lane or self.preferred_provider(
             {"report_id": report_id, "user_id": me, "automatic": automatic}, me)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
-        wait = not missing and (approval_wait or assigned_lane in (lanes.CLAUDE_DUET, lanes.CODEX, lanes.ANTIGRAVITY)
+        wait = not missing and (approval_wait or assigned_lane in (lanes.CLAUDE_DUET, lanes.CODEX, lanes.ANTIGRAVITY, lanes.DEEPSEEK)
                                 or bool(paused) or codex or needs_other or claude_limited
                                 or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
@@ -1675,9 +1695,46 @@ class Builds:
             evidence = sanitize_failure_evidence({"stderr_excerpt": row["failure_evidence_excerpt"]})
             recent.append(dict(row, failure_evidence_excerpt=evidence["stderr_excerpt"]))
         return {"active_builds": builds, "recent_failures": recent,
+                "deepseek_trial": self.deepseek_usage(user_id, "trial"),
                 "pauses": {runner: self.runner_pause_status(user_id, runner)
-                           for runner in ("claude", "codex", "antigravity")},
+                           for runner in ("claude", "codex", "antigravity", "deepseek")},
                 "machines": self.codex_slots(user_id), "stuck_titles": self.stuck(user_id)}
+
+    def save_deepseek_usage(self, build_id, worker, attempt, data):
+        """One immutable summary per live execution. Recheck ownership in the insert."""
+        counts = [data.get(k) for k in ("input_tokens", "output_tokens", "cache_read", "cache_write")]
+        elapsed, usd = data.get("elapsed"), data.get("usd")
+        source, outcome = data.get("source"), data.get("outcome")
+        model = data.get("model")
+        if (any(n is not None and (type(n) is not int or not 0 <= n < 2**63) for n in counts)
+                or type(elapsed) not in (int, float) or not 0 <= elapsed < 1e9
+                or (usd is not None and (type(usd) not in (int, float) or not 0 <= usd < 1e9))
+                or source not in (("unknown",) if usd is None else ("reported", "estimate"))
+                or outcome not in ("failed", "timeout", "submitted", "blocked")
+                or not isinstance(model, str) or not re.fullmatch(r"openrouter/[a-z0-9.-]+/[a-z0-9._-]+", model)):
+            raise ValueError("Invalid DeepSeek usage.")
+        cur = self._conn().execute(
+            "INSERT OR IGNORE INTO dieter_deepseek_usage "
+            "SELECT e.id,?,?,?,?,?,?,?,?,? FROM dieter_build_executions e "
+            "JOIN dieter_chat_builds b ON b.id=e.build_id WHERE b.id=? AND b.builder_lane='deepseek' "
+            "AND e.provider=b.builder_lane AND e.ended_at IS NULL AND b.status='working' AND b.lease_until>? "
+            "AND b.claimed_by_worker=e.worker_id AND e.worker_id=? AND b.lease_token=e.attempt_token "
+            "AND e.attempt_token=? AND b.runner_model=?",
+            (model, elapsed, outcome, *counts, usd, source, build_id, time.time(), worker, attempt, model))
+        self.db._commit()
+        return cur.rowcount == 1
+
+    def deepseek_usage(self, user_id, group="build"):
+        column = {"build": "b.id", "report": "b.report_id", "pr": "b.pull_request", "trial": "b.user_id"}[group]
+        return [dict(row) for row in self._conn().execute(
+            f"SELECT {column} AS target, COUNT(*) AS attempts, SUM(u.usd) AS usd, "
+            "COUNT(*)-COUNT(u.usd) AS unknown, SUM(u.source='estimate') AS estimates, "
+            "SUM(u.elapsed) AS seconds, SUM(u.input_tokens) AS input_tokens, SUM(u.output_tokens) AS output_tokens, "
+            "SUM(u.cache_read) AS cache_read, SUM(u.cache_write) AS cache_write "
+            "FROM dieter_build_executions e JOIN dieter_chat_builds b ON b.id=e.build_id "
+            "LEFT JOIN dieter_deepseek_usage u ON u.execution_id=e.id "
+            "WHERE b.user_id=? AND e.provider='deepseek' AND (u.execution_id IS NOT NULL OR e.ended_at IS NOT NULL) "
+            f"GROUP BY {column}", (user_id,))]
 
     def codex_paused_until(self, user_id):
         return self.provider_paused_until(user_id, lanes.CODEX)
@@ -1698,6 +1755,27 @@ class Builds:
         except (TypeError, ValueError):
             saved = {}
         return self._clean_capabilities(saved) if saved else None
+
+    def deepseek_paused_until(self, user_id):
+        return self.provider_paused_until(user_id, lanes.DEEPSEEK)
+
+    def deepseek_alive(self, user_id):
+        try:
+            seen = float(self.setting(user_id, "deepseek_seen", "0") or 0)
+        except ValueError:
+            seen = 0
+        return seen > time.time() - CODEX_ALIVE
+
+    def _deepseek_capabilities(self, user_id):
+        return dict(self.CLAUDE_CAPABILITIES)
+
+    def _deepseek_allowed(self, build):
+        repo = build.get("repo") or REPO
+        allowed = {"DrEaston/agent_assistant", *os.getenv("DIETER_DEEPSEEK_ALLOWED_REPOS", "").split(",")}
+        current = self._requirements_for(build)
+        return bool(current and not current[1] and current[0] <= {"dieter_repo"}
+                    and not build.get("local_repo") and repo in allowed
+                    and re.fullmatch(r"[\w-]+/[\w-]+(?:\.[\w-]+)*", repo, re.ASCII))
 
     def provider_paused_until(self, user_id, runner):
         return max(self._local_pause_until(user_id, runner), self._manual_pause_until(user_id, runner))
@@ -1739,6 +1817,17 @@ class Builds:
         self.set_setting(user_id, "antigravity_paused_until", until)
         return until
 
+    def pause_deepseek(self, user_id, reset_at=None):
+        """DeepSeek's own limit was reached: only the DeepSeek lane waits (an hour when its reset isn't known)."""
+        now = time.time()
+        try:
+            reset_at = float(reset_at)
+        except (TypeError, ValueError):
+            reset_at = 0
+        until = reset_at if now < reset_at <= now + PAUSE_MAX else now + PAUSE_DEFAULT
+        self.set_setting(user_id, "deepseek_paused_until", until)
+        return until
+
     def _hand_to_codex(self, user_id):
         """Claude is paused: mark the next ready queued build for Codex (left queued; the worker's check-in takes it)
         when a worker is alive, Codex isn't paused, and none is going or already marked."""
@@ -1753,7 +1842,7 @@ class Builds:
         queued = conn.execute("SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
                               "ORDER BY rank, id", (user_id,)).fetchall()
         for row in (dict(r) for r in queued):
-            if not self._blocked(row, going):
+            if row.get("builder_lane") != lanes.DEEPSEEK and not self._blocked(row, going):
                 self._set(row["id"], model="codex")
                 return
 
@@ -1800,6 +1889,8 @@ class Builds:
     def can_run(self, build, runner, user_id=None):
         """One answer for every start path: can this runner do this build? Claude (cloud) has the Dieter repository
         only. Codex has what its worker last reported at check-in (the Dieter repository until it has)."""
+        if runner == lanes.DEEPSEEK:
+            return self._deepseek_allowed(build)
         if runner == "claude":
             capabilities = self.CLAUDE_CAPABILITIES
             return self._worker_can_run(build, capabilities)
@@ -1900,7 +1991,8 @@ class Builds:
                     if {"on_pc", "dieter_repo"} <= capabilities:
                         capabilities.add("pc_repo")
             else:
-                agy_live = key == lanes.ANTIGRAVITY and self.antigravity_alive(user_id)
+                agy_live = ((key == lanes.ANTIGRAVITY and self.antigravity_alive(user_id))
+                            or (key == lanes.DEEPSEEK and self.deepseek_alive(user_id)))
                 if not claiming and explicit_lane != key and not agy_live:
                     reasons.append("pull-only lane")
                 active = self._conn().execute(
@@ -1917,7 +2009,9 @@ class Builds:
                 slot_limit = 1 if (not claiming and agy_live) else int(record.get("slots") or 1)
                 free = max(0, slot_limit - int(active))
                 agy_caps = None
-                if claiming and isinstance(claiming_capabilities, dict):
+                if key == lanes.DEEPSEEK:
+                    capabilities = {"dieter_repo"}
+                elif claiming and isinstance(claiming_capabilities, dict):
                     agy_caps = claiming_capabilities
                     capabilities = self._capability_tokens(claiming_capabilities)
                 elif agy_live:
@@ -2216,23 +2310,25 @@ class Builds:
         provider_key = str(provider_key or "")
         if provider_key == lanes.CODEX:
             return self.codex_work(capabilities)
-        if provider_key == lanes.ANTIGRAVITY:
+        if provider_key in (lanes.ANTIGRAVITY, lanes.DEEPSEEK):
             from database import reset_current_user_id, set_current_user_id
 
             reported = capabilities if isinstance(capabilities, dict) else {}
-            worker_id = str(reported.get("worker_id") or "antigravity/slot-1")[:100]
+            worker_id = str(reported.get("worker_id") or f"{provider_key}/slot-1")[:100]
             model = str(reported.get("model") or "")[:100]
-            clean_caps = self._clean_capabilities(reported)
+            clean_caps = (dict(self.CLAUDE_CAPABILITIES) if provider_key == lanes.DEEPSEEK
+                          else self._clean_capabilities(reported))
             users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
             users.add(get_current_user_id())
             users.discard(None)
             for user_id in users:
                 token = set_current_user_id(user_id)
                 try:
-                    self.set_setting(user_id, "antigravity_seen", time.time())
-                    self.set_setting(user_id, "antigravity_capabilities", json.dumps(clean_caps, sort_keys=True))
-                    self.drain(user_id)
-                    build = self.runner_claim(lanes.ANTIGRAVITY, worker_id, model=model, capabilities=reported)
+                    self.set_setting(user_id, f"{provider_key}_seen", time.time())
+                    self.set_setting(user_id, f"{provider_key}_capabilities", json.dumps(clean_caps, sort_keys=True))
+                    if provider_key != lanes.DEEPSEEK:
+                        self.drain(user_id)
+                    build = self.runner_claim(provider_key, worker_id, model=model, capabilities=reported)
                     if build:
                         current = self._requirements_for(build)
                         result = {"build": build["id"], "repo": build.get("repo") or ""}
@@ -2247,7 +2343,7 @@ class Builds:
 
     @staticmethod
     def _is_pull_owned(build):
-        return bool(build and (build.get("model") == "codex" or build.get("builder_lane") == lanes.ANTIGRAVITY))
+        return bool(build and (build.get("model") == "codex" or build.get("builder_lane") in (lanes.ANTIGRAVITY, lanes.DEEPSEEK)))
 
     # --- Fencing: a PC pull worker that lost its build can't keep going (Studio #180) ---
 
@@ -2260,6 +2356,9 @@ class Builds:
         if not build:
             return None
         worker_id, attempt = str(worker_id or "")[:100], str(attempt or "")[:100]
+        if build.get("builder_lane") == lanes.DEEPSEEK and (
+                not worker_id or not attempt or build["status"] != "working" or build["lease_until"] <= time.time()):
+            return "DeepSeek requires a live worker and attempt."
         pull_owned = self._is_pull_owned(build)
         if worker_id and not pull_owned and build["status"] in ("queued", "starting", "working"):
             return "This build went to another lane; stop without changing anything."  # re-queued to Claude, say
@@ -2399,8 +2498,8 @@ class Builds:
             for row in (dict(r) for r in queued):
                 if not self._report_may_start(row, lanes.CLAUDE):
                     continue
-                if row.get("model") == "codex":
-                    continue  # waiting for the Codex worker
+                if row.get("model") == "codex" or row.get("builder_lane") == lanes.DEEPSEEK:
+                    continue  # waiting for a pull worker
                 if not self.can_run(row, "claude"):
                     continue  # needs the laptop worker; its check-in takes it, Claude never starts it
                 if started and not self.claude_on_weekly_pace(user_id):
@@ -2514,9 +2613,9 @@ class Builds:
         return max(self._local_pause_until(user_id, "claude"), self._manual_pause_until(user_id, "claude"))
 
     def runner_pause_status(self, user_id, runner):
-        """Read the effective pause state for claude, codex, or antigravity."""
-        if runner not in {"claude", "codex", "antigravity"}:
-            raise ValueError("Runner must be claude, codex, or antigravity.")
+        """Read the effective pause state for claude, codex, antigravity, or deepseek."""
+        if runner not in {"claude", "codex", "antigravity", "deepseek"}:
+            raise ValueError("Runner must be claude, codex, antigravity, or deepseek.")
         local = self._local_pause_until(user_id, runner)
         manual = self._manual_pause_until(user_id, runner)
         latest = self._conn().execute(
@@ -2529,8 +2628,8 @@ class Builds:
 
     def change_runner_pause(self, user_id, runner, action, pause_kind, actor, reason, source, expires_at=None):
         """Set or clear a manual/local hold. Callers enforce explicit authorization."""
-        if runner not in {"claude", "codex", "antigravity"}:
-            raise ValueError("Runner must be claude, codex, or antigravity.")
+        if runner not in {"claude", "codex", "antigravity", "deepseek"}:
+            raise ValueError("Runner must be claude, codex, antigravity, or deepseek.")
         if action not in {"set", "clear"} or pause_kind not in {"manual", "local", "all"}:
             raise ValueError("Use set or clear with a manual or local pause, or clear both with all.")
         if pause_kind == "all" and action != "clear":
@@ -2717,9 +2816,9 @@ class Builds:
             "SELECT model, builder_lane, updated_at - created_at AS seconds FROM dieter_chat_builds "
             "WHERE user_id = ? AND status = 'replied' AND updated_at > ? AND updated_at - created_at BETWEEN 60 AND 14400",
             (int(user_id), time.time() - days * 86400)).fetchall()
-        samples = {"claude": [], "codex": [], "antigravity": []}
+        samples = {"claude": [], "codex": [], "antigravity": [], "deepseek": []}
         for row in rows:
-            runner = "antigravity" if row["builder_lane"] == lanes.ANTIGRAVITY else (
+            runner = row["builder_lane"] if row["builder_lane"] in (lanes.ANTIGRAVITY, lanes.DEEPSEEK) else (
                 "codex" if row["model"] == "codex" else "claude")
             samples[runner].append(float(row["seconds"]) / 60)
         return samples
@@ -3570,7 +3669,9 @@ class Builds:
                 end = row["lease_until"]
             claimed = bool(row.get("claimed_by_worker")) or row["status"] in ("working", "replied", "failed")
             exec_provider = row.get("execution_provider") or ""
-            if exec_provider == lanes.ANTIGRAVITY or (not exec_provider and row.get("builder_lane") == lanes.ANTIGRAVITY):
+            if (exec_provider or row.get("builder_lane")) == lanes.DEEPSEEK:
+                builder = lanes.DEEPSEEK
+            elif exec_provider == lanes.ANTIGRAVITY or (not exec_provider and row.get("builder_lane") == lanes.ANTIGRAVITY):
                 builder = lanes.ANTIGRAVITY
             elif exec_provider == lanes.CODEX or (not exec_provider and claimed and row["model"] == "codex"):
                 builder = "codex"
@@ -3581,7 +3682,7 @@ class Builds:
                     "codex" if row["model"] == "codex" else "claude_code")
             lane_key, lane_name = builder, {
                 "claude_duet": "Claude Duet", "claude_code": "Claude Code",
-                "codex": "Codex (slot unknown)", lanes.ANTIGRAVITY: "Antigravity",
+                "codex": "Codex (slot unknown)", lanes.ANTIGRAVITY: "Antigravity", lanes.DEEPSEEK: "DeepSeek",
             }[builder]
             worker_match = SLOT_ID.match(str(row.get("execution_worker_id") or row.get("claimed_by_worker") or "")) if builder == "codex" else None
             if worker_match and int(worker_match.group(2)) >= 1:
@@ -3592,7 +3693,7 @@ class Builds:
                                   else row["id"]),
                            "build_id": row["id"], "chat_id": row["chat_id"], "builder": builder,
                            "lane_key": lane_key, "lane_name": lane_name,
-                           "runner": builder if builder in ("codex", lanes.ANTIGRAVITY) else "claude",
+                           "runner": builder if builder in ("codex", lanes.ANTIGRAVITY, lanes.DEEPSEEK) else "claude",
                            "runner_model": row.get("runner_model") or "not reported",
                            "start": start, "end": max(end, start + 1),
                            "running": bool(row.get("execution_started_at") and not row.get("execution_ended_at")
@@ -3636,7 +3737,7 @@ class Builds:
                 "claude_duet": "Claude Duet",
                 "claude_code": "Claude Code",
                 "codex": "Codex (chat PR)",
-                lanes.ANTIGRAVITY: "Antigravity",
+                lanes.ANTIGRAVITY: "Antigravity", lanes.DEEPSEEK: "DeepSeek",
             }.get(builder, lanes.label(lane))
             start = float(ext["started_at"] or ext["ended_at"] or ext["updated_at"] or now)
             state = ext["state"] or "open"
@@ -3647,7 +3748,7 @@ class Builds:
             builds.append({
                 "id": bar_id, "build_id": bar_id, "chat_id": None, "builder": builder,
                 "lane_key": builder, "lane_name": lane_name,
-                "runner": builder if builder in ("codex", lanes.ANTIGRAVITY) else "claude",
+                "runner": builder if builder in ("codex", lanes.ANTIGRAVITY, lanes.DEEPSEEK) else "claude",
                 "runner_model": "external PR",
                 "start": start, "end": end, "running": state == "open", "outcome": outcome,
                 "report_id": None, "project_id": None,
@@ -4280,6 +4381,7 @@ class Builds:
                 if build.get("report_id"):
                     fields["report_state"] = self.report_state(build["report_id"], build["user_id"])
         handoff_to_codex = False
+        is_deepseek = build.get("builder_lane") == lanes.DEEPSEEK
         is_antigravity = build.get("builder_lane") == lanes.ANTIGRAVITY
         if (not plan_limit and fields.get("status") == "failed" and not self._is_pull_owned(build)
                 and GENERIC_FAIL in str(reply or "") and self._looks_like_limit(build)):
@@ -4287,8 +4389,9 @@ class Builds:
             self.forgive_quick_failures(build["user_id"], within=LIMIT_STREAK_WINDOW)
         if plan_limit and fields.get("status") == "failed":
             fields["plan_limit"] = 1  # not the build's fault: it doesn't count towards "failed twice"
-            if is_antigravity:
-                self.pause_antigravity(build["user_id"], limit_reset)  # only the Antigravity lane waits
+            if is_antigravity or is_deepseek:
+                pause = self.pause_deepseek if is_deepseek else self.pause_antigravity
+                pause(build["user_id"], limit_reset)
                 fields.update(status="queued", model=lanes.CODEX, builder_lane="",
                               claimed_by_worker="", lease_token="", lease_until=0)
                 handoff_to_codex = True
@@ -4322,7 +4425,9 @@ class Builds:
             token = set_current_user_id(build["user_id"])
             try:
                 said = str(reply)[:8000]
-                if is_antigravity and status != "failed":
+                if is_deepseek and status != "failed":
+                    said += "\n\n(Built by DeepSeek.)"
+                elif is_antigravity and status != "failed":
                     said += "\n\n(Built by Antigravity.)"
                 elif build.get("model") == "codex" and status != "failed":
                     said += "\n\n(Built by Codex.)"

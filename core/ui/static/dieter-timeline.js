@@ -26,7 +26,7 @@
     return `${counts}${sessions ? `. ${sessions}` : ". Usage: Not available"}`;
   };
   function arrange(builds, activeLanes = []) {
-    const fixed = [["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["antigravity", "Antigravity"]];
+    const fixed = [["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["antigravity", "Antigravity"], ["deepseek", "DeepSeek"]];
     const groups = new Map(fixed.map(([key, name]) => [key, { key, name, builds: [], rows: 1 }]));
     activeLanes.forEach(lane => groups.set(lane.key, { ...lane, builds: [], rows: 1 }));
     builds.forEach(build => {

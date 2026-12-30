@@ -118,7 +118,7 @@ class DesktopLanesTabTests(unittest.TestCase):
             self.assertEqual(200, ok.status_code)
             body = ok.json()
             self.assertTrue(body["ok"])
-            self.assertEqual(["codex", "claude", "antigravity", "claude_duet"], [r["key"] for r in body["lanes"]])
+            self.assertEqual(["codex", "claude", "antigravity", "deepseek", "claude_duet"], [r["key"] for r in body["lanes"]])
             self.assertIn("lab", body)
             self.assertIn("machines", body)
             self.assertIn("queued", body)

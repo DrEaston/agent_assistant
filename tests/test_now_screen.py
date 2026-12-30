@@ -427,7 +427,7 @@ class TimelineSwipeTests(unittest.TestCase):
     def test_studio_181_every_builder_has_one_named_row(self):
         from pathlib import Path
         js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
-        self.assertIn('[["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["antigravity", "Antigravity"]]', js)
+        self.assertIn('[["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["antigravity", "Antigravity"], ["deepseek", "DeepSeek"]]', js)
         self.assertIn('if (!groups.has(key) && key !== "codex") groups.set(key', js)
         self.assertIn('lane.key.startsWith("codex")', js)
         self.assertNotIn("build.stack", js)

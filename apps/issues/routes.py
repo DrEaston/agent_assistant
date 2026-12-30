@@ -1094,12 +1094,15 @@ def _lanes_status(builds, user):
     now = _time.time()
     running = builds.running(user)
     out = []
-    for key in (chat_lanes.CODEX, chat_lanes.CLAUDE, chat_lanes.ANTIGRAVITY):
+    for key in (chat_lanes.CODEX, chat_lanes.CLAUDE, chat_lanes.ANTIGRAVITY, chat_lanes.DEEPSEEK):
         paused_until = builds.provider_paused_until(user, key)
         active = sum(1 for b in running if (b.get("builder_lane") or b.get("model")) == key)
         if key == chat_lanes.CODEX:
             detail = "Online on PC" if builds.codex_alive(user) else "PC worker offline"
             slots = builds.codex_slots_setting(user)
+        elif key == chat_lanes.DEEPSEEK:
+            detail = "Public repository only" if builds.deepseek_alive(user) else "PC worker offline"
+            slots = 1
         elif key == chat_lanes.ANTIGRAVITY:
             detail = "Pulls assigned or unassigned queue items"
             slots = 2

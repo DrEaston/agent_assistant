@@ -128,6 +128,6 @@ class Studio270StopBuildTests(_Setup):
         failure = result["recent_failures"][0]
         self.assertEqual((failure["runner_model"], failure["failure_reason"]), ("test-model", "nonzero_exit"))
         self.assertEqual(failure["failure_evidence_excerpt"], "error [redacted]")
-        self.assertEqual(set(result["pauses"]), {"claude", "codex", "antigravity"})
+        self.assertEqual(set(result["pauses"]), {"claude", "codex", "antigravity", "deepseek"})
         self.assertEqual(result["machines"], self.builds.codex_slots(1))
         self.assertEqual(result["stuck_titles"], self.builds.stuck(1))
