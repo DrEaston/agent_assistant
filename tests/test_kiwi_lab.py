@@ -139,6 +139,23 @@ class KiwiLabTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0].b_model, "custom")
             unload.assert_called_once()
 
+    def test_qlora_sweep_ignores_imaging_pythonpath(self):
+        # The companion injects imaging packages into every Lab child. A
+        # conflicting import must not reach the training interpreter.
+        imaging = self.out.parent / "imaging"
+        imaging.mkdir()
+        (imaging / "argparse.py").write_text("raise RuntimeError('imaging package loaded')\n")
+        argv = build_argv("ask_qlora_sweep", python=sys.executable, out=str(self.out),
+                          base=str(self.out.parent))
+        result = subprocess.run([*argv, "--dry-run"], cwd=lab_runner.ROOT,
+                                env=dict(os.environ, PYTHONPATH=str(imaging)),
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        configs = json.loads(result.stdout)
+        self.assertEqual(len(configs), 12)
+        self.assertTrue(all(c["examples"] > 0 for c in configs))
+        self.assertFalse(self.out.exists())
+
     def test_sweep_settings(self):
         root = str(self.out.parent)
         hybrid, qlora = "ask_hybrid_sweep", "ask_qlora_sweep"
