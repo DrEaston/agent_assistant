@@ -1,5 +1,6 @@
 """Claude and Codex each take only work they can do (Studio #119). Made-up data only."""
 
+import importlib.util
 import json
 import os
 import tempfile
@@ -10,7 +11,7 @@ from unittest import mock
 
 from apps.issues.store import StudioStore
 from core.chat import builds as chat_builds
-from core.chat import lanes
+from core.chat import lanes, routes
 from core.chat.store import ChatStore
 from database import Database, reset_current_user_id, set_current_user_id
 
@@ -229,6 +230,72 @@ class RunnerHandoffTests(unittest.TestCase):
         self.b.update(build, reply="I made no code change. The next phase is ready to start.")
         self.assertFalse(self.b._row(build)["nothing_built"])
         self.assertTrue(self.b.report_eligible(other))
+
+    def worker_reply(self, **fields):
+        """Run the worker's reply file through its real finish helper, stopping at the HTTP boundary."""
+        script = Path(__file__).resolve().parents[1] / ".github/scripts/dieter_chat.py"
+        spec = importlib.util.spec_from_file_location("dieter_chat", script)
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        worker.REPLY_FILE = Path(self.tmp.name) / ".dieter-reply.json"
+        worker.REPLY_FILE.write_text(json.dumps({"reply": "Saved work", "report_status": "in_progress", **fields}),
+                                     encoding="utf-8")
+        with mock.patch.dict(os.environ, {"DIETER_RUNNER_PROVIDER": "codex", "CLAUDE_OUTCOME": ""}), \
+                mock.patch.object(worker, "merged_pull_request", return_value=None), \
+                mock.patch.object(worker, "dieter") as send:
+            worker.reply()
+        send.assert_called_once()
+        method, body, path = send.call_args.args
+        self.assertEqual((method, path), ("POST", "/finish"))
+        return body
+
+    def test_studio_473_worker_reply_reaches_the_next_build(self):
+        report = self.report()
+        first = self.start(report)["id"]
+        self.b._set(first, status="working", model="codex", builder_lane="codex",
+                    claimed_by_worker="slot", lease_token="attempt", lease_until=10**12)
+        phases = [{"key": "setup", "title": "Setup"}, {"key": "build", "title": "Build"},
+                  {"key": "check", "title": "Check"}]
+        body = self.worker_reply(plan_phases=phases, phases_completed=["setup", "build"], next_phase="check")
+        with (
+            mock.patch.object(routes, "builds", return_value=self.b),
+            mock.patch.dict(routes._setup, db=self.db),
+            mock.patch("apps.issues.routes.store", return_value=self.studio),
+            mock.patch("core.notify.routes.store"), mock.patch("apps.issues.merges.sync"),
+            mock.patch.object(routes, "sweep_chain"), mock.patch.object(routes, "sweep_idle"),
+        ):
+            result = routes.build_finish(first, body, "secret", "slot", "attempt")
+            self.assertEqual(result, {"ok": True, "status": "replied"})
+            second = self.start(report)["id"]
+            progress = routes.build_read(second, "secret")["plan_progress"]
+        self.assertEqual([(p["phase_key"], p["title"]) for p in progress["phases"]],
+                         [(p["key"], p["title"]) for p in phases])
+        self.assertEqual([p["completed_build_id"] for p in progress["phases"]], [first, first, None])
+        self.assertEqual(progress["next_phase"], "check")
+
+    def test_studio_473_invalid_or_stopped_worker_reply_cannot_advance_the_plan(self):
+        report = self.report()
+        build = self.start(report)["id"]
+        self.b._set(build, status="working", model="codex", builder_lane="codex")
+        phases = [{"key": "one", "title": "One"}, {"key": "two", "title": "Two"}]
+        self.assertEqual(self.b.record_phase_reply(build, phases, [], "one"), "")
+        with mock.patch.object(routes, "builds", return_value=self.b):
+            invalid = self.worker_reply(phases_completed=["two"], next_phase="one")
+            rejected = routes.build_finish(build, invalid, "secret", "", "")
+            self.assertEqual(rejected.status_code, 409)
+            self.assertIn("order", json.loads(rejected.body)["error"])
+            self.b._set(build, status="stopped")
+            late = self.worker_reply(phases_completed=["one"], next_phase="two")
+            self.assertEqual(routes.build_finish(build, late, "secret", "", "")["status"], "stopped")
+        self.assertEqual(self.b.plan_progress(report)["next_phase"], "one")
+
+    def test_studio_473_legacy_reply_and_explicit_plan_end_are_distinct(self):
+        legacy = self.worker_reply()
+        self.assertFalse({"plan_phases", "phases_completed", "next_phase"}.intersection(legacy))
+        final = self.worker_reply(phases_completed=["check"], next_phase=None)
+        self.assertNotIn("plan_phases", final)
+        self.assertEqual(final["phases_completed"], ["check"])
+        self.assertIsNone(final["next_phase"])
 
     def test_studio_139_two_plan_phases_complete_in_one_build(self):
         report = self.report()
