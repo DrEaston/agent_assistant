@@ -74,11 +74,11 @@ RECIPES = {
         "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.calibrate_eval", "--movie", "{P4_MOVIE}", "--out", "{OUT}"),
     },
     **{f"calcium_{preset}_sweep": {
-        "models": (), "family": "calcium", "label": f"Run {preset.title()} Sweep (CUDA)",
+        "models": (), "family": "calcium", "label": f"Run {preset.replace('_', ' ').title()} Sweep (CUDA)",
         "gpu": True, "timeout": 43200,
         "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.run_bakeoff", "--movie", "{P4_MOVIE}", "--device", "cuda",
                  "--max-vram-gb", MAX_VRAM_GB, "--preset", preset + "_sweep", "--out", "{OUT}"),
-    } for preset in ("context", "loss")},
+    } for preset in ("context", "loss", "support_deep")},
 }
 
 KIWI = ("ask_cpu_floor", "ask_gpu_bakeoff", "ask_hybrid_sweep", "ask_qlora_sweep")

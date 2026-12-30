@@ -234,7 +234,8 @@ def fit(kind, frames, train, k, args, out, identity):
     return predict
 
 
-LOSSES = ("mse", "l1", "jump_l1", "anscombe_l1")
+LOSS_SWEEP = ("mse", "l1", "jump_l1", "anscombe_l1")
+LOSSES = (*LOSS_SWEEP, "anscombe_mse")
 METHODS = ("SUPPORT", "ConvAttn", "DenoiseUNet")
 
 
@@ -242,7 +243,9 @@ def configurations(preset, k, loss):
     if preset == "context_sweep":
         return [(n, loss) for n in (2, 4, 8, 16)]
     if preset == "loss_sweep":
-        return [(k, name) for name in LOSSES]
+        return [(k, name) for name in LOSS_SWEEP]
+    if preset == "support_deep_sweep":
+        return [(n, name) for n in (2, 3) for name in ("anscombe_l1", "mse", "anscombe_mse")]
     return [(k, loss)]
 
 
@@ -276,7 +279,7 @@ def main(argv=None):
     src.add_argument("--movie", help="a .npy (frames, y, x) or .tif recording")
     src.add_argument("--synthetic", action="store_true", help="use the built-in movie with known ground truth")
     p.add_argument("--device", default="cpu", choices=["cpu", "cuda"])
-    p.add_argument("--epochs", type=int, default=5)
+    p.add_argument("--epochs", type=int, help="default 5, or 10 for support_deep_sweep")
     p.add_argument("--max-vram-gb", type=float, default=20.0, help="safety cap for GPU memory")
     p.add_argument("--window", "--context-k", type=int, default=2, help="k: neighbour frames on each side")
     p.add_argument("--patch", type=int, default=64)
@@ -285,20 +288,30 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default=Path.home() / "bakeoff_out")
     p.add_argument("--methods", help="comma list or empty for baselines only")
-    p.add_argument("--preset", choices=("single", "context_sweep", "loss_sweep"), default="single")
-    p.add_argument("--iteration", type=int, choices=range(1, 5))
+    p.add_argument("--preset", choices=("single", "context_sweep", "loss_sweep", "support_deep_sweep"), default="single")
+    p.add_argument("--iteration", type=int)
     p.add_argument("--loss", choices=LOSSES)
     p.add_argument("--resume", action="store_true")
     p.add_argument("--movies-dir", type=Path)
     p.add_argument("--alpha", type=float, default=.7)
     p.add_argument("--radius", type=int, choices=calibrate_eval.RADII, default=3)
     args = p.parse_args(argv)
+    deep = args.preset == "support_deep_sweep"
+    if args.epochs is None:
+        args.epochs = 10 if deep else 5
+    configs = configurations(args.preset, args.window, args.loss)
+    if args.iteration is not None and (len(configs) == 1 or not 1 <= args.iteration <= len(configs)):
+        p.error("--iteration must select an existing sweep configuration")
     if args.device == "cuda" and not (models.TORCH_AVAILABLE and models.torch.cuda.is_available()):
         p.error("--device cuda needs a CUDA build of PyTorch")
     if (min(args.window, args.epochs) < 1 or args.patch < 2 or not 0 < args.max_vram_gb <= 20
             or not 0 <= args.alpha <= 1):
         p.error("Check window, epochs, patch, VRAM (up to 20 GiB) and alpha (0 to 1)")
     wanted = METHODS if args.preset == "loss_sweep" else METHODS[:2]
+    if deep:
+        wanted = ("SUPPORT",)
+        if args.methods not in (None, "SUPPORT"):
+            p.error("support_deep_sweep requires SUPPORT")
     if args.methods is not None:
         wanted = [name for name in args.methods.split(",") if name]
     if set(wanted) - set(METHODS):
@@ -331,14 +344,11 @@ def main(argv=None):
         frames = load_movie(path)
         source = (path, path.stat().st_size, path.stat().st_mtime_ns)
     out = outside_git(args.out)
-    configs = configurations(args.preset, args.window, args.loss)
     gap = max(2, max(k for k, _ in configs))
     train, test = split_blocks(len(frames), gap)
     if not args.synthetic:
         rois = tile_rois(frames, train)
     summary = {}
-    if args.iteration and len(configs) == 1:
-        p.error("--iteration needs a sweep")
     for index, (k, loss) in enumerate(configs, 1):
         if args.iteration and index != args.iteration:
             continue

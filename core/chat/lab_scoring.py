@@ -11,9 +11,10 @@ CALIBRATION_ROWS = tuple(f"r{radius}-{name}" for radius in RADII for name in BAS
 CALIBRATION_FIELDS = {"active_cells", "cells", "silent_regions", "false_activity_rate", "threshold", "shifted_rate"}
 CONTEXT = tuple(f"k{k}-default-{model}" for k in (2, 4, 8, 16) for model in TRAINED[:2])
 LOSS = {f"k2-{loss}-{model}" for loss in ("mse", "l1", "jump_l1", "anscombe_l1") for model in TRAINED}
+SUPPORT_DEEP = tuple(f"k{k}-{loss}-SUPPORT" for k in (2, 3) for loss in ("anscombe_l1", "mse", "anscombe_mse"))
 ABLATION = ("text_tfidf", "text_bm25_char", "trained_fast_router", "cascade_10", "cascade_20", "kiwi_only", "kiwi_topk")
 SECTIONS = {"baseline", "a", "b", "dev", "blind", "unseen", "Raw", "Mean4", "Median4",
-            *TRAINED, *CONTEXT, *LOSS, *ABLATION}
+            *TRAINED, *CONTEXT, *LOSS, *SUPPORT_DEEP, *ABLATION}
 METRICS = set("""first top3 args ask-P ask-R escalate invalid p50-ms p95-ms clarify_precision clarify_recall
     unwanted_write_rate unwanted_read_rate escalation_rate cases server_calls pair_accuracy p50_ms p95_ms
     server_p50_ms server_p95_ms mse psnr dff_snr_gain abs_peak_shift amplitude_ratio trace_correlation
@@ -30,6 +31,8 @@ def sections(rid):
         return CONTEXT
     if rid == "calcium_loss_sweep":
         return LOSS
+    if rid == "calcium_support_deep_sweep":
+        return SUPPORT_DEEP
     if rid == CALIBRATION:
         return (*CALIBRATION_ROWS, *BASELINES)  # Older companions sent only the selected radius.
     spec = RECIPES.get(rid, {})
