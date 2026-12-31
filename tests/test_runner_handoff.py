@@ -6,6 +6,7 @@ import os
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -249,21 +250,98 @@ class RunnerHandoffTests(unittest.TestCase):
         self.assertEqual((method, path), ("POST", "/finish"))
         return body
 
-    def test_studio_473_worker_reply_reaches_the_next_build(self):
-        report = self.report()
-        first = self.start(report)["id"]
-        self.b._set(first, status="working", model="codex", builder_lane="codex",
-                    claimed_by_worker="slot", lease_token="attempt", lease_until=10**12)
-        phases = [{"key": "setup", "title": "Setup"}, {"key": "build", "title": "Build"},
-                  {"key": "check", "title": "Check"}]
-        body = self.worker_reply(plan_phases=phases, phases_completed=["setup", "build"], next_phase="check")
+    @contextmanager
+    def local_worker_routes(self):
+        """Exercise the real finish and chain gates, stopping before a follow-up starts."""
         with (
             mock.patch.object(routes, "builds", return_value=self.b),
             mock.patch.dict(routes._setup, db=self.db),
             mock.patch("apps.issues.routes.store", return_value=self.studio),
             mock.patch("core.notify.routes.store"), mock.patch("apps.issues.merges.sync"),
-            mock.patch.object(routes, "sweep_chain"), mock.patch.object(routes, "sweep_idle"),
+            mock.patch.object(routes, "sweep_idle"),
+            mock.patch("apps.issues.routes.start_report", return_value={"started": True}) as start,
         ):
+            yield start
+
+    def worker_build(self, report):
+        build = self.start(report)["id"]
+        self.b._set(build, status="working", model="codex", builder_lane="codex",
+                    claimed_by_worker="slot", lease_token="attempt", lease_until=10**12)
+        return build
+
+    def test_studio_493_only_explicit_agent_replies_chain_without_a_pull_request(self):
+        for fields, expected in (({"next_owner": "agent"}, "agent"), ({"next_owner": "curtis"}, "curtis"),
+                                 ({"next_owner": "external"}, "external"), ({}, ""), ({"next_owner": "unknown"}, "")):
+            with self.subTest(fields=fields), self.local_worker_routes() as start:
+                report = self.report()
+                build = self.worker_build(report)
+                body = self.worker_reply(**fields)
+                self.assertEqual("next_owner" in body, "next_owner" in fields)
+                result = routes.build_finish(build, body, "secret", "slot", "attempt")
+                self.assertEqual(result, {"ok": True, "status": "replied"})
+                self.assertEqual(self.b._row(build)["next_owner"], expected)
+                routes.sweep_chain(1)  # A later sweep cannot start the same follow-up twice.
+                if expected == "agent":
+                    start.assert_called_once_with(report, chained=True)
+                else:
+                    start.assert_not_called()
+
+    def test_studio_493_agent_reply_respects_report_dependencies(self):
+        self.studio._conn()  # Create the Studio dependency table before the worker reports a blocker.
+        blocker = self.report()
+        report = self.report()
+        build = self.worker_build(report)
+        body = self.worker_reply(next_owner="agent", reply=f"Blocked on Studio #{blocker}.")
+        with self.local_worker_routes() as start:
+            result = routes.build_finish(build, body, "secret", "slot", "attempt")
+            self.assertEqual(result["status"], "replied")
+            self.assertEqual(self.b._row(build)["next_owner"], "agent")
+            self.assertEqual(self.studio.report(report)["blocked_by"], [blocker])
+            start.assert_not_called()
+
+    def test_studio_493_agent_reply_waits_for_pending_approval(self):
+        report = self.report()
+        build = self.worker_build(report)
+        self.studio.require_approvals(report, ["looks"])
+        with self.local_worker_routes() as start:
+            body = self.worker_reply(next_owner="agent")
+            result = routes.build_finish(build, body, "secret", "slot", "attempt")
+            self.assertEqual(result["status"], "replied")
+            self.assertTrue(self.studio.report(report)["open_questions"])
+            start.assert_not_called()
+
+    def test_studio_493_agent_replies_stop_at_the_no_progress_limit(self):
+        report = self.report()
+        with self.local_worker_routes() as start:
+            for _ in range(self.b.AGENT_NO_PROGRESS_CAP):
+                build = self.worker_build(report)
+                body = self.worker_reply(next_owner="agent")
+                self.assertEqual(routes.build_finish(build, body, "secret", "slot", "attempt")["status"], "replied")
+            self.assertEqual(start.call_count, self.b.AGENT_NO_PROGRESS_CAP - 1)
+            self.assertTrue(self.b.chain_paused(report))
+
+    def test_studio_493_stale_and_stopped_attempts_cannot_hand_off_work(self):
+        build = self.worker_build(self.report())
+        with self.local_worker_routes() as start:
+            stale = self.worker_reply(next_owner="agent")
+            rejected = routes.build_finish(build, stale, "secret", "slot", "old")
+            self.assertEqual(rejected.status_code, 409)
+            self.assertTrue(json.loads(rejected.body)["lost"])
+            self.assertEqual(self.b._row(build)["status"], "working")
+            self.assertFalse(self.b._row(build)["next_owner"])
+            self.b._set(build, status="stopped")
+            late = self.worker_reply(next_owner="agent")
+            self.assertEqual(routes.build_finish(build, late, "secret", "slot", "attempt")["status"], "stopped")
+            self.assertFalse(self.b._row(build)["next_owner"])
+            start.assert_not_called()
+
+    def test_studio_473_worker_reply_reaches_the_next_build(self):
+        report = self.report()
+        first = self.worker_build(report)
+        phases = [{"key": "setup", "title": "Setup"}, {"key": "build", "title": "Build"},
+                  {"key": "check", "title": "Check"}]
+        body = self.worker_reply(plan_phases=phases, phases_completed=["setup", "build"], next_phase="check")
+        with self.local_worker_routes():
             result = routes.build_finish(first, body, "secret", "slot", "attempt")
             self.assertEqual(result, {"ok": True, "status": "replied"})
             second = self.start(report)["id"]
