@@ -10,6 +10,7 @@ import threading
 import time
 
 from core.chat import lab_trials as trials
+from scripts.calcium_bakeoff.clip import FILENAME as CLIP
 from scripts.research_artifacts import outside_git, write_json
 
 SCOPE = "https://www.googleapis.com/auth/drive.file"
@@ -36,6 +37,24 @@ def regular(path):
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def clip_digest(root, manifest):
+    """Bind only the finished animation in a real recording run, never arbitrary images."""
+    path = root / "out" / CLIP
+    if (manifest["recipe"] in trials.CLIP_RECIPES and manifest["state"] == "completed"
+            and unlinked(root) and path.parent.is_dir() and unlinked(path.parent) and regular(path)):
+        with path.open("rb") as stream:
+            header = stream.read(64)
+        if header.startswith(b"\x89PNG\r\n\x1a\n") and b"acTL" in header:
+            return digest(path)
+
+
+def backup_event(manifest, status, shortfall=0):
+    event = dict(run=manifest["run"], version=manifest["version"], status=status, shortfall=shortfall)
+    if manifest.get("clip_sha256") and manifest["recipe"] in trials.CLIP_RECIPES:
+        event["clip"] = True
+    return event
 
 
 def outputs(root, manifest):
@@ -68,6 +87,10 @@ def outputs(root, manifest):
             write_json(config, safe)
             yield config.name, config
     elif rid.startswith("calcium_"):
+        if manifest.get("clip_sha256"):
+            if clip_digest(root, manifest) != manifest["clip_sha256"]:
+                raise Pause("missing")
+            yield CLIP, out / CLIP
         for folder in [out, *sorted(out.glob("k*-*"))]:
             if folder != out and not re.fullmatch(r"k(2|3|4|8|16)-(" + "|".join(trials.LOSSES) + ")", folder.name):
                 continue
@@ -300,7 +323,7 @@ def reconcile(state):
             except Exception:
                 # Never forward exception strings, credentials or object references.
                 status = "retry"
-            event = dict(run=manifest["run"], version=manifest["version"], status=status, shortfall=shortfall)
+            event = backup_event(manifest, status, shortfall)
             notice = state / "backup-status" / (manifest["run"] + ".json")
             current = notice if notice.exists() else notice.with_suffix(".sent")
             if not current.exists() or json.loads(current.read_text()) != event:

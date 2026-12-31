@@ -16,7 +16,7 @@ import sys
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from scripts.calcium_bakeoff import metrics, models, synthetic, calibrate_eval
+from scripts.calcium_bakeoff import metrics, models, synthetic, calibrate_eval, clip
 from scripts.research_artifacts import clean_card, fingerprint, outside_git, write_json
 
 FRAME_SCHEMA_NOTE = "frame,<Method>_mse,..."
@@ -297,6 +297,8 @@ def evaluate(frames, test, nets, rois, truth, out, args):
     for name in ["Raw", *names]:
         card.setdefault(name, {}).update(cards[args.radius][name])
     result = write_exports(out, names, errors, regions, card, cards if args.calibration else None)
+    if truth is None and nets and out == args.clip_source:
+        args.comparison.consider(movies, result, test[0], args.clip_label)
     print(format_scorecard(result if args.calibration else card, args.calibration))
     return result
 
@@ -392,12 +394,16 @@ def main(argv=None, *, calibration=False):
     elif not args.synthetic:
         rois = tile_rois(frames, train)
     summary = {}
+    args.comparison = clip.Comparison()
     for index, (k, loss) in enumerate(configs, 1):
         if args.iteration and index != args.iteration:
             continue
         args.loss = loss
         label = f"k{k}-{loss or 'default'}"
         folder = out if len(configs) == 1 else out / label
+        # The transfer check never scores the training recording. Show its first unseen movie.
+        args.clip_source = folder / "recording-1" if args.heldout_dir else folder
+        args.clip_label = label if not args.heldout_dir else f"{label} / recording 1"
         folder.mkdir(exist_ok=True)
         identity = fingerprint([source, k, gap, loss, args.seed, args.lr, args.patch, args.temporal_weight,
                                 args.batch_size, args.epochs])
@@ -421,6 +427,7 @@ def main(argv=None, *, calibration=False):
                 raise ValueError("Incomplete held-out measurements")
             break
         if len(configs) == 1 and not extra:
+            args.comparison.save(out)
             return cards[0]
         for name in wanted or BASELINES:
             summary[f"{label}-{name}"] = {
@@ -428,6 +435,7 @@ def main(argv=None, *, calibration=False):
                 for key in cards[0][name]}
     summary = clean_card(summary)
     write_json(out / "scorecard.json", summary)
+    args.comparison.save(out)
     return summary
 
 

@@ -81,7 +81,8 @@ class LabStore:
                                    ("retry_at", "REAL DEFAULT 0"), ("pending_note", "TEXT"),
                                    ("step_number", "INTEGER"), ("retry_of", "TEXT"),
                                    ("failure_reason", "TEXT"), ("fix_report_id", "INTEGER"),
-                                   ("fix_live_sha", "TEXT"), ("pending_crash", "TEXT")):
+                                   ("fix_live_sha", "TEXT"), ("pending_crash", "TEXT"),
+                                   ("has_clip", "INTEGER NOT NULL DEFAULT 0")):
                     if name not in columns:
                         conn.execute(f"ALTER TABLE lab_runs ADD COLUMN {name} {kind}")
                 conn.execute(CAMPAIGN_SCHEMA)
@@ -363,14 +364,17 @@ class LabStore:
         return status == "completed"
 
     def receive_backup(self, owner, data):
-        from .lab_trials import receipt, valid_backup
+        from .lab_trials import CLIP_RECIPES, receipt, valid_backup
         if not valid_backup(data):
             return None
         with self._write() as conn:
-            if not conn.execute("SELECT 1 FROM lab_runs WHERE user_id=? AND id=? AND version=? "
-                                "AND state IN ('completed','failed','stopped')",
-                                (owner, data["run"], data["version"])).fetchone():
+            run = conn.execute("SELECT recipe,state FROM lab_runs WHERE user_id=? AND id=? AND version=? "
+                               "AND state IN ('completed','failed','stopped')",
+                               (owner, data["run"], data["version"])).fetchone()
+            if not run or data.get("clip") and (run[0] not in CLIP_RECIPES or run[1] != "completed"):
                 return None
+            conn.execute("UPDATE lab_runs SET has_clip=? WHERE user_id=? AND id=?",
+                         (int(data.get("clip", False)), owner, data["run"]))
             conn.execute("INSERT INTO lab_backup_status VALUES(?,?,?,?) ON CONFLICT(user_id, run) DO UPDATE SET "
                          "status=excluded.status, shortfall=excluded.shortfall",
                          (owner, data["run"], data["status"], data["shortfall"]))

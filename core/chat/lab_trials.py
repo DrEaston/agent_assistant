@@ -10,6 +10,8 @@ from .lab_scoring import METRICS, BASELINES, TRAINED, RADII, sections
 BATCH = 8
 MAX_ROWS = 4096
 METHODS = BASELINES + TRAINED
+CLIP_RECIPES = {rid for rid, spec in RECIPES.items() if spec["family"] == "calcium"
+                and spec["gpu"] and "{P4_MOVIE}" in spec["argv"]}
 LOSSES = ("default", "mse", "l1", "jump_l1", "anscombe_l1", "anscombe_mse", "charbonnier_jump")
 ARMS = ("independent", "paired")
 BACKENDS = ("tfidf", "embedding")
@@ -146,7 +148,8 @@ def for_run(conn, owner, run):
                 revision=meta["revision"], status="Conflict" if meta["conflict"] else status)
 
 def valid_backup(data):
-    return (isinstance(data, dict) and set(data) == {"run", "version", "status", "shortfall"}
+    return (isinstance(data, dict) and set(data) - {"clip"} == {"run", "version", "status", "shortfall"}
+            and data.get("clip", True) is True
             and isinstance(data["run"], str) and re.fullmatch("[a-f0-9]{16}", data["run"])
             and isinstance(data["version"], str) and DIGEST.fullmatch(data["version"])
             and isinstance(data["status"], str) and data["status"] in BACKUP
