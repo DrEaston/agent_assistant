@@ -18,6 +18,7 @@ from scripts.research_artifacts import clean_card, fingerprint, outside_git, wri
 
 CONFIG = dict(bits=4, quant="nf4", rank=16, alpha=32, length=1024,
               accumulation=8, lr=2e-4, seed=42)
+DEFAULT_EPOCHS = 2
 
 
 def samples(rows, repeats):
@@ -61,34 +62,46 @@ def batches(units, size):
         yield batch
 
 
-def predict_adapter(model, tokenizer, split, rows):
-    import torch
-    catalog = sweep_hybrid.catalog_for(split)
+class Adapter:
+    """One loaded model, using the same decoder for training evaluation and the cascade."""
 
-    @torch.inference_mode()
-    def route(row):
-        text = tokenizer.apply_chat_template(models.messages(cases.request(row), catalog),
+    def __init__(self, model, tokenizer):
+        self.model, self.tokenizer = model, tokenizer
+
+    def predict(self, prompt, catalog, *, raw=True):
+        import torch
+        tokenizer = self.tokenizer
+        text = tokenizer.apply_chat_template(models.messages(prompt, catalog),
                                              add_generation_prompt=True, enable_thinking=False, tokenize=False)
         tokens = tokenizer(text, add_special_tokens=False, return_tensors="pt").to("cuda")
-        output = model.generate(**tokens, do_sample=False, max_new_tokens=160,
-                                pad_token_id=tokenizer.eos_token_id)
+        with torch.inference_mode():
+            output = self.model.generate(**tokens, do_sample=False, max_new_tokens=160,
+                                         pad_token_id=tokenizer.eos_token_id)
         answer = tokenizer.decode(output[0, tokens.input_ids.shape[1]:], skip_special_tokens=True)
         try:
-            return models.proposal(json.loads(answer), catalog)[0], None
+            return models.proposal(json.loads(answer), catalog)
         except ValueError:
-            return models.ask(True), None
+            return models.ask(True), 0
+
+
+def predict_adapter(model, tokenizer, split, rows):
+    adapter = Adapter(model, tokenizer)
+    catalog = sweep_hybrid.catalog_for(split)
+
+    def route(row):
+        return adapter.predict(cases.request(row), catalog)[0], None
 
     return sweep_hybrid.evaluate(rows, route)
 
 
-def train(opts, examples):
+def load_base(opts):
     # Offline mode alone still makes Transformers look for cached Hub kernels
     # such as rotary. Use the built-in operations even on an empty cache.
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                       HF_HUB_DISABLE_TELEMETRY="1", USE_HUB_KERNELS="0")
     try:
         import torch
-        from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+        import peft  # noqa: F401
         from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
         import bitsandbytes  # noqa: F401
     except ImportError as exc:
@@ -104,6 +117,14 @@ def train(opts, examples):
     base = AutoModelForCausalLM.from_pretrained(
         opts.base, local_files_only=True, device_map={"": 0}, torch_dtype=dtype,
         quantization_config=quant)
+    return base, tokenizer
+
+
+def train(opts, examples):
+    base, tokenizer = load_base(opts)
+    import torch
+    from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+
     base.config.use_cache = False
     model = get_peft_model(prepare_model_for_kbit_training(base), LoraConfig(
         task_type="CAUSAL_LM", target_modules="all-linear", r=opts.rank,
@@ -161,18 +182,27 @@ def train(opts, examples):
                            for name in ("dev", "blind", "unseen")})
 
 
-def sweep(opts):
-    splits = cases.frozen_splits(opts.cases, opts.dev, opts.blind)
+def sweep_configs(splits):
     configs = configurations()
     for config in configs:
         config["examples"] = sum(map(len, units(splits["train"], config["clarify_weight"])))
+    return configs
+
+
+def sweep_id(path, epochs, splits, configs):
+    base = [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in sorted(path.iterdir())
+            if p.is_file()]
+    return fingerprint([CONFIG, path.resolve(), base, epochs, splits, configs])
+
+
+def sweep(opts):
+    splits = cases.frozen_splits(opts.cases, opts.dev, opts.blind)
+    configs = sweep_configs(splits)
     if opts.dry_run:
         print(json.dumps(configs))
         return configs
     out = outside_git(opts.out)
-    base = [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in sorted(opts.base.iterdir())
-            if p.is_file()]
-    run_id = fingerprint([CONFIG, opts.base.resolve(), base, opts.epochs, splits, configs])
+    run_id = sweep_id(opts.base, opts.epochs, splits, configs)
     results = []
     for i, config in enumerate(configs[:opts.through]):
         folder = out / f"adapter-{i:02d}"
@@ -206,7 +236,7 @@ def main(argv=None):
     parser.add_argument("--cases", type=Path)
     parser.add_argument("--base", type=Path)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--epochs", type=int, default=2)
+    parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
     parser.add_argument("--clarify-weight", type=int, default=3)
     parser.add_argument("--through", type=int, choices=range(1, 13), default=12)
     parser.add_argument("--sweep", action="store_true")
