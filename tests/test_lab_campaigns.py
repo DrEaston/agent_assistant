@@ -411,6 +411,27 @@ class ControlTests(unittest.TestCase):
         call("lab_stop_campaign", cid)
         self.assertIn("run_id", call("lab_start_run", {"recipe_id": "ask_cpu_floor"}))
 
+    def test_campaign_button_uses_latest_state_unless_another_campaign_is_active(self):
+        app = FastAPI()
+        app.include_router(studio.router)
+        client = TestClient(app)
+        kiwi = dict(id="first", campaign_key=KIWI, champions={})
+        campaigns = [kiwi]
+
+        def start_form(page, key):
+            return page.split(f'name="campaign" value="{key}"', 1)[1].split("</form>", 1)[0]
+
+        with patch.object(studio, "admin"), patch.object(routes.lab_store(), "campaigns", return_value=campaigns):
+            for state in ("completed", "stopped", "failed"):
+                with self.subTest(state=state):
+                    kiwi["state"] = state
+                    page = client.get("/lab").text
+                    self.assertIn(">Run again</button>", start_form(page, KIWI))
+                    self.assertIn(">Start campaign</button>", start_form(page, CALCIUM))
+
+            campaigns.append(dict(id="second", campaign_key=CALCIUM, state="running", champions={}))
+            self.assertIn(">Queue next &middot; Kiwi</button>", start_form(client.get("/lab").text, KIWI))
+
     def test_web_and_connector_share_queue(self):
         app = FastAPI()
         app.include_router(studio.router)
