@@ -210,6 +210,21 @@ class LabNotebookTests(unittest.TestCase):
         for rid in runs1 + runs2:
             self.assertIn(rid, all_nbs[0]["payload"]["synced_runs"])
 
+    def test_private_legacy_artifact_is_a_link_until_edited(self):
+        self._run_calcium_campaign()
+        body = self.notebooks.get(1, 18, notebook_slug("calcium"))["content_markdown"]
+        conn = self.db.conn
+        conn.execute("UPDATE project_artifacts SET content_markdown=?", (body,))
+        key = conn.execute("SELECT id FROM project_artifacts").fetchone()[0]
+        self.assertIsNone(self.notebooks.artifact_link(2, key))
+        self._run_calcium_campaign()
+        self.notebooks.sync_all(1)
+        self.assertEqual(key, self.notebooks.project_books(1, 18)[0]["artifact_id"])
+        self.assertEqual(body, conn.execute("SELECT content_markdown FROM project_artifacts").fetchone()[0])
+        conn.execute("UPDATE project_artifacts SET content_markdown='my edits'")
+        self.assertIsNone(self.notebooks.artifact_link(1, key))
+        self.assertNotIn("artifact_id", self.notebooks.project_books(1, 18)[0])
+
     def test_backfill_existing_completed_campaigns_is_idempotent(self):
         # Simulate pre-existing campaigns recorded before notebook_callback existed.
         legacy_store = LabStore(self.db, clock=lambda: self.now, cooldown_seconds=0, notebook_callback=None)

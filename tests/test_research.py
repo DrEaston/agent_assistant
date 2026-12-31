@@ -123,6 +123,9 @@ class ResearchTests(unittest.TestCase):
         for path in ("/research", "/research/kiwi", "/research/calcium/calcium_p4_cuda"):
             self.assertEqual(403, self.client.get(path).status_code)
         self.assertEqual(403, self.client.post("/research/sync").status_code)
+        for suffix in ("", "/notebook.md"):
+            path = "/projects/29/notebooks/lab-notebook-ask" + suffix
+            self.assertEqual(403, self.client.get(path, follow_redirects=False).status_code)
 
     def test_existing_notebook_refresh_and_recovered_attempt(self):
         rid = "ask_hybrid_sweep"
@@ -188,6 +191,22 @@ class ResearchTests(unittest.TestCase):
         html = self.page(url)
         self.assertIn("30.0% handoff", html)
         self.assertNotIn("Test Hybrid + QLoRA", html)
+
+    def test_missing_metric_uses_last_source_and_keeps_windows_separate(self):
+        rid = "ask_hybrid_sweep"
+        old = self.attempt(rid, {"dev": {"args": .8, "clarify_recall": .9}})
+        new = self.attempt(rid, {"dev": {"args": .7}, "blind": {"args": .6}})
+        payload = chat.lab_notebooks().current(1, "ask")["payload"]
+        self.assertEqual({"args": new, "ask-R": old}, {c["metric"]: c["run_id"] for c in payload["charts"]})
+        self.assertIn("Observed on blind cases", self.page("/research"))
+        for rid in ("calcium_p4_cuda", "calcium_context_sweep"):
+            self.attempt(rid, CALCIUM_CARDS[rid])
+        self.attempt("calcium_synthetic_cuda", {"SUPPORT": {"dff_snr_gain": .5},
+            "Median4": {"dff_snr_gain": .5}, "ConvAttn": {"mse": 3}})
+        payload = chat.lab_notebooks().current(1, "calcium")["payload"]
+        self.assertEqual({"gap2", "gap16"}, {ch["window"] for ch in payload["champions"]})
+        self.assertIn("SUPPORT, Median4", str(payload["interpretation"]))
+        self.assertNotIn("exceeding", str(payload["interpretation"]))
 
     def test_snapshot_survives_missing_runs_and_edited_artifact(self):
         run = self.attempt("ask_cpu_floor", KIWI_FLOOR)

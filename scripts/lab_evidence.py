@@ -13,7 +13,7 @@ ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError)
 
 
 def read(path):
-    if path.is_symlink() or path.stat().st_size > 4_000_000:
+    if not lab_backup.regular(path) or path.stat().st_size > 4_000_000:
         raise ValueError("Unsafe evidence file")
     return json.loads(path.read_text(encoding="utf8"))
 
@@ -114,7 +114,7 @@ def journal_change(runner, data):
         return
     path = root / "lab-manifest.json"
     if "event" not in data:
-        if path.exists() or runner.saved:
+        if path.exists() or (runner.saved and runner.saved.get("checkpoint") == root.name):
             return
         revision = ""
         try:
@@ -141,8 +141,12 @@ def journal_change(runner, data):
                      rows=rows[start:start + trials.BATCH])
         if trials.valid(batch):
             write_json(runner.journal.parent / "trial-queue" / f"{run}-{start:04d}.json", batch)
+    manifest["batches"] = len(range(0, len(rows), trials.BATCH))
     manifest["state"] = event["state"]
     write_json(path, manifest)
+    if not (runner.journal.parent / "drive.json").exists():
+        write_json(runner.journal.parent / "backup-status" / (run + ".json"),
+                   dict(run=run, version=manifest["version"], status="authorization", shortfall=0))
     runner.next_backup = 0
 
 

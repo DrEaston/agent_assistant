@@ -16,6 +16,7 @@ Private recordings, local file paths, prompts, and raw data stay on Bertha.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -58,7 +59,7 @@ FAMILY_META = {
         "methodology": [
             "Four-stage fixed allowlisted Lab ladder on Bertha's local RTX 3090: (1) unsupervised threshold calibration on local P4 recording, (2) CUDA synthetic ground-truth bake-off, (3) real P4 recording CUDA bake-off with matched train/test time blocks, and (4) temporal context sweep (k=2, 4, 8, 16 with a matched 16-frame split gap).",
             "Primary selection metric: higher dF/F SNR gain (dff_snr_gain). Biological guardrails forbid drops in AR(1) spike correlation or increases in absolute peak shift or silent-region false activity rate relative to the matched baseline.",
-            "Privacy boundary: raw TIFF recordings, ROI traces, and model checkpoints stay strictly local on Bertha; only allowlisted numeric scorecards leave the workstation.",
+            "Raw recordings and traces stay local. Dieter receives numeric evidence. Private checkpoint backups require separate authorization.",
         ],
         "limitations": [
             "Real P4 recording metrics evaluate unlabeled candidate tiles (150 active tiles, 30 quiet controls) ranked by intensity variation rather than paired ground-truth electrophysiology.",
@@ -83,7 +84,7 @@ FAMILY_META = {
         "methodology": [
             "Four-stage fixed allowlisted Lab ladder on Bertha: (1) CPU lexical floor check on synthetic catalog prompts, (2) local GPU bake-off comparing Baseline, Choice A (constrained GPU LLM), and Choice B (two-stage hybrid), (3) CPU hybrid threshold sweep across frozen disjoint dev/blind/unseen splits, and (4) 12-configuration QLoRA adapter sweep.",
             "Primary selection metric: higher exact tool + argument accuracy (args) on the development split, with zero unwanted writes and non-regressing unwanted reads and invalid-output rates. Blind and unseen transfer splits are reported separately without tuning on them.",
-            "Privacy boundary: all local prompts, model weights, GGUF files, and fine-tuned adapters remain on Bertha; only numeric summary scorecards are synced to Deeter.",
+            "Prompts and base models stay local. Dieter receives numeric evidence. Private adapter backups require separate authorization.",
         ],
         "limitations": [
             "The CPU floor check covers only 16 synthetic requests across a small fixed tool catalog; it establishes a plumbing and lexical floor, not real-world routing savings.",
@@ -390,6 +391,18 @@ def _headline(family, champions, comparisons):
         score = (f"{ch['score']:.1%} exact tool and input matches on development cases"
                  if family == "ask" else f"{ch['row']} · dF/F SNR gain {ch['score']:.4g} ({ch['window']})")
         results.append(dict(text=f"Best eligible · {label} · {score}", url=f"/lab#run-{ch['run']}"))
+    if family == "ask":
+        # Show held-out measurements alongside the eligible development winner.
+        # Ties remain visible and never affect champion selection.
+        blind = [(row["metrics"]["args"], comp) for comp in comparisons if comp["recipe"] in KIWI_SPLIT_RECIPES
+                 for row in comp["rows"] if row["model"] == "blind" and "args" in row["metrics"]]
+        if blind:
+            high = max(value for value, _ in blind)
+            for value, comp in blind:
+                if value == high:
+                    name = RECIPE_META[comp["recipe"]]["short_title"]
+                    results.append(dict(text=f"Observed on blind cases · {name} · {value:.1%} exact tool and input matches",
+                                        url=comp["lab_url"]))
     if results:
         return results
     for comp in comparisons:
@@ -618,6 +631,9 @@ class LabNotebookStore:
             if not self._ready:
                 conn.execute(NOTEBOOK_SCHEMA)
                 conn.execute(lab_sources.SCHEMA)
+                conn.execute("""CREATE TABLE IF NOT EXISTS lab_artifact_links (
+                    user_id INTEGER, artifact_id INTEGER, family TEXT, body_hash TEXT,
+                    PRIMARY KEY(user_id, artifact_id))""")
                 self.db._commit()
                 self._ready = True
             return conn
@@ -640,6 +656,47 @@ class LabNotebookStore:
                SELECT id, NULL, ?, ?, '', 'research_notebook', ?, 'complete', 0 FROM projects
                WHERE id=? AND user_id=? ON CONFLICT(project_id, slug) DO NOTHING""",
             (payload["title"], slug, f"[Full notebook]({url})", project, owner))
+
+    def artifact_link(self, owner, artifact_id, *, remember=False):
+        """Recognize an unedited private mirror without ever replacing its original body."""
+        with self.lock:
+            conn = self._conn()
+            row = conn.execute(
+                """SELECT a.id,a.slug,a.project_id,a.content_markdown,n.family,n.content_markdown AS original,
+                          l.body_hash FROM project_artifacts a JOIN projects p ON p.id=a.project_id
+                   JOIN lab_notebooks n ON n.project_id=a.project_id AND n.user_id=p.user_id AND n.slug=a.slug
+                   LEFT JOIN lab_artifact_links l ON l.user_id=p.user_id AND l.artifact_id=a.id AND l.family=n.family
+                   WHERE p.user_id=? AND a.id=? AND a.artifact_type='research_notebook' AND a.is_public=0""",
+                (owner, artifact_id)).fetchone()
+            if (not row or row["family"] not in TRACKS or row["slug"] != notebook_slug(row["family"])
+                    or row["project_id"] != project_id_for_family(row["family"])):
+                return None
+            body = row["content_markdown"] or ""
+            digest = hashlib.sha256(body.encode()).hexdigest()
+            url = notebook_url(row["family"])
+            if body == f"[Full notebook]({url})" or digest == row["body_hash"]:
+                return url
+            if body and body == row["original"] and not row["body_hash"]:
+                if remember:
+                    conn.execute("INSERT OR IGNORE INTO lab_artifact_links VALUES(?,?,?,?)",
+                                 (owner, artifact_id, row["family"], digest))
+                return url
+            return None
+
+    def project_books(self, owner, project_id):
+        with self.lock:
+            conn = self._conn()
+            if not conn.execute("SELECT 1 FROM projects WHERE id=? AND user_id=?", (project_id, owner)).fetchone():
+                return []
+            books = self.current_books(owner, families_for_project(project_id))
+            if self._table_exists(conn, "project_artifacts"):
+                links = {self.artifact_link(owner, row[0]): row[0] for row in conn.execute(
+                    "SELECT id FROM project_artifacts WHERE project_id=? AND artifact_type='research_notebook'",
+                    (project_id,))}
+                for book in books:
+                    if book["url"] in links:
+                        book["artifact_id"] = links[book["url"]]
+            return books
 
     def _missing(self, conn, owner, payload):
         row = conn.execute("SELECT payload_json, content_markdown FROM lab_notebooks "
@@ -766,8 +823,16 @@ class LabNotebookStore:
         fam_columns = list(family_def.get("columns") or ())
         champ_pairs = {(ch["run"], ch["row"]) for ch in window_champions.values()}
 
+        chart_cards = []
         comparisons = []
-        for rid, (r, spec, card, ts) in latest_by_recipe.items():
+        for r, spec, card, ts in reversed(completed_runs):
+            rid = r["recipe"]
+            chart_cards.append(dict(recipe=rid, finished_at=ts, run_id=r["id"],
+                                    label=spec.get("label", rid).removeprefix("Run "),
+                                    rows=[dict(model=name, metrics=metrics, is_champion=(r["id"], name) in champ_pairs)
+                                          for name, metrics in card.items()]))
+            if latest_by_recipe[rid][0]["id"] != r["id"]:
+                continue
             # Include family columns present in card, plus any extra numeric metrics for sweeps.
             present_keys = set()
             for sec_metrics in card.values():
@@ -775,19 +840,12 @@ class LabNotebookStore:
             cols = [{"key": k, "label": label} for k, label in fam_columns if k in present_keys]
             for key in ("unwanted_write_rate", "unwanted_read_rate", "invalid", "clarify_recall",
                         "escalation_rate", "p50_ms", "p95_ms", "active_cells", "cells", "threshold",
-                        "silent_regions", "shifted_rate"):
-                if key in present_keys:
+                        "silent_regions", "shifted_rate", "radius", "clarify_precision"):
+                if key in present_keys and not any(col["key"] == key for col in cols):
                     cols.append({"key": key, "label": key.replace("_", " ").capitalize()})
             if not cols:
                 extra_order = ("first", "args", "clarify_precision", "clarify_recall", "unwanted_write_rate", "p50_ms")
                 cols = [{"key": k, "label": k.replace("_", " ")} for k in extra_order if k in present_keys]
-            rows = []
-            for model_name, metrics in card.items():
-                rows.append({
-                    "model": model_name,
-                    "metrics": metrics,
-                    "is_champion": (r["id"], model_name) in champ_pairs,
-                })
             comparisons.append({
                 "run_id": r["id"],
                 "campaign_id": r.get("campaign_id") or "",
@@ -797,9 +855,8 @@ class LabNotebookStore:
                 "finished_at": ts or 0,
                 "lab_url": f"/lab#run-{r['id']}",
                 "columns": cols,
-                "rows": rows,
+                "rows": chart_cards[-1]["rows"],
             })
-        comparisons.sort(key=lambda c: c["finished_at"], reverse=True)
 
         # Build campaign history (newest first, deduplicated by campaign_id).
         history = []
@@ -902,13 +959,15 @@ class LabNotebookStore:
             "methodology": ["Fixed allowlisted Lab recipes executed on Bertha; numeric scorecards only."],
             "limitations": ["Interpret results within the tested dataset and split bounds."],
         })
-        charts = _build_charts(family, comparisons)
+        charts = _build_charts(family, chart_cards)
         interpretation, recommendations = _interpret_and_recommend(
             family, comparisons, failed_runs
         )
         now = max((a["timestamp"] for a in attempts), default=None)
         if not attempts:
             status, status_label, status_tone = "empty", "No results yet", "info"
+        elif not completed_runs and not failed_runs:
+            status, status_label, status_tone = "unscored", "No scores yet", "info"
         elif not champions and not latest_failed and any(c["recipe"] != "ask_cpu_floor" for c in comparisons):
             status, status_label, status_tone = "observed", "Scores recorded · no eligible champion", "info"
         failed_runs.reverse()  # Same timestamp and rowid order as attempts, newest first.
@@ -953,6 +1012,11 @@ class LabNotebookStore:
                 return None
             if self._missing(conn, owner, payload) is not None:
                 return self.current(owner, family)
+            if self._table_exists(conn, "projects") and self._table_exists(conn, "project_artifacts"):
+                previous = conn.execute("SELECT id FROM project_artifacts WHERE project_id=? AND slug=?",
+                                        (payload["project_id"], payload["slug"])).fetchone()
+                if previous:
+                    self.artifact_link(owner, previous[0], remember=True)
             markdown = render_markdown(payload)
             now = self.clock()
             conn.execute(

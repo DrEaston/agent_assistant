@@ -63,7 +63,14 @@ class Trials(TestCase):
             self.assertEqual("Partial" if i < 4 else "Complete", evidence["status"])
         self.assertEqual(12, evidence["count"])
         self.assertEqual(3, sum(row["selected"] for row in evidence["rows"]))
+        runner = boot()
+        notice = runner.take()[0]["backup"]
+        self.assertEqual("authorization", notice["status"])
+        self.assertIsNone(self.lab.receive_backup(2, notice))
+        self.assertIsNone(self.lab.receive_backup(1, notice | dict(path="private")))
+        runner.step({"backup_ack": self.lab.receive_backup(1, notice)})
         self.assertFalse(boot().take())
+        self.assertIn("Drive authorization needed", LabNotebookStore(self.db).current(1, "ask")["content_markdown"])
         batch["rows"][0]["metrics"]["args"] = .1
         self.assertTrue(self.lab.receive_trials(1, batch).startswith("conflict-"))
         result = trials.for_run(self.db.conn, 1, self.run)

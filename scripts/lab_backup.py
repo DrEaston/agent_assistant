@@ -47,6 +47,8 @@ def outputs(root, manifest):
         for i in range(12):
             folder = out / f"adapter-{i:02d}"
             if not folder.is_dir() or not unlinked(folder) or not regular(folder / "result.json"):
+                if manifest["state"] == "completed":
+                    raise Pause("missing")
                 continue
             weights = folder / "adapter_model.safetensors"
             if not regular(weights) or not regular(folder / "adapter_config.json"):
@@ -88,7 +90,11 @@ def outputs(root, manifest):
             continue
         batch = json.loads(path.read_text(encoding="utf8"))
         if trials.valid(batch) and all(batch[k] == manifest[k] for k in ("run", "version", "recipe")):
-            yield f"results-{batch['offset']:04d}.json", path
+            # Serialize the validated object. Never upload the source bytes
+            # (a JSON document could contain shadowed duplicate keys).
+            safe = root / f"results-{batch['offset']:04d}.json"
+            write_json(safe, batch)
+            yield safe.name, safe
 
 
 def private(item):
@@ -167,6 +173,8 @@ def archive(root, manifest, drive):
     paths = dict(outputs(root, manifest))
     if not paths:
         raise Pause("missing")
+    if len([n for n in paths if n.startswith("results-")]) != manifest.get("batches", 0):
+        raise Pause("missing")
     queue = root / "drive-queue.json"
     records = json.loads(queue.read_text()) if queue.exists() else {}
     if records.keys() - paths.keys() - {"manifest.json"}:
@@ -204,7 +212,7 @@ def archive(root, manifest, drive):
         raise Pause("space", needed - available)
     for name, path in pending.items():
         expected = digest(path) if name == "manifest.json" else records[name]["sha256"]
-        if not regular(path) or digest(path) != expected:
+        if not regular(path) or not unlinked(path.parent) or digest(path) != expected:
             raise Pause("conflict")
         result = drive.put(key + name, path, records[name]["id"])
         if result.get("sha256Checksum") != expected or int(result["size"]) != path.stat().st_size:
@@ -276,7 +284,8 @@ def reconcile(state):
                 status = "retry"
             event = dict(run=manifest["run"], version=manifest["version"], status=status, shortfall=shortfall)
             notice = state / "backup-status" / (manifest["run"] + ".json")
-            if not notice.exists() or json.loads(notice.read_text()) != event:
+            current = notice if notice.exists() else notice.with_suffix(".sent")
+            if not current.exists() or json.loads(current.read_text()) != event:
                 write_json(notice, event)
         except (OSError, ValueError, KeyError, TypeError):
             continue

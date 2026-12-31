@@ -487,18 +487,20 @@ def _project_photos(project_id):
     return []
 
 
+def _notebook_scope(request):
+    from core.ui import is_pilot_scope
+    user = getattr(request.state, "current_user", None)
+    if is_pilot_scope() or (user and dict(user).get("role") != "admin"):
+        raise HTTPException(403)
+
+
 def _project_notebooks(project_id):
     owner = get_current_user_id()
     if not owner:
         return []
     try:
-        from core.chat.lab_notebooks import LabNotebookStore, families_for_project
-
-        store = LabNotebookStore(_db())
-        project = dict_from_row(_db().get_project_by_id(project_id))
-        if not project or project.get("user_id") != owner:
-            return []
-        return store.current_books(owner, families_for_project(project_id))
+        from core.chat.lab_notebooks import LabNotebookStore
+        return LabNotebookStore(_db()).project_books(owner, project_id)
     except Exception as exc:
         print(f"Warning: couldn't load research notebooks for project {project_id}: {exc!r}")
         return []
@@ -540,6 +542,7 @@ def project_detail(request: Request, project_id: int):
 
 @router.get("/projects/{project_id}/notebooks")
 def project_notebooks_index(request: Request, project_id: int):
+    _notebook_scope(request)
     project = dict_from_row(_db().get_project_by_id(project_id))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -553,6 +556,7 @@ def project_notebooks_index(request: Request, project_id: int):
 
 @router.get("/projects/{project_id}/notebooks/{slug}")
 def project_notebook_detail(request: Request, project_id: int, slug: str):
+    _notebook_scope(request)
     project = dict_from_row(_db().get_project_by_id(project_id))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -564,7 +568,8 @@ def project_notebook_detail(request: Request, project_id: int, slug: str):
 
 
 @router.get("/projects/{project_id}/notebooks/{slug}/notebook.md")
-def project_notebook_download(project_id: int, slug: str):
+def project_notebook_download(request: Request, project_id: int, slug: str):
+    _notebook_scope(request)
     project = dict_from_row(_db().get_project_by_id(project_id))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -576,7 +581,8 @@ def project_notebook_download(project_id: int, slug: str):
 
 
 @router.post("/projects/{project_id}/notebooks/sync")
-def project_notebooks_sync(project_id: int):
+def project_notebooks_sync(request: Request, project_id: int):
+    _notebook_scope(request)
     project = dict_from_row(_db().get_project_by_id(project_id))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
