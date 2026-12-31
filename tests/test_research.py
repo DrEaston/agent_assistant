@@ -83,7 +83,7 @@ class ResearchTests(unittest.TestCase):
         self.assertIn("SUPPORT", page)
         self.assertIn('class="chart"', page)
         self.assertNotIn("ask_cpu_floor", page)
-        self.assertIn("/projects/18/notebooks/lab-notebook-calcium/notebook.md", self.page("/research/calcium"))
+        self.assertIn("/research/calcium/notebook/notebook.md", self.page("/research/calcium"))
         old = self.page("/projects/18/notebooks")
         self.assertIn(link, old)
         self.assertIn("<summary>Hypotheses", old)
@@ -105,7 +105,7 @@ class ResearchTests(unittest.TestCase):
             self.assertIn(label, html)
         for label in (other, unrelated_failure, foreign, "baseline: ", "dev: 0.8", "private", "127.0.0.1"):
             self.assertNotIn(label, html)
-        payload = chat.lab_notebooks().get(1, 29, books.notebook_slug("ask"))["payload"]
+        payload = chat.lab_notebooks().current(1, "ask")["payload"]
         test = books.build_test_detail(payload, rid)
         self.assertEqual(.8, test["best_score"]["value"])
         self.assertEqual(.7, test["latest_score"]["value"])
@@ -140,7 +140,75 @@ class ResearchTests(unittest.TestCase):
         self.assertIn("85.0%", html)
         self.assertNotIn("Check the failure log for Hybrid Sweep", html)
         self.assertIn("Previous runs (1)", self.page(books.test_url(rid)))
-        self.assertEqual([], chat.lab_notebooks().needs_sync(1))
+        self.assertEqual(["ask"], chat.lab_notebooks().needs_sync(1))  # Reading never rewrites history.
+
+    def test_empty_notebooks_and_access(self):
+        home = self.page("/research")
+        for track in ("kiwi", "calcium"):
+            url = f"/research/{track}/notebook"
+            self.assertIn(url, home)
+            self.assertIn("No results yet", self.page(url))
+            self.assertIn("No results yet", self.page(url + "/notebook.md"))
+            self.assertIn("Full notebook", self.page("/research/" + track))
+        self.assertIn("No comparable score yet", home)
+        self.assertEqual(404, self.client.get("/research/nope/notebook").status_code)
+        for suffix in ("", "/notebook.md"):
+            with patch.object(ui, "is_pilot_scope", return_value=True):
+                self.assertEqual(403, self.client.get(url + suffix).status_code)
+        self.role = "member"
+        self.assertEqual(403, self.client.get(url).status_code)
+        self.assertEqual(403, self.client.get(url + "/notebook.md").status_code)
+
+    def test_kiwi_recovery_and_latest_comparable_scores(self):
+        self.attempt("ask_cpu_floor", KIWI_FLOOR)
+        url = "/research/kiwi/notebook"
+        self.assertIn("Only the lexical", self.page(url))
+        failed = self.attempt("ask_qlora_sweep", note="missing")
+        self.attempt("ask_gpu_bakeoff", {"a": {"args": .7}})
+        self.attempt("ask_hybrid_sweep", {"dev": {"args": .72}, "blind": {"args": .6}})
+        latest = self.attempt("ask_qlora_sweep", {"dev": {"args": .77, "clarify_recall": .4},
+            "blind": {"args": .8, "unwanted_read_rate": .2, "p50_ms": 3500}, "unseen": {"args": .4}})
+        self.now -= 100
+        self.attempt("ask_qlora_sweep", {"dev": {"args": .1}})
+        self.now += 200
+        self.attempt("ask_qlora_sweep", note="timeout")
+        store = chat.lab_notebooks()
+        book = store.current(1, "ask")
+        for surface in (self.page("/research/kiwi"), self.page(url), self.page(url + "/notebook.md")):
+            for expected in ("4 of 4", "60.0% exact", "80.0% exact", "3.5 s", "Reduce unwanted reads",
+                             "Test Hybrid + QLoRA", "Unseen"):
+                self.assertIn(expected, surface)
+            self.assertNotIn("Only the lexical", surface)
+        self.assertNotIn("KIWI_BASE", str(book["payload"]["recommendations"]))
+        self.assertIn(failed, book["content_markdown"])
+        chart = next(c for c in book["payload"]["charts"] if c["metric"] == "ask-R")
+        self.assertEqual(latest, chart["run_id"])
+        self.assertEqual(.4, chart["bars"][0]["value"])
+        self.attempt("ask_kiwi_cascade", {"blind": {"args": .7, "escalation_rate": .3}})
+        html = self.page(url)
+        self.assertIn("30.0% handoff", html)
+        self.assertNotIn("Test Hybrid + QLoRA", html)
+
+    def test_snapshot_survives_missing_runs_and_edited_artifact(self):
+        run = self.attempt("ask_cpu_floor", KIWI_FLOOR)
+        foreign = self.attempt("ask_cpu_floor", KIWI_FLOOR, owner=2)
+        store = chat.lab_notebooks()
+        store.sync_all(1)
+        db = self.db.conn
+        self.assertEqual("[Full notebook](/research/kiwi/notebook)",
+                         db.execute("SELECT content_markdown FROM project_artifacts").fetchone()[0])
+        db.execute("UPDATE project_artifacts SET content_markdown='edited'")
+        db.execute("DELETE FROM lab_runs WHERE id=?", (run,))
+        self.attempt("ask_gpu_bakeoff", {"a": {"args": .6}})
+        for _ in range(2):
+            store.sync_all(1)
+            html = self.page("/research/kiwi/notebook")
+            self.assertIn("Saved snapshot", html)
+            self.assertIn(run, html)
+            self.assertNotIn(foreign, html)
+            self.assertEqual("edited", db.execute("SELECT content_markdown FROM project_artifacts").fetchone()[0])
+        db.execute("UPDATE projects SET user_id=2 WHERE id=29")
+        self.assertEqual(404, self.client.get("/projects/29/notebooks/lab-notebook-ask").status_code)
 
     def test_sync_only_redirects_to_workspace_pages(self):
         self.attempt("ask_cpu_floor", KIWI_FLOOR)

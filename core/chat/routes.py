@@ -741,8 +741,7 @@ def lab_view(owner, *, monitor_only=False):
         return status
     nb_store = lab_notebooks()
     try:
-        nb_store.ensure_synced(owner)
-        notebooks = {nb["family"]: nb for nb in nb_store.list_for_user(owner)}
+        notebooks = {nb["family"]: nb for nb in nb_store.current_books(owner)}
     except Exception:
         notebooks = {}
     return {**store.model_status(owner), **status, "cards": store.latest_cards(owner),

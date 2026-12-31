@@ -1,0 +1,193 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+{% call ui.page_header(
+    notebook.title, crumbs=(("Research", "/research"), (notebook.payload.short_title, "/research/" ~ notebook.track)),
+    sub=notebook.payload.description
+) %}
+  {% if notebook %}
+  <a class="button" href="{{ notebook.url }}/notebook.md">Download .md</a>
+  {% endif %}
+  <form method="post" action="/research/sync"><input type="hidden" name="next" value="/research/{{ notebook.track }}">
+    <button type="submit">Sync from Lab</button>
+  </form>
+  <a class="button quiet" href="/lab">Open Lab</a>
+{% endcall %}
+
+<main class="wrap">
+  {% if done %}{% call ui.banner("ok") %}{{ done }}{% endcall %}{% endif %}
+
+    {% set p = notebook.payload %}
+    {% if notebook.track %}
+    <nav class="row" aria-label="Research tests">
+      <a class="button primary" href="/research/{{ notebook.track }}">Track overview</a>
+      {% for test in notebook.tests %}<a class="button" href="{{ test.url }}">{{ test.short_title }}</a>{% endfor %}
+    </nav>
+    {% endif %}
+    {% call ui.banner(notebook.status_tone) %}
+      <div class="row spread">
+        <strong>{{ notebook.status_label }}</strong>
+        <span class="small">{{ p.completed_count }} completed · {{ p.failed_count }} failed · {{ p.history|length }} recorded campaign{% if p.history|length != 1 %}s{% endif %} · Updated {{ notebook.updated_when }}</span>
+      </div>
+    {% endcall %}
+
+    {% if "snapshot" in p %}
+    <details class="card"><summary>Saved snapshot (source runs missing, may be outdated)</summary><pre>{{ p.snapshot }}</pre></details>
+    {% endif %}
+
+    {% call ui.section("Leading results") %}
+    {% if p.champions %}
+    <div class="card-grid">
+      {% for ch in p.champions %}
+      <div class="card stack">
+        <div class="row spread">
+          <strong>{{ ch.row }}</strong>
+          {{ ui.tag(ch.window, "ok") }}
+        </div>
+        <div class="small">{{ ch.recipe }} · <strong>{{ ch.metric }} {{ "%.4g"|format(ch.score) }}</strong></div>
+        <div class="small muted"><a href="/lab#run-{{ ch.run }}">Lab run {{ ch.run }}</a></div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="card">
+      <p class="small">No eligible trained model has passed all guardrails yet. Reference baselines and any failed steps are documented separately below.</p>
+    </div>
+    {% endif %}
+    {% endcall %}
+
+    <details class="card">
+    <summary>Hypotheses &amp; methodology</summary>
+    <div class="cols">
+      <div class="card stack">
+        <strong>Hypotheses</strong>
+        <ul>{% for item in p.hypotheses %}<li class="small">{{ item }}</li>{% endfor %}</ul>
+      </div>
+      <div class="card stack">
+        <strong>Methodology</strong>
+        <ul>{% for item in p.methodology %}<li class="small">{{ item }}</li>{% endfor %}</ul>
+      </div>
+    </div>
+    </details>
+
+    {% call ui.section("Model comparisons (completed runs)") %}
+    {% if p.comparisons %}
+      {% for comp in p.comparisons %}
+      <div class="card stack table-scroll">
+        <div class="row spread">
+          <strong>{{ comp.label }}</strong>
+          <span class="small muted">{{ comp.when }} · <a href="{{ comp.lab_url }}">Lab run {{ comp.run_id }}</a></span>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              {% for col in comp.columns %}<th>{{ col.label }}</th>{% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in comp.rows %}
+            <tr>
+              <th scope="row">{{ row.model }}{% if row.is_champion %} {{ ui.tag("Best", "ok") }}{% endif %}</th>
+              {% for col in comp.columns %}
+              <td class="num">{% if col.key in row.metrics %}{{ "%.4g"|format(row.metrics[col.key]) }}{% else %}–{% endif %}</td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endfor %}
+    {% else %}
+      {{ ui.empty("No completed numeric comparisons recorded yet.") }}
+    {% endif %}
+    {% endcall %}
+
+    {% if p.charts %}
+    {% call ui.section("Charts") %}
+    <div class="card-grid">
+      {% for chart in p.charts %}
+      <div class="card stack">
+        <div class="row spread">
+          <strong class="small">{{ chart.title }}</strong>
+          <a class="small muted" href="/lab#run-{{ chart.run_id }}">{{ chart.run_id }}</a>
+        </div>
+        {{ ui.bar_chart(chart.bars, chart.max_value, unit=chart.unit, label=chart.title) }}
+      </div>
+      {% endfor %}
+    </div>
+    {% endcall %}
+    {% endif %}
+
+    {% call ui.section("Interpretation & limitations") %}
+    <div class="cols">
+      <div class="card stack">
+        <strong>Interpretation</strong>
+        <ul>{% for item in p.interpretation %}<li class="small">{{ item }}</li>{% endfor %}</ul>
+      </div>
+      <div class="card stack">
+        <strong>Limitations</strong>
+        <ul>{% for item in p.limitations %}<li class="small">{{ item }}</li>{% endfor %}</ul>
+      </div>
+    </div>
+    {% endcall %}
+
+    {% call ui.section("Recommended next experiments") %}
+    <div class="card">
+      <ol>{% for item in p.recommendations %}<li class="small">{{ item }}</li>{% endfor %}</ol>
+    </div>
+    {% endcall %}
+
+    {% call ui.section("Failed runs & root-cause analysis") %}
+    {% if p.failed_runs %}
+    <div class="card flush">
+      {% for fail in p.failed_runs %}
+      <div class="list-row">
+        <div class="grow stack">
+          <div class="row spread">
+            <strong>{{ fail.label }}{% if fail.step %} · Step {{ fail.step }}/{{ fail.total }}{% endif %}</strong>
+            {{ ui.tag(fail.state|capitalize, "warn") }}
+          </div>
+          <div class="small muted">{{ fail.when }} · <a href="{{ fail.lab_url }}">Lab run {{ fail.run_id }}</a>{% if fail.campaign_id %} · <a href="/lab#campaign-{{ fail.campaign_id }}">Campaign {{ fail.campaign_id }}</a>{% endif %}</div>
+          {% if fail.note %}<div class="small"><strong>Lab message:</strong> {{ fail.note }}</div>{% endif %}
+          <div class="small"><strong>Cause:</strong> {{ fail.diagnosis }}</div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="card"><p class="small muted">No failed runs recorded for this track.</p></div>
+    {% endif %}
+    {% endcall %}
+
+    {% call ui.section("Experiment history & Lab links") %}
+    {% if p.history %}
+    <div class="card flush">
+      {% for entry in p.history %}
+      <div class="list-row">
+        <div class="grow stack">
+          <div class="row spread">
+            <strong>{{ entry.title }}</strong>
+            {{ ui.tag(entry.outcome_label, entry.tone) }}
+          </div>
+          <div class="small muted">
+            {{ entry.when }} · {{ entry.completed_steps }} completed · {{ entry.failed_steps }} failed{% if entry.stopped_steps %} · {{ entry.stopped_steps }} stopped{% endif %} ·
+            <a href="{{ entry.lab_url }}">{{ entry.campaign_id }}</a>
+          </div>
+          <div class="small muted">
+            Runs:
+            {% for r in entry.runs %}
+              <a href="{{ r.lab_url }}">{{ r.label }} ({{ r.id }}, {{ r.state }})</a>{% if not loop.last %} · {% endif %}
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+      {{ ui.empty("No experiment history recorded yet.") }}
+    {% endif %}
+    {% endcall %}
+</main>
+{% endblock %}
