@@ -82,7 +82,10 @@ def predict_adapter(model, tokenizer, split, rows):
 
 
 def train(opts, examples):
-    os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
+    # Offline mode alone still makes Transformers look for cached Hub kernels
+    # such as rotary. Use the built-in operations even on an empty cache.
+    os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
+                      HF_HUB_DISABLE_TELEMETRY="1", USE_HUB_KERNELS="0")
     try:
         import torch
         from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
