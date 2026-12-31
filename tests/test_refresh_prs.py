@@ -24,7 +24,8 @@ risk_gate = _load("risk_gate")
 
 def _ready(number, **overrides):
     pull = {
-        "number": number, "mergeStateStatus": "BEHIND", "behindBy": 2, "labels": [], "isDraft": False,
+        "number": number, "baseRefName": "main", "mergeStateStatus": "BEHIND", "behindBy": 2, "labels": [],
+        "isDraft": False,
         "headRefOid": "aaaaaaa1111", "headRefName": f"codex/branch-{number}", "body": "",
         "statusCheckRollup": [{"workflowName": "ci", "name": "tests", "status": "COMPLETED",
                                "conclusion": "SUCCESS"}],
@@ -53,7 +54,8 @@ class _FakeGh:
             return 0, self.new_head if self.updated else "aaaaaaa1111"
         if args[0] == "api" and args[1].endswith("/files"):
             files = self.files_after if self.updated else self.files_before
-            lines = [json.dumps({"filename": k, "status": v[0], "patch": v[1]}) for k, v in files.items()]
+            lines = [json.dumps({"filename": k, "status": v[0], "patch": v[1], "sha": v[2] if len(v) > 2 else "s"})
+                     for k, v in files.items()]
             return 0, "\n".join(lines)
         return 0, ""
 
@@ -69,6 +71,7 @@ class LeanRefreshPrsTests(unittest.TestCase):
             _ready(612, labels=[{"name": "hold"}]),
             _ready(612, labels=[{"name": "risk-high"}]),
             _ready(612, risk="high"),
+            _ready(612, baseRefName="feature-branch"),
         ]
         for pull in cases:
             with self.subTest(pull=pull):
@@ -123,6 +126,16 @@ class LeanRefreshPrsTests(unittest.TestCase):
         self.assertEqual(done, {"625": "updated-needs-review"})
         self.assertIn(("pr", "ready", "625", "--undo"), fake.calls)
         self.assertIn("review", [c for c in fake.calls if c[:2] == ("pr", "comment")][0][-1])
+
+    def test_reviewed_pr_whose_binary_file_changed_goes_back_to_draft(self):
+        # GitHub sends no patch for a binary file, so its blob sha decides.
+        fake = _FakeGh(new_head="bbbbbbb2222",
+                       files_before={"media/logo.png": ("modified", None, "1111")},
+                       files_after={"media/logo.png": ("modified", None, "2222")})
+        pull = _ready(627, body="Needs independent review before merge.")
+        done = refresh_prs.refresh([pull], run=fake, can_run_ci=True, pause=lambda _s: None)
+        self.assertEqual(done, {"627": "updated-needs-review"})
+        self.assertIn(("pr", "ready", "627", "--undo"), fake.calls)
 
     def test_flagged_pr_that_resolved_its_conflict_is_cleared_then_updated(self):
         fake = _FakeGh(new_head="bbbbbbb2222")

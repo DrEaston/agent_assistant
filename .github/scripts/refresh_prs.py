@@ -67,6 +67,9 @@ def plan(pull):
     """What to do with one pull request: flag-conflict, update, clear, or skip."""
     if pull.get("isCrossRepository"):
         return "skip"
+    if (pull.get("baseRefName") or "main") != "main":
+        # merge_gate.py and automerge only merge into main; leave stacked pull requests to their owners.
+        return "skip"
     state = (pull.get("mergeStateStatus") or "").upper()
     labels = _labels(pull)
     if state == "DIRTY":
@@ -80,16 +83,22 @@ def plan(pull):
 
 
 def own_changes(number, run=gh):
-    """{path: patch} for the pull request's own diff against main, or None when GitHub can't say."""
+    """{path: change} for the pull request's own diff against main, or None when GitHub can't say.
+
+    A text file is its patch. GitHub gives no patch for a binary file (or one too big to show), so that file is
+    its content's blob sha, which differs whenever its bytes do.
+    """
     code, out = run("api", f"repos/{{owner}}/{{repo}}/pulls/{number}/files", "--paginate",
-                    "--jq", ".[] | {filename, status, patch}")
+                    "--jq", ".[] | {filename, status, patch, sha, previous_filename}")
     if code != 0:
         return None
     files = {}
     for line in (out or "").splitlines():
         if line.strip():
             item = json.loads(line)
-            files[item["filename"]] = (item.get("status"), item.get("patch"))
+            patch = item.get("patch")
+            files[item["filename"]] = (item.get("status"), item.get("previous_filename"),
+                                       patch if patch is not None else "blob:" + str(item.get("sha")))
     return files
 
 
