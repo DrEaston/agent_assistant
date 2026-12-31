@@ -947,7 +947,11 @@ app.include_router(chat_routes.router)
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
                      "/academy", "/apps/academy",
                      "/logbook", "/media", "/apps/studio", "/apps/issues", "/memory",
-                     "/notifications", "/chat")
+                     "/notifications", "/chat",
+                     # Pages that showed Ask but fell through to the old project planner, which misread questions
+                     # ("reanalyze the complete dataset") as edits and reloaded the page (Studio #487).
+                     "/research", "/now", "/questions", "/reports", "/reviews", "/history", "/kitchen", "/recipes",
+                     "/trainer", "/coach", "/strava")
 app.include_router(connector_auth.router())
 
 
@@ -5458,6 +5462,16 @@ def api_dieter_action(message: DieterActionMessage, request: Request):
     return result
 
 
+_PLANNER_NON_CHANGES = {"project_clarification_needed", "step_already_completed"}
+
+
+def applied_planner_updates(updates):
+    """The old planner's updates that changed something (not questions back or already-done notes)."""
+    return [update for update in updates or []
+            if isinstance(update, dict) and update.get("type") not in _PLANNER_NON_CHANGES
+            and not update.get("already_current")]
+
+
 def dieter_action_route(message: DieterActionMessage):
     """Route Ask Dieter requests to recipe edits, planner edits, or contextual chat."""
     page_url = message.page_url or ""
@@ -5566,7 +5580,9 @@ def dieter_action_route(message: DieterActionMessage):
     result = api_chat(chat_payload)
     return {
         "assistant_message": result.get("response", "I could not produce a response."),
-        "changed_fields": result.get("updates", []),
+        # Only real changes: the dock reloads the page for these, so a question back ("which project?") must not
+        # count, or Ask closes before he can answer (Studio #487).
+        "changed_fields": applied_planner_updates(result.get("updates", [])),
         "model": result.get("model", ""),
     }
 
