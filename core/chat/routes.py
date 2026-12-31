@@ -1275,7 +1275,7 @@ def _apply_report_reply(build, reply):
     try:
         from database import reset_current_user_id, set_current_user_id
 
-        text = " ".join(str(reply or "").split())
+        text = " ".join(str(build.get("recovery_note") or reply or "").split())
         failed = build["status"] == "failed"
         if not text:
             return

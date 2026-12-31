@@ -71,7 +71,8 @@
         buildPositions.set(build.id, position);
         const attempts = buildPositions.get(build.build_id) || [];
         buildPositions.set(build.build_id, Array.isArray(attempts) ? [...attempts, position] : [attempts, position]);
-        const stop = build.stop_source ? `Stopped by ${build.stopped_by} via ${build.stop_source}. ` : "";
+        const stop = build.recovery_note ? build.recovery_note + " " :
+          build.stop_source ? `Stopped by ${build.stopped_by} via ${build.stop_source}. ` : "";
         const link = el("a", { href: build.url, class: "timeline-build-link", "aria-label": `${label(build)}, ${build.outcome} ${stop}`.trim() });
         const failure = build.failure_reason ? `Failure: ${build.failure_reason.replaceAll("_", " ")}; recovery: ${(build.recovery_disposition || "none").replaceAll("_", " ")}; PR: ${build.pull_request_state}. ` : "";
         link.append(el("title", {}, `${label(build)} · ${stop || failure}${usageText(build)}`));

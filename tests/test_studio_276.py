@@ -58,13 +58,13 @@ class Studio276FailureEvidenceTests(unittest.TestCase):
                          (timeline["lane_key"], timeline["failure_reason"], timeline["duration_seconds"]))
         self.assertEqual("Running tests", self.builds.progress_lines(row)[-1]["line"])
 
-    def test_studio_276_failed_attempt_stays_failed_when_linked_pr_merged(self):
+    def test_studio_276_failed_attempt_keeps_evidence_when_linked_pr_merged(self):
         self.builds._set(self.build_id, status="failed", pull_request=626)
         self.builds.finalize_failure(self.build_id, {"reason": "unknown"}, now=150)
         self.builds.sync_github_pulls(1, [{"number": 626, "branch": "chat-x", "state": "merged",
                                            "merge_sha": "abc"}], since=1)
         row = self.builds._row(self.build_id)
-        self.assertEqual(("failed", "unknown", "merged", "completed_elsewhere"),
+        self.assertEqual(("replied", "unknown", "merged", "completed_elsewhere"),
                          (row["status"], row["failure_reason"], row["github_pr_state"],
                           row["recovery_disposition"]))
 

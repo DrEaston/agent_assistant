@@ -127,12 +127,33 @@ class ChatStore:
             "SELECT id, role, text, secret_text, private, client_id, actions, at FROM dieter_chat_messages "
             "WHERE chat_id = ? ORDER BY id DESC LIMIT ?", (chat["id"], limit)).fetchall()
         out = []
+        corrections = None
         for r in reversed(rows):
             text = r["text"]
+            actions = json.loads(r["actions"] or "[]")
             if r["private"]:
                 text = crypto.decrypt(r["secret_text"]) or PRIVATE
+            elif (r["role"] == "assistant" and isinstance(actions, list) and actions
+                  and isinstance(actions[0], dict) and actions[0].get("type") == "build"):
+                # Older generated replies lack a build id. Match only the stock failure message
+                # immediately following its attempt, never a user's text or an ordinary reply.
+                if corrections is None:
+                    conn = self._conn()
+                    corrections = {}
+                    if "recovery_note" in {c[1] for c in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
+                        corrections = {b["id"]: b for b in conn.execute(
+                            "SELECT id,finished_at,recovery_note FROM dieter_chat_builds "
+                            "WHERE user_id=? AND chat_id=? AND recovery_note!=''", (self._user(), chat_id))}
+                number = actions[0].get("build_id")
+                if isinstance(number, int) and number in corrections:
+                    text = corrections[number]["recovery_note"]
+                elif not number and "Nothing was merged" in text:
+                    matches = [b for b in corrections.values() if b["finished_at"]
+                               and 0 <= r["at"] - b["finished_at"] <= 2]
+                    if len(matches) == 1:
+                        text = matches[0]["recovery_note"]
             out.append({"id": r["id"], "role": r["role"], "text": text, "private": bool(r["private"]),
-                        "client_id": r["client_id"], "actions": json.loads(r["actions"] or "[]"), "at": r["at"]})
+                        "client_id": r["client_id"], "actions": actions, "at": r["at"]})
         return out
 
     def answered(self, chat_id, client_id):

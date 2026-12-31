@@ -266,6 +266,8 @@ def sanitize_failure_evidence(payload):
 
 
 def build_label(build):
+    if build.get("recovery_note"):
+        return build["recovery_note"]
     status = build["status"]
     label = STATUSES.get(status, status)
     lane = build.get("builder_lane") or build.get("model")
@@ -495,6 +497,7 @@ class Builds:
                                  ("failure_exception_type", "TEXT DEFAULT ''"),
                                  ("failure_evidence_excerpt", "TEXT DEFAULT ''"),
                                  ("recovery_disposition", "TEXT DEFAULT 'none'"),
+                                 ("recovery_note", "TEXT DEFAULT ''"),
                                  ("started_at", "REAL DEFAULT 0"), ("finished_at", "REAL DEFAULT 0")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
@@ -532,6 +535,11 @@ class Builds:
                 "updated_at REAL DEFAULT 0, "
                 "PRIMARY KEY (user_id, pull_request))"
             )
+            # Reconcile stored evidence even for builds outside GitHub's recent-pulls window.
+            for row in conn.execute("SELECT DISTINCT user_id FROM dieter_chat_builds "
+                                    "WHERE status IN ('failed','stopped')").fetchall():
+                self._recover_merged(conn, row[0])
+                self._recover_restarts(conn, row[0])
             self.db._commit()
 
         return self.db.run_schema_once("dieter_chat_builds", SCHEMA, upgrade)
@@ -2286,6 +2294,9 @@ class Builds:
             "(build_id,worker_id,provider,attempt_token,started_at) VALUES (?,?,?,?,?)",
             (int(build_id), str(worker_id or "")[:100], str(provider or "")[:60],
              str(attempt_token or "")[:100], now))
+        build = self._row(build_id)
+        if build:
+            self._recover_restarts(conn, build["user_id"], build["chat_id"])
         self.db._commit()
 
     def _finish_execution(self, build_id, outcome, now=None):
@@ -2315,7 +2326,8 @@ class Builds:
             (evidence["reason"], observed, evidence["phase"], evidence["exit_code"],
              evidence["exception_type"], evidence["stderr_excerpt"], evidence["recovery_disposition"],
              started, observed, int(build_id))).rowcount
-        if changed:
+        recovered = self._recover_merged(self._conn(), build["user_id"], build_id)
+        if changed or recovered:
             self.db._commit()
         return bool(changed)
 
@@ -2451,7 +2463,7 @@ class Builds:
         token = str(build.get("lease_token") or "")
         if token and not hmac.compare_digest(attempt.encode(), token.encode()):
             return "This attempt no longer owns the build."
-        if build["status"] in ("failed", "replied"):
+        if build["status"] in ("failed", "replied", "superseded"):
             return "This attempt already finished."  # A late heartbeat must not reopen its slot.
         if build["status"] == "stopped" and build.get("outcome") == LEASE_LOST:
             return "This build was taken back after its worker went quiet; stop without changing anything."
@@ -3113,7 +3125,7 @@ class Builds:
         column, value = ("report_id", report_id) if report_id else ("project_id", project_id)
         candidates = self._conn().execute(
             f"SELECT status, plan_limit, progress FROM dieter_chat_builds WHERE {column} = ? "
-            "AND plan_limit = 0 ORDER BY id DESC", (int(value),)).fetchall()
+            "AND plan_limit = 0 AND status != 'superseded' ORDER BY id DESC", (int(value),)).fetchall()
         rows = []
         for row in candidates:
             try:
@@ -3680,7 +3692,7 @@ class Builds:
             "(SELECT ended_at FROM dieter_build_executions e WHERE e.build_id=b.id ORDER BY e.id DESC LIMIT 1) execution_ended_at, "
             "(SELECT worker_id FROM dieter_build_executions e WHERE e.build_id=b.id ORDER BY e.id DESC LIMIT 1) execution_worker_id, "
             "b.github_pr, b.github_pr_state, b.github_merge_sha, "
-            "b.failure_reason, b.failure_phase, b.failure_evidence_excerpt, b.recovery_disposition, "
+            "b.failure_reason, b.failure_phase, b.failure_evidence_excerpt, b.recovery_disposition, b.recovery_note, "
             "b.started_at, b.finished_at, b.stop_source, b.stopped_by, b.stopped_at, "
             "b.report_id, b.project_id, b.progress, b.question, b.nothing_built, b.outcome, b.report_state, "
             "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
@@ -3702,6 +3714,10 @@ class Builds:
 
         def achieved(row):
             outcome = (row.get("outcome") or "").lower().replace("-", "_")
+            if row["status"] == "superseded":
+                return "released"
+            if row["recovery_note"] and row["github_pr_state"] == "merged":
+                return "shipped"
             if row["status"] == "failed":
                 return "released" if released(row) else "failed"
             if outcome in {"shipped", "merged", "finished"}:
@@ -3793,7 +3809,9 @@ class Builds:
                            "pull_request_state": row["github_pr_state"] or "not checked",
                            "stop_source": row["stop_source"], "stopped_by": row["stopped_by"],
                            "stopped_at": row["stopped_at"],
-                           "failure_reason": row.get("failure_reason") or ("unknown" if row["status"] == "failed" else ""),
+                           "recovery_note": row["recovery_note"],
+                           "failure_reason": "" if row["recovery_note"] else (
+                               row.get("failure_reason") or ("unknown" if row["status"] == "failed" else "")),
                            "failure_phase": row.get("failure_phase") or "",
                            "failure_evidence_excerpt": sanitize_failure_evidence(
                                {"stderr_excerpt": row.get("failure_evidence_excerpt")})["stderr_excerpt"],
@@ -3875,7 +3893,7 @@ class Builds:
     def latest(self, chat_id):
         """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""
         row = self._conn().execute(
-            "SELECT id, status, model, builder_lane, lease_until, pull_request, run_url, created_at, updated_at "
+            "SELECT id, status, model, builder_lane, lease_until, pull_request, run_url, created_at, updated_at, recovery_note "
             "FROM dieter_chat_builds WHERE chat_id = ? "
             "ORDER BY id DESC LIMIT 1", (int(chat_id),)).fetchone()
         if not row:
@@ -4059,6 +4077,70 @@ class Builds:
             "AND pull_request IS NULL", (int(user_id),)).fetchall()
         return sum(1 for row in rows if self._note_pull_request(dict(row), heads.get(int(row["id"]))))
 
+    @staticmethod
+    def _recover_merged(conn, user_id, build_id=None):
+        """Correct the result without rewriting attempt diagnostics, timestamps or starting old follow-ups."""
+        return conn.execute(
+            "UPDATE dieter_chat_builds SET status='replied', recovery_disposition='completed_elsewhere', "
+            "recovery_note='Pull request #' || github_pr || ' merged.', "
+            "chain_done=1 WHERE user_id=? AND status IN ('failed','stopped','superseded') "
+            "AND github_pr_state='merged' AND github_pr > 0 AND COALESCE(repo,'')='' "
+            "AND (pull_request IS NULL OR pull_request=github_pr) AND (? IS NULL OR id=?)",
+            (user_id, build_id, build_id)).rowcount
+
+    @staticmethod
+    def _recover_restarts(conn, user_id, chat_id=None):
+        """Link only an actual subsequent execution. A retry alone is not evidence of interruption."""
+        candidates = conn.execute(
+            "SELECT id,chat_id,report_id,project_id,repo,request,restart_evidence,finished_at,updated_at "
+            "FROM dieter_chat_builds WHERE user_id=? AND model='codex' AND plan_limit=0 "
+            "AND (status='failed' OR (status='stopped' AND outcome=?)) "
+            "AND (restart_evidence!='' OR (failure_reason='unknown' AND failure_phase='agent')) "
+            "AND (? IS NULL OR chat_id=?)", (user_id, LEASE_LOST, chat_id, chat_id)).fetchall()
+        if not candidates:
+            return 0
+
+        # Older workers left no restart marker when two local agent sessions vanished together.
+        # Require silent, simultaneous exits on different slots of one machine and an immediate retry.
+        silent = conn.execute(
+            "SELECT id, claimed_by_worker, failure_observed_at FROM dieter_chat_builds "
+            "WHERE user_id=? AND model='codex' AND failure_reason='unknown' AND failure_phase='agent' "
+            "AND failure_observed_at>0 AND failure_exit_code IS NULL AND failure_exception_type='' "
+            "AND failure_evidence_excerpt='' AND plan_limit=0 ORDER BY failure_observed_at", (user_id,))
+        paired, previous = set(), {}
+        for row in silent:
+            worker = row["claimed_by_worker"]
+            if not SLOT_ID.match(worker or ""):
+                continue
+            machine, slot = slot_identity(worker)
+            other = previous.get(machine)
+            if other and other[0] != slot and row["failure_observed_at"] - other[1] <= 1:
+                paired.update((row["id"], other[2]))
+            previous[machine] = (slot, row["failure_observed_at"], row["id"])
+
+        changed = 0
+        for old in candidates:
+            confirmed = bool(old["restart_evidence"])
+            if not confirmed and old["id"] not in paired:
+                continue
+            retry = conn.execute(
+                "SELECT b.id,b.report_id,b.project_id,b.repo,b.request,e.started_at "
+                "FROM dieter_chat_builds b JOIN dieter_build_executions e ON e.build_id=b.id "
+                "WHERE b.user_id=? AND b.chat_id=? AND b.id>? ORDER BY b.id,e.id LIMIT 1",
+                (user_id, old["chat_id"], old["id"])).fetchone()
+            if not retry or any(old[k] != retry[k] for k in ("report_id", "project_id", "repo")):
+                continue
+            if not old["report_id"] and old["request"] != retry["request"]:
+                continue
+            delay = retry["started_at"] - (old["finished_at"] or old["updated_at"] or 0)
+            if not 0 <= delay <= (86400 if confirmed else 60):
+                continue
+            note = f"Restarted, retried as build {retry['id']}."
+            changed += conn.execute(
+                "UPDATE dieter_chat_builds SET status='superseded', recovery_disposition='superseded', "
+                "recovery_note=? WHERE id=? AND status IN ('failed','stopped')", (note, old["id"])).rowcount
+        return changed
+
     def sync_github_pulls(self, user_id, pulls, since=None):
         """GitHub is the source of truth for a build's pull request (Studio #215): its number, whether it is open,
         merged or closed, and the merge commit. A build's own branch (chat-<id>-...) finds it even when no note
@@ -4071,16 +4153,11 @@ class Builds:
             found = re.match(r"chat-(\d+)-", str(pull.get("branch") or ""))
             if found:
                 by_branch.setdefault(int(found.group(1)), pull)
-        if not by_number:
-            changed = self._close_ended_work(user_id, {})
-            if changed:
-                self.db._commit()
-            return changed
         conn = self._conn()
         now = time.time()
-        rows = conn.execute("SELECT id, pull_request, work_id, github_pr, github_pr_state, github_merge_sha, status, "
-                            "builder_lane, recovery_disposition FROM dieter_chat_builds WHERE user_id = ? AND "
-                            "created_at >= ?", (int(user_id), since or now - 7 * 86400)).fetchall()
+        rows = conn.execute("SELECT id, pull_request, work_id, github_pr, github_pr_state, github_merge_sha, "
+                            "builder_lane FROM dieter_chat_builds WHERE user_id = ? AND "
+                            "COALESCE(repo,'')='' AND created_at >= ?", (int(user_id), since or now - 7 * 86400)).fetchall()
         work_prs = {r["id"]: int(r["pull_request"] or 0) for r in conn.execute(
             "SELECT id, pull_request FROM dieter_build_work WHERE user_id = ?", (int(user_id),)).fetchall()}
         changed = 0
@@ -4091,26 +4168,22 @@ class Builds:
             number = int(pull["number"])
             state = pull.get("state") or ""
             merge_sha = pull.get("merge_sha") or ""
-            disposition = ("completed_elsewhere" if state == "merged" and row["status"] in ("failed", "stopped")
-                           else row["recovery_disposition"])
             builder_lane = pull.get("builder") or ""
             if (row["github_pr"] == number and (row["github_pr_state"] or "") == state
                     and (row["github_merge_sha"] or "") == merge_sha and row["pull_request"] == number
-                    and disposition == row["recovery_disposition"]
                     and (not builder_lane or row["builder_lane"] == builder_lane)
                     and (not row["work_id"] or work_prs.get(row["work_id"]) == number)):
                 continue  # GitHub says what we already hold: no write, no commit (Studio #301)
             conn.execute("UPDATE dieter_chat_builds SET github_pr = ?, github_pr_state = ?, github_merge_sha = ?, "
                          "github_checked_at = ?, pull_request = ?, builder_lane = CASE WHEN ? != '' THEN ? "
-                         "ELSE builder_lane END, recovery_disposition = CASE "
-                         "WHEN ?='merged' AND status IN ('failed','stopped') THEN 'completed_elsewhere' "
-                         "ELSE recovery_disposition END WHERE id = ?",
-                         (number, pull.get("state") or "", pull.get("merge_sha") or "", now, number,
-                          builder_lane, builder_lane, pull.get("state") or "", row["id"]))
+                         "ELSE builder_lane END WHERE id = ?",
+                         (number, state, merge_sha, now, number, builder_lane, builder_lane, row["id"]))
             if row["work_id"]:
                 conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND "
                              "COALESCE(pull_request, 0) != ?", (number, row["work_id"], number))
             changed += 1
+        changed += self._recover_merged(conn, user_id)
+        changed += self._recover_restarts(conn, user_id)
         changed += self._sync_external_prs(user_id, pulls, since or now - 7 * 86400, now)
         changed += self._close_ended_work(user_id, by_number)
         changed += conn.execute(
@@ -4527,7 +4600,7 @@ class Builds:
 
             token = set_current_user_id(build["user_id"])
             try:
-                said = str(reply)[:8000]
+                said = self._row(build_id).get("recovery_note") or str(reply)[:8000]
                 if is_deepseek and status != "failed":
                     said += "\n\n(Built by DeepSeek.)"
                 elif is_antigravity and status != "failed":
@@ -4536,7 +4609,7 @@ class Builds:
                     said += "\n\n(Built by Codex.)"
                 did = [l["line"][:200] for l in self.progress_lines(self._row(build_id))][-12:]  # folded under the reply
                 self.chats.add(build["chat_id"], "assistant", said,
-                               actions=[{"type": "build", "pull_request": fields.get("pull_request"),
+                               actions=[{"type": "build", "build_id": build_id, "pull_request": fields.get("pull_request"),
                                          "run_url": fields.get("run_url", build["run_url"]), "lines": did}])
                 if pull_request and title and post_ready:
                     project = ""
