@@ -209,3 +209,24 @@ The local validity window uses the measurement clock and lasts at most
 discard cached grants on restart, and withhold clearance on revocation,
 unmet dependencies or uncertainty. Never renew a grant by reading it.
 No network call runs under the journal lock. Live dispatch remains disabled.
+
+### Checking Windows GPU coverage
+
+On the paired machine, run `python scripts/check_research_gpu.py` once per
+observation in a fresh process. Compare a separately confirmed idle interval
+with normal desktop activity and known compute activity. Check the Lab and
+imaging run state independently. Never pause work to manufacture an idle
+reading. Lack of keyboard or mouse input cannot establish GPU idleness.
+
+The diagnostic brackets two Windows counter samples with NVIDIA readings.
+It resolves the single NVIDIA PCI address to a Windows adapter identifier
+after sampling because loading the CUDA driver can add a memory user.
+It compares users of dedicated or shared GPU memory with NVIDIA's compute
+list in both directions and counts distinct engines whose running time
+increased. The memory totals come from different counters at different
+instants and may differ. Only aggregate numbers appear in the output.
+
+An unknown result without counts means the check could not compare the
+samples. Even stable, matching counts cannot prove that Windows listed every
+process or engine. This diagnostic never reports clearance, runs on a timer,
+or sends observations to Studio. The companion and Lab gates are unchanged.
