@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 import threading
 import time
 
@@ -217,6 +218,23 @@ def archive(root, manifest, drive):
         result = drive.put(key + name, path, records[name]["id"])
         if result.get("sha256Checksum") != expected or int(result["size"]) != path.stat().st_size:
             raise Pause("corrupt")
+
+    # Exercise the same lookup and download as an owner recovering a file.
+    # Recheck remote metadata daily, but repeat the download only after repairs.
+    receipt = root / "restore-check.json"
+    sample = min(paths, key=lambda name: (records[name]["size"], name))
+    proof = dict(manifest=digest(recovery), role=sample, sha256=records[sample]["sha256"])
+    if not pending and regular(receipt):
+        try:
+            if json.loads(receipt.read_text()) == proof:
+                return
+        except ValueError:
+            pass
+    with TemporaryDirectory(dir=root) as folder:
+        recovered = restore(drive, track, manifest["run"], sample, Path(folder) / "sample")
+        if digest(recovered) != proof["sha256"]:
+            raise Pause("corrupt")
+    write_json(receipt, proof)
 
 
 def restore(drive, track, run, name, destination):

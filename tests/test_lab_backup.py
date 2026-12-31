@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from scripts import lab_backup as backup
 from scripts.research_artifacts import write_json
@@ -89,6 +89,34 @@ class Backup(TestCase):
         notice, = (self.parent / "backup-status").glob("*.json")
         self.assertIn("authorization", notice.read_text())
         self.assertNotIn("path", notice.read_text())
+
+    def test_verified_requires_real_download_then_reuses_receipt(self):
+        write_json(self.parent / "drive.json", {"enabled": True})
+        status = self.parent / "backup-status" / (self.manifest["run"] + ".json")
+        receipt = self.root / "restore-check.json"
+        original = self.drive.download
+
+        def damaged_file(obj, stream):
+            original(obj, stream)
+            if hasattr(stream, "name"):  # Damage the recovered file, not the in-memory manifest.
+                stream.write(b"damage")
+
+        with patch.object(backup, "authorized", return_value=self.drive):
+            with patch.object(self.drive, "download", side_effect=damaged_file):
+                backup.reconcile(self.parent)
+            self.assertIn("corrupt", status.read_text())
+            self.assertFalse(receipt.exists())
+            self.assertFalse(list(self.root.glob("*/sample")))
+            with patch.object(self.drive, "download", wraps=original) as download:
+                backup.reconcile(self.parent)
+                self.assertEqual(2, download.call_count)
+                self.assertIn("verified", status.read_text())
+                self.assertIn(backup.digest(self.model), receipt.read_text())
+                self.assertNotIn(backup.digest(self.model), status.read_text())
+                backup.reconcile(self.parent)
+                self.assertEqual(2, download.call_count)
+                self.assertEqual(3, len(self.drive.files))
+                self.assertEqual(b"synthetic weights", self.model.read_bytes())
 
     def test_private_destination(self):
         api = Mock()
