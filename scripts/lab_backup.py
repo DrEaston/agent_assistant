@@ -63,6 +63,24 @@ def outputs(root, manifest):
     if not out.is_dir() or not unlinked(root) or not unlinked(out):
         raise Pause("missing")
     rid = manifest["recipe"]
+    if rid in ("ask_hybrid_sweep", "ask_qlora_sweep", "ask_kiwi_cascade"):
+        from scripts.ask_deeter_bakeoff import private_cases
+        bundle = out / "synthetic.kiwi"
+        if bundle.exists():
+            if not regular(bundle) or bundle.stat().st_size > 4_000_000:
+                raise Pause("unsafe")
+            edition = private_cases.read(bundle)
+            source = Path(os.getenv("DIETER_KIWI_CASES", ""))
+            if (not edition.data["archive"] or source.suffix != ".kiwi" or not regular(source)
+                    or private_cases.read(source).digest != edition.digest):
+                raise Pause("unsafe")
+            # Re-serialize the validated edition, never upload arbitrary source bytes.
+            safe = root / "synthetic.kiwi"
+            if not safe.exists():
+                private_cases.write(safe, edition)
+            if not regular(safe) or digest(safe) != digest(source):
+                raise Pause("unsafe")
+            yield safe.name, safe
     if rid == "ask_qlora_sweep":
         for i in range(12):
             folder = out / f"adapter-{i:02d}"

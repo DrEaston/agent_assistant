@@ -184,7 +184,7 @@ def extend(edition, texts):
     data["archive"] = False
     seen = {cases.prompt_hash(r["prompt"]) for rows in edition.values() for r in rows}
     patterns = set()
-    for split in SPLITS[1:]:
+    for split in ("dev",):
         for row in edition[split]:
             if len(row["args"]) != 1 or row.get("local"):
                 continue

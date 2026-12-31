@@ -468,6 +468,21 @@ def _interpret_and_recommend(family, comparisons, failed_runs):
             if values:
                 lines.append(f"{RECIPE_META[rid]['short_title']} exact tool and input matches · " + ", ".join(values) + ".")
         hybrid, adapter, cascade = KIWI_SPLIT_RECIPES
+        # Fixed labels only. Never accept arbitrary writer, path or prompt strings.
+        writers = {1: "Codex", 2: "Qwen3-8B"}
+        for rid, scores in cards.items():
+            dev = scores.get("dev", {})
+            if rid not in KIWI_SPLIT_RECIPES or dev.get("training_writer") not in writers:
+                continue
+            counts = [f"training {int(dev.get('training_cases', 0))} ({writers[dev['training_writer']]})"]
+            for name in ("dev", "blind", "unseen"):
+                row = scores.get(name, {})
+                if row.get("case_writer") in writers:
+                    source = writers[row["case_writer"]]
+                    if row.get("local_questions"):
+                        source += f" and {int(row['local_questions'])} local Ask questions"
+                    counts.append(f"{name} {int(row.get('cases', 0))} ({source})")
+            lines.append(f"{RECIPE_META[rid]['short_title']} requests by writer · " + ", ".join(counts) + ".")
         for split, label in (("dev", "Development"), ("blind", "Blind"), ("unseen", "Unseen")):
             matches = []
             for rid in KIWI_SPLIT_RECIPES:
