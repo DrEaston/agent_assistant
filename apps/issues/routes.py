@@ -989,6 +989,19 @@ def _research_admin(request):
         raise HTTPException(403)
 
 
+@router.get("/research/{track}/sources/{kind}/{ref}")
+def research_source(request: Request, track: str, kind: str, ref: int):
+    _research_admin(request)
+    from core.chat import lab_notebooks as books, routes as chat_routes
+
+    family = books.canonical_family(track)
+    if family:
+        url = chat_routes.lab_notebooks().source(_user_id(), family, kind, ref)
+        if url:
+            return RedirectResponse(url, status_code=303)
+    raise HTTPException(404)
+
+
 @router.get("/research/{track}/notebook")
 @router.get("/research/{track}/notebook/notebook.md")
 def research_notebook(request: Request, track: str):

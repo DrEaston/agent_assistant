@@ -161,6 +161,13 @@
     {% endif %}
     {% endcall %}
 
+  {% if p.sources %}
+  {% call ui.section("Earlier work") %}
+    <div class="card stack">
+      {% for source in p.sources %}<a href="{{ source.url }}">{{ source.label }}</a>{% endfor %}
+    </div>
+  {% endcall %}
+  {% endif %}
     {% if p.attempts %}
     {% call ui.section("Run details") %}
     {% for attempt in p.attempts %}

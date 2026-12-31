@@ -116,6 +116,13 @@
       {% endfor %}
     </div>
   {% endcall %}
+  {% if overview.sources %}
+  {% call ui.section("Earlier work") %}
+    <div class="card stack">
+      {% for source in overview.sources %}<a href="{{ source.url }}">{{ source.label }}</a>{% endfor %}
+    </div>
+  {% endcall %}
+  {% endif %}
   {% call ui.section("Recommended next experiments") %}
     <ol class="stack">{% for rec in overview.recommendations %}<li>{{ rec }}</li>
       {% else %}<li>Check the latest run in <a href="/lab">Lab</a> before starting another experiment.</li>{% endfor %}

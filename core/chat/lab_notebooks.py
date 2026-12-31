@@ -22,7 +22,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from . import lab_trials
+from . import lab_sources, lab_trials
 from .lab_recipes import CALCIUM, CAMPAIGNS, FAMILIES, KIWI, RECIPES, RULES, recipe
 from .lab_scoring import KIWI_SPLIT_RECIPES, champion, clean_scorecard
 
@@ -512,6 +512,10 @@ def render_markdown(payload: dict) -> str:
             "",
         ])
 
+    if payload["sources"]:
+        lines.append("## Earlier work")
+        for source in payload["sources"]:
+            lines.append(f"- [{source['label']}]({source['url']})")
     lines.append("## Hypotheses")
     for item in payload["hypotheses"]:
         lines.append(f"- {item}")
@@ -612,6 +616,7 @@ class LabNotebookStore:
             conn = self.db.connect()
             if not self._ready:
                 conn.execute(NOTEBOOK_SCHEMA)
+                conn.execute(lab_sources.SCHEMA)
                 self.db._commit()
                 self._ready = True
             return conn
@@ -664,6 +669,10 @@ class LabNotebookStore:
                         content_markdown=render_markdown(payload),
                         **{k: payload[k] for k in ("project_id", "family", "slug", "title", "status",
                                                   "status_label", "status_tone", "updated_when", "updated_at")})
+
+    def source(self, owner, family, kind, ref):
+        with self.lock:
+            return lab_sources.destination(self._conn(), owner, family, kind, ref)
 
     def current_books(self, owner, families=None):
         return [book for family in (TRACKS if families is None else families)
@@ -917,6 +926,7 @@ class LabNotebookStore:
             "hypotheses": list(meta["hypotheses"]),
             "methodology": list(meta["methodology"]),
             "comparisons": comparisons,
+            "sources": list(lab_sources.links(conn, owner, family, TRACKS[family])),
             "description": meta["description"],
             "results": _headline(family, champions, comparisons),
             "charts": charts,
@@ -956,6 +966,7 @@ class LabNotebookStore:
                     payload["status"], json.dumps(payload), markdown, now, now,
                 ),
             )
+            lab_sources.index(conn, owner, family)
             self._link_project(conn, owner, payload)
             self.db._commit()
             return self.get(owner, payload["project_id"], payload["slug"])
