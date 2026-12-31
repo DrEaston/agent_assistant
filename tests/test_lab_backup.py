@@ -130,6 +130,47 @@ class Backup(TestCase):
             with self.assertRaises(backup.Pause):
                 backup.private(item | change)
 
+    def test_local_setup_uses_google_only_and_requires_confirmation(self):
+        path = self.parent / "desktop.json"
+        write_json(path, {"installed": dict(client_id="fake.apps.googleusercontent.com", client_secret="test",
+                                            token_uri="https://example.invalid", auth_uri="https://example.invalid")})
+        flow, build = Mock(), Mock()
+        credentials = flow.from_client_config.return_value.run_local_server.return_value
+        credentials.granted_scopes = [backup.SCOPE]
+        credentials.to_json.return_value = "{}"
+        api = build.return_value
+        api.about.return_value.get.return_value.execute.return_value = dict(
+            user=dict(emailAddress="owner"), storageQuota=dict(limit=100, usage=10))
+        api.files.return_value.get.return_value.execute.return_value = dict(
+            id="root", ownedByMe=True, shared=False, trashed=False, permissions=[dict(type="user", role="owner")])
+        settings = self.parent / "drive.json"
+        token = self.parent / "drive-credentials.json"
+        with patch.object(backup, "choose_client", return_value=None), patch("builtins.print"):
+            backup.connect_drive(self.parent, None, flow, build)
+        flow.from_client_config.assert_not_called()
+        with patch.object(backup, "choose_client", return_value=path), patch("builtins.print"):
+            with patch("builtins.input", side_effect=["owner", "no"]):
+                backup.connect_drive(self.parent, None, flow, build)
+            self.assertFalse(settings.exists() or token.exists())
+            config = flow.from_client_config.call_args.args[0]["installed"]
+            self.assertEqual(config["token_uri"], "https://oauth2.googleapis.com/token")
+            self.assertEqual(config["auth_uri"], "https://accounts.google.com/o/oauth2/v2/auth")
+            self.assertEqual(flow.from_client_config.call_args.kwargs["scopes"], [backup.SCOPE])
+            with patch("builtins.input", side_effect=["owner", "ENABLE"]):
+                backup.connect_drive(self.parent, path, flow, build)
+            self.assertTrue(settings.exists() and token.exists())
+            api.files.return_value.create.assert_not_called()
+            with self.assertRaises(SystemExit):
+                backup.connect_drive(self.parent, path, flow, build)
+
+    def test_wrong_client_type_stops_before_browser_sign_in(self):
+        path = self.parent / "web.json"
+        write_json(path, {"web": {}})
+        flow = Mock()
+        with self.assertRaises(SystemExit):
+            backup.connect_drive(self.parent, path, flow, Mock())
+        flow.from_client_config.assert_not_called()
+
     def test_linked_checkpoint_is_skipped(self):
         self.model.unlink()
         self.model.hardlink_to(self.root / "out/inputs.tif")

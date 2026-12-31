@@ -326,12 +326,70 @@ def schedule(runner):
             _LOCK.release()
     threading.Thread(target=work, daemon=True).start()
 
+
+def choose_client():
+    from tkinter import Tk, filedialog
+    window = Tk()
+    window.withdraw()
+    try:
+        selected = filedialog.askopenfilename(
+            parent=window, title="Choose your Google Desktop app client file",
+            filetypes=[("Google client file", "*.json")])
+        return Path(selected) if selected else None
+    finally:
+        window.destroy()
+
+
+def desktop_client(path):
+    """Only accept a local Google Desktop app file. Never follow supplied service URLs."""
+    if (not regular(path) or path.stat().st_size > 65536
+            or any((p / ".git").exists() for p in path.resolve().parents)):
+        raise Pause("unsafe")
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    config = data.get("installed") if isinstance(data, dict) else None
+    if (not isinstance(config, dict) or "web" in data
+            or not re.fullmatch(r"[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", str(config.get("client_id")))
+            or not isinstance(config.get("client_secret"), str) or not config["client_secret"]):
+        raise SystemExit("Choose the original JSON file for a Google Desktop app, kept outside Git.")
+    return {"installed": dict(client_id=config["client_id"], client_secret=config["client_secret"],
+                              auth_uri="https://accounts.google.com/o/oauth2/v2/auth",
+                              token_uri="https://oauth2.googleapis.com/token")}
+
+
+def connect_drive(state, path, flow_class, build):
+    if any((state / name).exists() for name in ("drive.json", "drive-credentials.json")):
+        raise SystemExit("A Drive setup already exists. Run the check command before reconnecting.")
+    path = path or choose_client()
+    if not path:
+        print("Cancelled. Backups remain off.")
+        return
+    config = desktop_client(path)
+    email = input("Intended private Google account email: ").strip()
+    if not email:
+        return
+    flow = flow_class.from_client_config(config, scopes=[SCOPE], autogenerate_code_verifier=True)
+    credentials = flow.run_local_server(
+        host="127.0.0.1", port=0, prompt="consent", access_type="offline", timeout_seconds=300,
+        authorization_prompt_message="Finish signing in with Google in your browser.")
+    if not credentials.refresh_token or set(credentials.granted_scopes or credentials.scopes) != {SCOPE}:
+        raise Pause("authorization")
+    client = Drive(build("drive", "v3", credentials=credentials, cache_discovery=False), email)
+    print(f"Private account checked. {client.available():,} bytes available.")
+    if input("Enable private Lab backups to this account? Type ENABLE: ") != "ENABLE":
+        print("Cancelled. Backups remain off.")
+        return
+    with (state / "drive-credentials.json").open("x", encoding="utf8") as token:
+        token.write(credentials.to_json())
+    write_json(state / "drive.json", dict(enabled=True, account=email))
+    print("Private backups enabled. Lab will check eligible runs automatically.")
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     connect = sub.add_parser("connect", help="Authorize the intended account on this workstation")
-    connect.add_argument("client", type=Path, help="Existing desktop OAuth client file outside Git")
+    connect.add_argument("client", type=Path, nargs="?", help="Google Desktop app JSON file, or choose interactively")
     sub.add_parser("check", help="Verify account, privacy and available space without uploading")
     recover = sub.add_parser("restore", help="Recover one file to a new folder")
     for arg in ("track", "run", "name", "destination"):
@@ -339,24 +397,13 @@ def main():
     args = parser.parse_args()
     state = outside_git(Path(os.getenv("LOCALAPPDATA") or Path.home()) / "Dieter" / "lab-state")
     if args.action == "connect":
-        from google_auth_oauthlib.flow import InstalledAppFlow
-        from googleapiclient.discovery import build
-        client = args.client.resolve(strict=True)
-        if (not regular(args.client) or any((p / ".git").exists() for p in client.parents)
-                or (state / "drive.json").exists() or (state / "drive-credentials.json").exists()):
-            raise Pause("unsafe")
-        email = input("Intended private Google account email: ").strip()
-        flow = InstalledAppFlow.from_client_secrets_file(str(client), scopes=[SCOPE])
-        credentials = flow.run_local_server(host="127.0.0.1", port=0, prompt="consent", access_type="offline")
-        if not credentials.refresh_token or set(credentials.granted_scopes or credentials.scopes) != {SCOPE}:
-            raise Pause("authorization")
-        client = Drive(build("drive", "v3", credentials=credentials, cache_discovery=False), email)
-        print(f"Private account checked. {client.available():,} bytes available.")
-        if input("Enable private Lab backups to this account? Type ENABLE: ") != "ENABLE":
-            return
-        with (state / "drive-credentials.json").open("x", encoding="utf8") as token:
-            token.write(credentials.to_json())
-        write_json(state / "drive.json", dict(enabled=True, account=email))
+        try:
+            from google_auth_oauthlib.flow import InstalledAppFlow
+            from googleapiclient.discovery import build
+        except ImportError:
+            raise SystemExit("Install the optional Drive packages first. Run "
+                             "python -m pip install --user google-api-python-client google-auth-oauthlib") from None
+        connect_drive(state, args.client, InstalledAppFlow, build)
     elif args.action == "check":
         print(f"Private account checked. {authorized(state).available():,} bytes available.")
     else:

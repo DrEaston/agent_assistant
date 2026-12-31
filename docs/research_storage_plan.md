@@ -192,18 +192,41 @@ the optional Python packages `google-api-python-client` and
 `google-auth-oauthlib` in the companion environment. Keep all authorization
 files in the private user profile, outside Git. Never send them to Studio.
 
-1. From the installed Lab runtime, run
-   `python -m scripts.lab_backup connect <private-desktop-client-file>` interactively.
-   Enter the intended account locally. Review the Google consent page. The helper
-   requests only `drive.file`, verifies the account and My Drive root and shows
-   available bytes before offering to enable transfers. Cancel to leave them off.
-   Run `python -m scripts.lab_backup check` for a read-only check.
-2. After each terminal run and daily while the companion is running, it checks
+### Connect Google Drive on Bertha
+
+1. Have the original JSON file for an existing [Google Desktop app](https://developers.google.com/identity/protocols/oauth2/native-app)
+   ready in a private folder outside Git. If you don't have it, leave backups off.
+   Never paste the file or a sign-in code into chat.
+2. When Lab is idle, click **Update Lab** in the workers window. Wait for
+   **Lab updated. Companion started.** Open PowerShell and run these lines
+   one at a time. Stop if a command fails.
+
+   ```powershell
+   Set-Location -LiteralPath "$env:USERPROFILE\Deeter\companion\lab-v2"
+   python -m pip install --user google-api-python-client google-auth-oauthlib
+   python -m scripts.lab_backup connect
+   ```
+
+3. Choose the file in the picker. Enter the intended private account email
+   locally and review Google's consent page. The helper requests only
+   [file access for this app](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
+   (`drive.file`). It checks the account and My Drive root, then shows free
+   space. Type `ENABLE` only if this is the intended account. Cancel to leave
+   transfers off. Run `python -m scripts.lab_backup check` for a read-only check.
+
+### Find and recover a file
+
+1. After each terminal run and daily while the companion is running, it checks
    locally bound runs and writes private My Drive files named
    `Dieter <track> <run> <role>`. Search for the notebook lookup key to find
    `manifest.json`. The manifest contains file roles, sizes, SHA-256 checksums
    and private references. The original Lab files stay in place. Unknown older
    directories without proof of their Lab ID remain untouched.
+2. Before showing **Verified**, Lab retrieves the manifest and restores the
+   smallest archived file to a temporary folder. It checks the file against
+   the original checksum, removes the temporary copy and keeps a local receipt.
+   Daily checks still inspect all remote sizes and checksums. A repair repeats
+   the restore check.
 3. Use the role in that manifest with
    `python -m scripts.lab_backup restore <track> <run> <role> <new-folder>`.
    A failed check leaves any partial download separate from working files.
