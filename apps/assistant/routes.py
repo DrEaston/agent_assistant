@@ -487,18 +487,20 @@ def _project_photos(project_id):
     return []
 
 
+def _notebook_scope(request):
+    from core.ui import is_pilot_scope
+    user = getattr(request.state, "current_user", None)
+    if is_pilot_scope() or (user and dict(user).get("role") != "admin"):
+        raise HTTPException(403)
+
+
 def _project_notebooks(project_id):
     owner = get_current_user_id()
     if not owner:
         return []
     try:
-        from core.chat.lab_notebooks import LabNotebookStore, families_for_project
-
-        store = LabNotebookStore(_db())
-        fams = families_for_project(project_id)
-        if fams:
-            store.ensure_synced(owner, families=fams)
-        return store.list_for_project(owner, project_id)
+        from core.chat.lab_notebooks import LabNotebookStore
+        return LabNotebookStore(_db()).project_books(owner, project_id)
     except Exception as exc:
         print(f"Warning: couldn't load research notebooks for project {project_id}: {exc!r}")
         return []
@@ -540,6 +542,7 @@ def project_detail(request: Request, project_id: int):
 
 @router.get("/projects/{project_id}/notebooks")
 def project_notebooks_index(request: Request, project_id: int):
+    _notebook_scope(request)
     project = dict_from_row(_db().get_project_by_id(project_id))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -553,6 +556,7 @@ def project_notebooks_index(request: Request, project_id: int):
 
 @router.get("/projects/{project_id}/notebooks/{slug}")
 def project_notebook_detail(request: Request, project_id: int, slug: str):
+    _notebook_scope(request)
     project = dict_from_row(_db().get_project_by_id(project_id))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -560,20 +564,12 @@ def project_notebook_detail(request: Request, project_id: int, slug: str):
     notebook = next((nb for nb in notebooks if nb["slug"] == slug), None)
     if not notebook:
         raise HTTPException(status_code=404, detail="Research notebook not found")
-    from core.chat.lab_notebooks import TRACKS, build_test_index
-    from core.ui import is_pilot_scope
-
-    user = getattr(request.state, "current_user", None)
-    if user and user.get("role") == "admin" and not is_pilot_scope() and notebook["family"] in TRACKS:
-        notebook["track"] = TRACKS[notebook["family"]]
-        notebook["tests"] = build_test_index(notebook["payload"])
-    return pages.research_notebook_page(
-        project=project, notebook=notebook, notebooks=notebooks, done=request.query_params.get("done", "")
-    )
+    return RedirectResponse(notebook["url"], status_code=303)
 
 
 @router.get("/projects/{project_id}/notebooks/{slug}/notebook.md")
-def project_notebook_download(project_id: int, slug: str):
+def project_notebook_download(request: Request, project_id: int, slug: str):
+    _notebook_scope(request)
     project = dict_from_row(_db().get_project_by_id(project_id))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -581,22 +577,20 @@ def project_notebook_download(project_id: int, slug: str):
     notebook = next((nb for nb in notebooks if nb["slug"] == slug), None)
     if not notebook:
         raise HTTPException(status_code=404, detail="Research notebook not found")
-    safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", slug).strip("-") or "notebook"
-    return PlainTextResponse(
-        notebook["content_markdown"],
-        media_type="text/markdown; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{safe_slug}.md"'},
-    )
+    return RedirectResponse(notebook["url"] + "/notebook.md", status_code=303)
 
 
 @router.post("/projects/{project_id}/notebooks/sync")
-def project_notebooks_sync(project_id: int):
+def project_notebooks_sync(request: Request, project_id: int):
+    _notebook_scope(request)
     project = dict_from_row(_db().get_project_by_id(project_id))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     owner = get_current_user_id()
     from core.chat.lab_notebooks import LabNotebookStore, families_for_project
 
+    if not owner or project.get("user_id") != owner:
+        raise HTTPException(404)
     fams = families_for_project(project_id)
     updated = LabNotebookStore(_db()).sync_all(owner, families=fams) if (owner and fams) else []
     if updated:

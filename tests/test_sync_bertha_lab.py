@@ -101,7 +101,7 @@ class SyncScript(unittest.TestCase):
         self.original = b"\xef\xbb\xbf# local\r\nPINNED = {'old': 'hash'}  # keep {}\r\nprint(PINNED)\r\n"
         self.launcher.write_bytes(self.original)
         self.modules = ["core/chat/lab_recipes.py", "core/chat/lab_scoring.py", "core/chat/lab_crash.py",
-                        "scripts/research_probe.py"]
+                        "core/chat/lab_trials.py", "scripts/lab_evidence.py", "scripts/lab_backup.py", "scripts/research_probe.py"]
         for package in PACKAGES:
             self.modules.extend(f"{package}/{name}" for name in ("run_bakeoff.py", "models.py"))
         for relative in self.modules:
@@ -162,6 +162,17 @@ class SyncScript(unittest.TestCase):
         self.assertEqual("upstream", (self.lab / "core/chat/lab_crash.py").read_text())
         backup, = self.root.glob("backup-before-sync-*")
         self.assertEqual(legacy, (backup / "lab-v2/scripts/lab_runner.py").read_text())
+
+    def test_upgrade_evidence_keeps_custom_gate_and_records_verified_revision(self):
+        runner = self.lab / "scripts/lab_runner.py"
+        current = (ROOT / "scripts/lab_runner.py").read_text(encoding="utf8").replace("gpu_free(sample)", "custom_gate(sample)")
+        legacy = current.replace(" or lab_evidence.outgoing(self)", "")
+        legacy = "".join(line for line in legacy.splitlines(True) if "lab_evidence" not in line)
+        runner.write_bytes(legacy.encode())
+        self.assertIn("TASK START", self.sync("-OnlyIfChanged"))
+        self.assertEqual(current, runner.read_text(encoding="utf8"))
+        self.assertEqual("b" * 40, (self.lab / "lab-revision.txt").read_text())
+        self.assertIn("No Lab changes", self.sync("-OnlyIfChanged"))
 
     def test_unrecognized_runner_stays_untouched(self):
         runner = self.lab / "scripts/lab_runner.py"

@@ -741,8 +741,7 @@ def lab_view(owner, *, monitor_only=False):
         return status
     nb_store = lab_notebooks()
     try:
-        nb_store.ensure_synced(owner)
-        notebooks = {nb["family"]: nb for nb in nb_store.list_for_user(owner)}
+        notebooks = {nb["family"]: nb for nb in nb_store.current_books(owner)}
     except Exception:
         notebooks = {}
     return {**store.model_status(owner), **status, "cards": store.latest_cards(owner),
@@ -759,15 +758,28 @@ def _lab_exchange(identity, body):
         return {}
     store = lab_store()
     events = body.get("lab")
+    trial_ack = backup_ack = None
     for event in (events if isinstance(events, list) else [])[:8]:
-        store.report(owner, event)
+        if isinstance(event, dict) and set(event) == {"trials"}:
+            if body.get("lab_version") == 2 and not trial_ack:
+                trial_ack = store.receive_trials(owner, event["trials"])
+        elif isinstance(event, dict) and set(event) == {"backup"}:
+            if body.get("lab_version") == 2 and not backup_ack:
+                backup_ack = store.receive_backup(owner, event["backup"])
+        else:
+            store.report(owner, event)
     capable = body.get("lab_version") == 2
     _lab_versions[owner, identity["worker_id"]] = 2 if capable else 1
     directive = store.directive(owner, capable=capable)
     if capable:
         directive["version"] = 2
         if isinstance(events, list) and events and isinstance(events[0], dict):
-            directive["ack"] = events[0].get("run")
+            if "run" in events[0]:
+                directive["ack"] = events[0]["run"]
+        if backup_ack:
+            directive["backup_ack"] = backup_ack
+        if trial_ack:
+            directive["trial_ack"] = trial_ack
     return {"lab": directive} if directive else {}
 
 

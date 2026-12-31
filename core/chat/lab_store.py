@@ -72,7 +72,10 @@ class LabStore:
         with self.lock:
             conn = self.db.connect()
             if not self._ready:
+                from . import lab_trials
                 conn.execute(SCHEMA)
+                for statement in lab_trials.SCHEMA:
+                    conn.execute(statement)
                 columns = {r[1] for r in conn.execute("PRAGMA table_info(lab_runs)")}
                 for name, kind in (("version", "TEXT NOT NULL DEFAULT ''"), ("campaign_id", "TEXT"),
                                    ("retry_at", "REAL DEFAULT 0"), ("pending_note", "TEXT"),
@@ -358,6 +361,25 @@ class LabStore:
         if status == "completed":
             self._promote_next(conn, owner, now)
         return status == "completed"
+
+    def receive_backup(self, owner, data):
+        from .lab_trials import receipt, valid_backup
+        if not valid_backup(data):
+            return None
+        with self._write() as conn:
+            if not conn.execute("SELECT 1 FROM lab_runs WHERE user_id=? AND id=? AND version=? "
+                                "AND state IN ('completed','failed','stopped')",
+                                (owner, data["run"], data["version"])).fetchone():
+                return None
+            conn.execute("INSERT INTO lab_backup_status VALUES(?,?,?,?) ON CONFLICT(user_id, run) DO UPDATE SET "
+                         "status=excluded.status, shortfall=excluded.shortfall",
+                         (owner, data["run"], data["status"], data["shortfall"]))
+            return receipt(data)
+
+    def receive_trials(self, user_id, batch):
+        from .lab_trials import receive
+        with self._write() as conn:
+            return receive(conn, user_id, batch)
 
     def report(self, user_id, event):
         if not isinstance(event, dict):

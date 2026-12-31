@@ -3,6 +3,18 @@
 {% set heading = test.short_title if test else overview.short_title if overview else "Research" %}
 {% block title %}{{ heading }} · Lab notebooks{% endblock %}
 
+{% macro introduction(track) %}
+  <p>{{ track.description }}</p>
+  <div class="row">
+    {% for result in track.results %}
+      <a href="{{ result.url }}">{{ result.text }}</a>
+    {% else %}
+      <span class="muted">No comparable score yet.</span>
+    {% endfor %}
+  </div>
+  <a class="button" href="{{ track.notebook_url }}">Full notebook</a>
+{% endmacro %}
+
 {% macro champions(track) %}
   {% for winner in track.champions %}
     <div class="row spread">
@@ -65,6 +77,7 @@
     <section class="card stack">
       <h2><a href="{{ track.url }}">{{ track.short_title }}</a></h2>
       <div class="row spread">{{ ui.tag(track.status_label, track.status_tone) }}{{ counts(track) }}</div>
+      {{ introduction(track) }}
       <h3>Champions</h3>
       {{ champions(track) }}
       <h3>Tests</h3>
@@ -83,7 +96,9 @@
   {% call ui.section("Leading results") %}
     <div class="card stack">
       <div class="row spread">{{ ui.tag(overview.status_label, overview.status_tone) }}{{ counts(overview) }}</div>
+      {{ introduction(overview) }}
       {{ champions(overview) }}
+      {% for line in overview.interpretation %}<p>{{ line }}</p>{% endfor %}
     </div>
   {% endcall %}
   {% call ui.section("Tests") %}
@@ -101,6 +116,13 @@
       {% endfor %}
     </div>
   {% endcall %}
+  {% if overview.sources %}
+  {% call ui.section("Earlier work") %}
+    <div class="card stack">
+      {% for source in overview.sources %}<a href="{{ source.url }}">{{ source.label }}</a>{% endfor %}
+    </div>
+  {% endcall %}
+  {% endif %}
   {% call ui.section("Recommended next experiments") %}
     <ol class="stack">{% for rec in overview.recommendations %}<li>{{ rec }}</li>
       {% else %}<li>Check the latest run in <a href="/lab">Lab</a> before starting another experiment.</li>{% endfor %}

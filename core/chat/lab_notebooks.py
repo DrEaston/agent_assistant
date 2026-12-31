@@ -16,12 +16,14 @@ Private recordings, local file paths, prompts, and raw data stay on Bertha.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+from . import lab_sources, lab_trials
 from .lab_recipes import CALCIUM, CAMPAIGNS, FAMILIES, KIWI, RECIPES, RULES, recipe
 from .lab_scoring import KIWI_SPLIT_RECIPES, champion, clean_scorecard
 
@@ -48,6 +50,8 @@ FAMILY_META = {
     "calcium": {
         "title": "Calcium Imaging Denoiser Research Notebook",
         "short_title": "Calcium Imaging Denoisers",
+        "description": ("Can we remove noise from calcium movies without hiding real activity or inventing spikes? "
+                        "We calibrate detection, test simulated signals and real recordings, then vary how many neighboring frames each model sees."),
         "hypotheses": [
             "Self-supervised spatiotemporal denoisers (SUPPORT 3D blind-spot U-Net and ConvAttn) can improve dF/F SNR on noisy calcium fluorescence movies over simple temporal Mean4/Median4 baselines without distorting spike timing or creating false activity in quiet regions.",
             "Expanding temporal context (k=4, 8, 16 frames) may improve noise suppression only if transient calcium rise/decay dynamics remain preserved without temporal oversmoothing.",
@@ -55,7 +59,7 @@ FAMILY_META = {
         "methodology": [
             "Four-stage fixed allowlisted Lab ladder on Bertha's local RTX 3090: (1) unsupervised threshold calibration on local P4 recording, (2) CUDA synthetic ground-truth bake-off, (3) real P4 recording CUDA bake-off with matched train/test time blocks, and (4) temporal context sweep (k=2, 4, 8, 16 with a matched 16-frame split gap).",
             "Primary selection metric: higher dF/F SNR gain (dff_snr_gain). Biological guardrails forbid drops in AR(1) spike correlation or increases in absolute peak shift or silent-region false activity rate relative to the matched baseline.",
-            "Privacy boundary: raw TIFF recordings, ROI traces, and model checkpoints stay strictly local on Bertha; only allowlisted numeric scorecards leave the workstation.",
+            "Raw recordings and traces stay local. Dieter receives numeric evidence. Private checkpoint backups require separate authorization.",
         ],
         "limitations": [
             "Real P4 recording metrics evaluate unlabeled candidate tiles (150 active tiles, 30 quiet controls) ranked by intensity variation rather than paired ground-truth electrophysiology.",
@@ -71,6 +75,8 @@ FAMILY_META = {
     "ask": {
         "title": "Ask Deeter / Kiwi Tool-Router Research Notebook",
         "short_title": "Kiwi Tool Routers",
+        "description": ("Can a local model choose the right tool and inputs without reading or changing anything it shouldn’t? "
+                        "We compare keyword matching, a GPU model, a hybrid router and a trained adapter on separate sets of requests."),
         "hypotheses": [
             "A local GPU LLM router (Choice A) or a two-stage fast lexical/embedding router paired with a QLoRA specialist (Choice B) can beat the plain lexical keyword baseline on exact tool + argument accuracy (args) while keeping unwanted writes at zero.",
             "Paired permission-contrast QLoRA training can teach small local models to clarify reliably on denied permissions and ambiguous write requests with low latency.",
@@ -78,7 +84,7 @@ FAMILY_META = {
         "methodology": [
             "Four-stage fixed allowlisted Lab ladder on Bertha: (1) CPU lexical floor check on synthetic catalog prompts, (2) local GPU bake-off comparing Baseline, Choice A (constrained GPU LLM), and Choice B (two-stage hybrid), (3) CPU hybrid threshold sweep across frozen disjoint dev/blind/unseen splits, and (4) 12-configuration QLoRA adapter sweep.",
             "Primary selection metric: higher exact tool + argument accuracy (args) on the development split, with zero unwanted writes and non-regressing unwanted reads and invalid-output rates. Blind and unseen transfer splits are reported separately without tuning on them.",
-            "Privacy boundary: all local prompts, model weights, GGUF files, and fine-tuned adapters remain on Bertha; only numeric summary scorecards are synced to Deeter.",
+            "Prompts and base models stay local. Dieter receives numeric evidence. Private adapter backups require separate authorization.",
         ],
         "limitations": [
             "The CPU floor check covers only 16 synthetic requests across a small fixed tool catalog; it establishes a plumbing and lexical floor, not real-world routing savings.",
@@ -184,6 +190,8 @@ def _attempt(row, card):
                 key=lambda s: s["value"], default=None)
     timestamp = row.get("finished_at") or row.get("started_at") or row["created_at"]
     return dict(recipe=rid, run_id=row["id"], state=row["state"], when=_when(timestamp),
+                campaign_id=row.get("campaign_id"), retry_of=row.get("retry_of"),
+                fix_report_id=row.get("fix_report_id"),
                 timestamp=timestamp, lab_url=f"/lab#run-{row['id']}", score=score)
 
 
@@ -196,18 +204,9 @@ def track_view(family, notebook, recent, selected=None):
               and family_for_recipe(r["recipe"]) == family]
     payload["attempts"] = active + payload.get("attempts", [])
     payload["tests"] = build_test_index(payload, selected=selected)
-    # Only recommend retries for outstanding failures, never for a recovered attempt.
-    payload["recommendations"] = [
-        f"Check the failure log for {t['short_title']} before retrying."
-        for t in payload["tests"] if t["status"] == "Failed"
-    ]
-    next_test = next((t for t in payload["tests"] if t["status"] == "Not run"), None)
-    if next_test:
-        payload["recommendations"].append(f"Run {next_test['short_title']} in Lab. {next_test['summary']}")
-    if not payload["recommendations"]:
-        payload["recommendations"] = [t["follow_up"] for t in payload["tests"] if t["completed_count"]][-2:]
     payload["url"] = "/research/" + TRACKS[family]
-    payload["download"] = notebook["url"] + "/notebook.md" if notebook else None
+    payload["notebook_url"] = payload["url"] + "/notebook"
+    payload["download"] = payload["notebook_url"] + "/notebook.md"
     return payload
 
 
@@ -261,6 +260,10 @@ def build_test_detail(payload, recipe_id):
     return dict(**test, comparison=comparison, charts=_build_charts(family, [comparison]) if comparison else [],
                 interpretation=takeaway, previous_runs=completed[1:], failed_runs=failures,
                 latest_failure=latest_failure)
+
+
+def notebook_url(family):
+    return f"/research/{TRACKS[family]}/notebook"
 
 
 def notebook_slug(family: str) -> str:
@@ -343,21 +346,7 @@ def _build_charts(family: str, comparisons: list[dict]) -> list[dict]:
     """Build ui.bar_chart-compatible chart specs from completed comparison tables."""
     meta = FAMILY_META.get(family, {})
     chart_specs = meta.get("chart_metrics") or ()
-    # Pick the richest completed trained comparison first (prefer sweep or real recording over synthetic/floor).
-    priority = {
-        "calcium_context_sweep": 4,
-        "calcium_loss_sweep": 4,
-        "calcium_p4_cuda": 3,
-        "calcium_synthetic_cuda": 2,
-        "calcium_eval_calibrate": 1,
-        "ask_qlora_sweep": 4,
-        "ask_kiwi_cascade": 4,
-        "ask_hybrid_sweep": 3,
-        "ask_architecture_ablation": 3,
-        "ask_gpu_bakeoff": 2,
-        "ask_cpu_floor": 1,
-    }
-    ordered = sorted(comparisons, key=lambda c: (priority.get(c["recipe"], 0), c.get("finished_at") or 0), reverse=True)
+    ordered = sorted(comparisons, key=lambda c: c.get("finished_at") or 0, reverse=True)
     charts = []
     for metric_key, chart_title, unit in chart_specs:
         chosen = None
@@ -365,6 +354,8 @@ def _build_charts(family: str, comparisons: list[dict]) -> list[dict]:
             bars = []
             for row in comp["rows"]:
                 val = row["metrics"].get(metric_key)
+                if metric_key == "ask-R" and val is None:
+                    val = row["metrics"].get("clarify_recall")
                 if type(val) in (int, float):
                     bars.append({
                         "label": row["model"],
@@ -392,156 +383,117 @@ def _build_charts(family: str, comparisons: list[dict]) -> list[dict]:
     return charts
 
 
-def _interpret_and_recommend(
-    family: str,
-    comparisons: list[dict],
-    failed_runs: list[dict],
-    champions: list[dict],
-    status: str,
-) -> tuple[list[str], list[str]]:
-    """Derive grounded scientific interpretation and next experiments from actual results."""
-    interp = []
-    recs = []
-    by_recipe = {}
+def _headline(family, champions, comparisons):
+    """Keep selection separate from held-out observations and unlike split gaps."""
+    results = []
+    for ch in champions:
+        label = RECIPE_META[ch["recipe"]]["short_title"]
+        score = (f"{ch['score']:.1%} exact tool and input matches on development cases"
+                 if family == "ask" else f"{ch['row']} · dF/F SNR gain {ch['score']:.4g} ({ch['window']})")
+        results.append(dict(text=f"Best eligible · {label} · {score}", url=f"/lab#run-{ch['run']}"))
+    if family == "ask":
+        # Show held-out measurements alongside the eligible development winner.
+        # Ties remain visible and never affect champion selection.
+        blind = [(row["metrics"]["args"], comp) for comp in comparisons if comp["recipe"] in KIWI_SPLIT_RECIPES
+                 for row in comp["rows"] if row["model"] == "blind" and "args" in row["metrics"]]
+        if blind:
+            high = max(value for value, _ in blind)
+            for value, comp in blind:
+                if value == high:
+                    name = RECIPE_META[comp["recipe"]]["short_title"]
+                    results.append(dict(text=f"Observed on blind cases · {name} · {value:.1%} exact tool and input matches",
+                                        url=comp["lab_url"]))
+    if results:
+        return results
     for comp in comparisons:
-        prev = by_recipe.get(comp["recipe"])
-        if not prev or (comp.get("finished_at") or 0) >= (prev.get("finished_at") or 0):
-            by_recipe[comp["recipe"]] = comp
+        rid = comp["recipe"]
+        metric = RULES[family]["metric"]
+        candidates = [r for r in comp["rows"] if metric in r["metrics"]]
+        if rid in KIWI_SPLIT_RECIPES:
+            candidates = sorted(candidates, key=lambda r: ("dev", "blind", "unseen").index(r["model"]))[:1]
+        if candidates:
+            top = max(candidates, key=lambda r: r["metrics"][metric])
+            value = top["metrics"][metric]
+            score = f"{value:.1%} exact tool and input matches" if family == "ask" else f"dF/F SNR gain {value:.4g}"
+            scope = {"calcium_p4_cuda": "gap-2", "calcium_context_sweep": "gap-16"}.get(rid, "")
+            label = "Reference" if rid == "ask_cpu_floor" else "Observed"
+            name = RECIPE_META[rid]["short_title"]
+            return [dict(text=f"{label} · {name} {scope} · {top['model']} · {score}", url=comp["lab_url"])]
+    return []
 
-    if family == "calcium":
-        if "calcium_eval_calibrate" in by_recipe:
-            cal = by_recipe["calcium_eval_calibrate"]
-            raw_row = next((r for r in cal["rows"] if r["model"] == "Raw"), None)
-            if raw_row:
-                m = raw_row["metrics"]
-                interp.append(
-                    f"Calibration on the local P4 recording flagged {_fmt_num(m.get('active_cells'))}/"
-                    f"{_fmt_num(m.get('cells'))} candidate tiles and {_fmt_num(m.get('false_activity_rate'))} "
-                    f"false activity on silent controls (threshold {_fmt_num(m.get('threshold'))})."
-                )
-        if "calcium_synthetic_cuda" in by_recipe:
-            syn = by_recipe["calcium_synthetic_cuda"]
-            rows = {r["model"]: r["metrics"] for r in syn["rows"]}
-            sup, conv, med = rows.get("SUPPORT"), rows.get("ConvAttn"), rows.get("Median4")
-            if sup and conv and med:
-                interp.append(
-                    f"On synthetic CUDA ground truth, SUPPORT achieved dF/F SNR gain {_fmt_num(sup.get('dff_snr_gain'))} "
-                    f"(amplitude ratio {_fmt_num(sup.get('amplitude_ratio'))}, peak shift {_fmt_num(sup.get('abs_peak_shift'))}f) "
-                    f"and ConvAttn achieved {_fmt_num(conv.get('dff_snr_gain'))} (amplitude ratio "
-                    f"{_fmt_num(conv.get('amplitude_ratio'))}), both exceeding Median4 ({_fmt_num(med.get('dff_snr_gain'))})."
-                )
-        if "calcium_p4_cuda" in by_recipe:
-            p4 = by_recipe["calcium_p4_cuda"]
-            rows = {r["model"]: r["metrics"] for r in p4["rows"]}
-            sup, conv, med = rows.get("SUPPORT"), rows.get("ConvAttn"), rows.get("Median4")
-            if sup and med:
-                delta = (sup.get("dff_snr_gain") or 0) - (med.get("dff_snr_gain") or 0)
-                direction = "outperformed" if delta > 0 else "trailed"
-                interp.append(
-                    f"On the real P4 recording (gap-2 split), SUPPORT (dF/F SNR {_fmt_num(sup.get('dff_snr_gain'))}, "
-                    f"spike corr {_fmt_num(sup.get('spike_correlation'))}, false activity {_fmt_num(sup.get('false_activity_rate'))}) "
-                    f"{direction} Median4 ({_fmt_num(med.get('dff_snr_gain'))})"
-                    + (f" and ConvAttn ({_fmt_num(conv.get('dff_snr_gain'))}, MSE {_fmt_num(conv.get('mse'))})." if conv else ".")
-                )
-        if "calcium_context_sweep" in by_recipe:
-            ctx = by_recipe["calcium_context_sweep"]
-            scored = [(r["model"], r["metrics"]) for r in ctx["rows"] if "dff_snr_gain" in r["metrics"]]
-            if scored:
-                top_name, top_m = max(scored, key=lambda item: item[1]["dff_snr_gain"])
-                interp.append(
-                    f"In the context sweep (gap-16 split), {top_name} recorded the highest dF/F SNR gain "
-                    f"({_fmt_num(top_m.get('dff_snr_gain'))}, false activity {_fmt_num(top_m.get('false_activity_rate'))}, "
-                    f"peak shift {_fmt_num(top_m.get('abs_peak_shift'))}f). Larger context windows (k=4/8/16) "
-                    f"should be checked for peak-shift and amplitude attenuation before increasing k."
-                )
-        if "calcium_loss_sweep" not in by_recipe:
-            recs.append(
-                "Run calcium_loss_sweep (k=2 with mse, l1, jump_l1, anscombe_l1 across SUPPORT, ConvAttn, and DenoiseUNet) "
-                "to test whether jump-preserving or variance-stabilizing losses improve SNR without raising false activity."
-            )
-        recs.append(
-            "Inspect P4 traces locally in Bertha's offline Calcium comparator (/lab/compare/calcium) to verify whether "
-            "SUPPORT's higher dF/F SNR preserves sharp calcium onsets compared with ConvAttn and Median4."
-        )
-        recs.append(
-            "Promote calcium_loss_sweep into lab_scoring.champion() and evaluate on a second held-out local recording "
-            "before locking a denoiser architecture."
-        )
-    elif family == "ask":
-        if "ask_cpu_floor" in by_recipe:
-            floor = by_recipe["ask_cpu_floor"]
-            base = next((r["metrics"] for r in floor["rows"] if r["model"] == "baseline"), None)
-            if base:
-                interp.append(
-                    f"Only the lexical CPU baseline has completed so far on the 16-case synthetic floor check "
-                    f"(exact {_fmt_num(base.get('first'))}, args {_fmt_num(base.get('args'))}, clarify recall "
-                    f"{_fmt_num(base.get('ask-R'))}, clarify precision {_fmt_num(base.get('ask-P'))}, "
-                    f"p50 {_fmt_num(base.get('p50-ms'))} ms). This establishes a baseline floor only—no GPU router "
-                    f"or QLoRA improvement has been demonstrated yet."
-                )
-        if "ask_hybrid_sweep" in by_recipe:
-            hyb = by_recipe["ask_hybrid_sweep"]
-            rows = {r["model"]: r["metrics"] for r in hyb["rows"]}
-            if "dev" in rows:
-                d, b = rows["dev"], rows.get("blind", {})
-                interp.append(
-                    f"Hybrid sweep reached dev args {_fmt_num(d.get('args'))} "
-                    f"(unwanted writes {_fmt_num(d.get('unwanted_write_rate'))})"
-                    + (f" and blind args {_fmt_num(b.get('args'))}." if b else ".")
-                )
-        if "ask_qlora_sweep" in by_recipe:
-            ql = by_recipe["ask_qlora_sweep"]
-            rows = {r["model"]: r["metrics"] for r in ql["rows"]}
-            if "dev" in rows:
-                d, b = rows["dev"], rows.get("blind", {})
-                interp.append(
-                    f"QLoRA sweep reached dev args {_fmt_num(d.get('args'))} "
-                    f"(unwanted writes {_fmt_num(d.get('unwanted_write_rate'))})"
-                    + (f" and blind args {_fmt_num(b.get('args'))}." if b else ".")
-                )
-        if "ask_kiwi_cascade" in by_recipe:
-            rows = {r["model"]: r["metrics"] for r in by_recipe["ask_kiwi_cascade"]["rows"]}
-            if "blind" in rows:
-                b = rows["blind"]
-                interp.append(
-                    f"Hybrid + QLoRA reached blind args {_fmt_num(b.get('args'))} with an escalation rate of "
-                    f"{_fmt_num(b.get('escalation_rate'))} and p95 latency of {_fmt_num(b.get('p95_ms'))} ms."
-                )
-        failed_recipes = {r["recipe"] for r in failed_runs}
-        if "ask_gpu_bakeoff" in failed_recipes:
-            recs.append(
-                "Verify that Ollama and the selected model are installed locally before retrying the GPU bake-off."
-            )
-        if "ask_hybrid_sweep" in failed_recipes or "ask_qlora_sweep" in failed_recipes:
-            recs.append(
-                "Use the built-in frozen splits or point DIETER_KIWI_CASES to the same local file for both sweeps."
-            )
-        if "ask_qlora_sweep" in failed_recipes:
-            recs.append(
-                "Wire Bertha's local Qwen/Qwen3-8B safetensors folder to DIETER_KIWI_BASE (with transformers, peft, "
-                "bitsandbytes, and accelerate in the Lab Python environment) and verify train_qlora_router.py --sweep --dry-run before queuing QLoRA Sweep."
-            )
-        if not recs:
-            recs.append(
-                "Compare winning local hybrid and QLoRA routers against frontier review scorecards in /lab/compare/kiwi "
-                "before considering any live routing integration."
-            )
+
+def _interpret_and_recommend(family, comparisons, failed_runs):
+    """Comparisons contain one latest completed card per recipe, newest first."""
+    cards = {c["recipe"]: {r["model"]: r["metrics"] for r in c["rows"]} for c in comparisons}
+    ladder = LADDERS[family]
+    scored = {rid for rid, rows in cards.items() if any(
+        RULES[family]["metric"] in m or (rid == "calcium_eval_calibrate" and "active_cells" in m)
+        for m in rows.values())}
+    lines = [f"{len(scored.intersection(ladder))} of {len(ladder)} main steps scored."]
+    recs = []
+    if family == "ask":
+        if scored == {"ask_cpu_floor"}:
+            lines.append("Only the lexical CPU baseline has scored so far.")
+        for rid in ("ask_cpu_floor", "ask_gpu_bakeoff"):
+            values = [f"{name} {m['args']:.1%}" for name, m in cards.get(rid, {}).items() if "args" in m]
+            if values:
+                lines.append(f"{RECIPE_META[rid]['short_title']} exact tool and input matches · " + ", ".join(values) + ".")
+        hybrid, adapter, cascade = KIWI_SPLIT_RECIPES
+        for split, label in (("dev", "Development"), ("blind", "Blind"), ("unseen", "Unseen")):
+            matches = []
+            for rid in KIWI_SPLIT_RECIPES:
+                row = cards.get(rid, {}).get(split, {})
+                if not row:
+                    continue
+                parts = []
+                for key, name in (("args", "exact"), ("unwanted_read_rate", "unwanted reads"),
+                                  ("unwanted_write_rate", "unwanted writes"), ("escalation_rate", "handoff")):
+                    if key in row:
+                        parts.append(f"{row[key]:.1%} {name}")
+                ms = row.get("p50_ms", row.get("p50-ms"))
+                if ms is not None:
+                    parts.append(f"{ms / 1000:.3g} s median response")
+                if parts:
+                    matches.append(RECIPE_META[rid]["short_title"] + " " + ", ".join(parts))
+            if matches:
+                lines.append(f"{label} tool and input matches · " + " vs ".join(matches) + ".")
+        if scored.intersection(KIWI_SPLIT_RECIPES):
+            lines.append("Selection uses development cases. Blind and unseen scores measure transfer only.")
+        if any(row.get("unwanted_read_rate", 0) > 0 for rows in cards.values() for row in rows.values()):
+            recs.append("Reduce unwanted reads on permission checks and retest without increasing unwanted writes.")
+        if {hybrid, adapter} <= scored and cascade not in scored:
+            recs.append("Test Hybrid + QLoRA to see whether handing off uncertain requests cuts delays safely.")
+        elif cascade in scored:
+            recs.append("Check handoffs and delays on fresh requests with ambiguous permissions.")
     else:
-        if champions:
-            best = champions[0]
-            interp.append(
-                f"Latest eligible champion: {best['row']} ({best['recipe']}) with {best['metric']} = {_fmt_num(best['score'])}."
-            )
-        recs.append("Review completed scorecards and queue the next comparative experiment in Deeter Lab.")
+        for rid, rows in cards.items():
+            if rid == "calcium_eval_calibrate":
+                raw = rows.get("Raw", {})
+                if "active_cells" in raw:
+                    lines.append(f"Calibration flagged {raw['active_cells']:g} active tiles in the raw recording.")
+                continue
+            scope = {"calcium_context_sweep": "gap-16", "calcium_p4_cuda": "gap-2"}.get(rid, "")
+            values = [(name, m) for name, m in rows.items() if "dff_snr_gain" in m]
+            if values:
+                high = max(m["dff_snr_gain"] for _, m in values)
+                leaders = ", ".join(name for name, m in values if m["dff_snr_gain"] == high)
+                lines.append(f"{RECIPE_META[rid]['short_title']} {scope} · highest observed dF/F SNR gain "
+                             f"{high:.4g} ({leaders}). Check spike agreement, peak timing and quiet regions separately.")
+        if scored:
+            recs.append("Check peak timing, spike agreement and false activity against matched controls on a held-out recording.")
 
-    if status in ("failed", "partial") and failed_runs:
-        interp.append(
-            f"Important: {len(failed_runs)} failed Lab run(s) were recorded for this track and are isolated in the "
-            f"Failed Runs section below. Failed steps are excluded from champion selection and must not be treated as successful."
-        )
-    if not interp:
-        interp.append("No completed numeric scorecards have been recorded for this track yet.")
-    return interp, recs
+    unresolved = {}
+    for fail in failed_runs:
+        if fail["recipe"] not in cards:
+            unresolved[fail["recipe"]] = fail
+    for fail in unresolved.values():
+        recs.append(f"Before retrying {fail['label']}, check the failure log. {fail['diagnosis']}")
+    missing = next((rid for rid in ladder if rid not in scored and rid not in unresolved), None)
+    if missing and missing in RECIPE_META:
+        recs.append(f"Run {RECIPE_META[missing]['short_title']} in Lab. {RECIPE_META[missing]['summary']}")
+    if not recs:
+        recs.append("Compare safety and response times on new requests before changing routing.")
+    return lines, recs
 
 
 def render_markdown(payload: dict) -> str:
@@ -555,6 +507,9 @@ def render_markdown(payload: dict) -> str:
         f"- **Completed runs:** {payload['completed_count']} · **Failed runs:** {payload['failed_count']} · **Campaigns tracked:** {len(payload['history'])}",
         "",
     ]
+    lines.extend([payload["description"], ""])
+    for result in payload["results"]:
+        lines.append(f"- [{result['text']}]({result['url']})")
     if payload["champions"]:
         lines.append("## Leading Results (Eligible Champions)")
         for ch in payload["champions"]:
@@ -570,6 +525,10 @@ def render_markdown(payload: dict) -> str:
             "",
         ])
 
+    if payload["sources"]:
+        lines.append("## Earlier work")
+        for source in payload["sources"]:
+            lines.append(f"- [{source['label']}]({source['url']})")
     lines.append("## Hypotheses")
     for item in payload["hypotheses"]:
         lines.append(f"- {item}")
@@ -643,6 +602,17 @@ def render_markdown(payload: dict) -> str:
     else:
         lines.append("- Standalone Lab runs recorded outside a campaign.")
     lines.append("")
+    for attempt in payload["attempts"]:
+        retry = f" · retry of {attempt['retry_of']}" if attempt.get("retry_of") else ""
+        lines.append(f"- [{attempt['run_id']}]({attempt['lab_url']}) · {attempt['when']} · {attempt['state']}{retry}")
+        lines.append(f"  - Private backup: {attempt['backup']} · Lookup: {attempt['lookup']}")
+        evidence = attempt["trials"]
+        lines.append(f"  - Recipe fingerprint: {attempt['version'] or 'unavailable'}")
+        if evidence:
+            lines.append(f"  - Source revision: {evidence['revision'] or 'unavailable'} · "
+                         f"{evidence['count']} configurations · {evidence['status']}")
+    if "snapshot" in payload:
+        lines.extend(["## Saved snapshot (source runs missing, may be outdated)", "", payload["snapshot"]])
     return "\n".join(lines)
 
 
@@ -660,6 +630,10 @@ class LabNotebookStore:
             conn = self.db.connect()
             if not self._ready:
                 conn.execute(NOTEBOOK_SCHEMA)
+                conn.execute(lab_sources.SCHEMA)
+                conn.execute("""CREATE TABLE IF NOT EXISTS lab_artifact_links (
+                    user_id INTEGER, artifact_id INTEGER, family TEXT, body_hash TEXT,
+                    PRIMARY KEY(user_id, artifact_id))""")
                 self.db._commit()
                 self._ready = True
             return conn
@@ -670,31 +644,100 @@ class LabNotebookStore:
         ).fetchone()
         return bool(row)
 
-    def _mirror_project_artifact(self, conn, owner: int, project_id: int, slug: str, title: str, markdown: str, status: str):
-        """Upsert into project_artifacts when the project exists and belongs to owner."""
-        if not (self._table_exists(conn, "projects") and self._table_exists(conn, "project_artifacts")):
+    def _link_project(self, conn, owner, payload):
+        """Keep legacy bodies and user edits intact, even when a slug collides."""
+        if not all(self._table_exists(conn, t) for t in ("projects", "project_artifacts")):
             return
-        proj = conn.execute(
-            "SELECT id FROM projects WHERE id=? AND user_id=?", (project_id, owner)
-        ).fetchone()
-        if not proj:
-            return
-        artifact_status = "complete" if status == "verified" else "needs_attention" if status in ("failed", "partial") else "complete"
+        project, slug = payload["project_id"], payload["slug"]
+        url = notebook_url(payload["family"])
         conn.execute(
             """INSERT INTO project_artifacts
-                (project_id, action_id, title, slug, public_slug, artifact_type, content_markdown, status, is_public, updated_at)
-               VALUES (?, NULL, ?, ?, '', 'research_notebook', ?, ?, 0, CURRENT_TIMESTAMP)
-               ON CONFLICT(project_id, slug) DO UPDATE SET
-                title = excluded.title,
-                artifact_type = 'research_notebook',
-                content_markdown = excluded.content_markdown,
-                status = excluded.status,
-                updated_at = CURRENT_TIMESTAMP""",
-            (project_id, title, slug, markdown, artifact_status),
-        )
+               (project_id, action_id, title, slug, public_slug, artifact_type, content_markdown, status, is_public)
+               SELECT id, NULL, ?, ?, '', 'research_notebook', ?, 'complete', 0 FROM projects
+               WHERE id=? AND user_id=? ON CONFLICT(project_id, slug) DO NOTHING""",
+            (payload["title"], slug, f"[Full notebook]({url})", project, owner))
+
+    def artifact_link(self, owner, artifact_id, *, remember=False):
+        """Recognize an unedited private mirror without ever replacing its original body."""
+        with self.lock:
+            conn = self._conn()
+            row = conn.execute(
+                """SELECT a.id,a.slug,a.project_id,a.content_markdown,n.family,n.content_markdown AS original,
+                          l.body_hash FROM project_artifacts a JOIN projects p ON p.id=a.project_id
+                   JOIN lab_notebooks n ON n.project_id=a.project_id AND n.user_id=p.user_id AND n.slug=a.slug
+                   LEFT JOIN lab_artifact_links l ON l.user_id=p.user_id AND l.artifact_id=a.id AND l.family=n.family
+                   WHERE p.user_id=? AND a.id=? AND a.artifact_type='research_notebook' AND a.is_public=0""",
+                (owner, artifact_id)).fetchone()
+            if (not row or row["family"] not in TRACKS or row["slug"] != notebook_slug(row["family"])
+                    or row["project_id"] != project_id_for_family(row["family"])):
+                return None
+            body = row["content_markdown"] or ""
+            digest = hashlib.sha256(body.encode()).hexdigest()
+            url = notebook_url(row["family"])
+            if body == f"[Full notebook]({url})" or digest == row["body_hash"]:
+                return url
+            if body and body == row["original"] and not row["body_hash"]:
+                if remember:
+                    conn.execute("INSERT OR IGNORE INTO lab_artifact_links VALUES(?,?,?,?)",
+                                 (owner, artifact_id, row["family"], digest))
+                return url
+            return None
+
+    def project_books(self, owner, project_id):
+        with self.lock:
+            conn = self._conn()
+            if not conn.execute("SELECT 1 FROM projects WHERE id=? AND user_id=?", (project_id, owner)).fetchone():
+                return []
+            books = self.current_books(owner, families_for_project(project_id))
+            if self._table_exists(conn, "project_artifacts"):
+                links = {self.artifact_link(owner, row[0]): row[0] for row in conn.execute(
+                    "SELECT id FROM project_artifacts WHERE project_id=? AND artifact_type='research_notebook'",
+                    (project_id,))}
+                for book in books:
+                    if book["url"] in links:
+                        book["artifact_id"] = links[book["url"]]
+            return books
+
+    def _missing(self, conn, owner, payload):
+        row = conn.execute("SELECT payload_json, content_markdown FROM lab_notebooks "
+                           "WHERE user_id=? AND family=? AND project_id=? AND slug=?",
+                           (owner, payload["family"], payload["project_id"], payload["slug"])).fetchone()
+        if row:
+            former = json.loads(row["payload_json"])
+            ids = former.get("synced_runs") or [a["run_id"] for a in former.get("attempts", [])]
+            if set(ids) - set(payload["synced_runs"]) or (not ids and not payload["synced_runs"]):
+                return row["content_markdown"]
+        return None
+
+    def current(self, owner, family, *, include_empty=False):
+        """Read the owner's complete history without refreshing a persisted snapshot."""
+        if not owner or family not in TRACKS:
+            return None
+        with self.lock:
+            conn = self._conn()
+            payload = self._build_family_payload(conn, owner, family)
+            snapshot = self._missing(conn, owner, payload)
+            if snapshot is not None:
+                payload["snapshot"] = snapshot
+                payload["status_label"] = "Incomplete Lab history · saved snapshot below"
+                payload["status_tone"] = "warn"
+            elif not include_empty and not payload["synced_runs"]:
+                return None
+            return dict(user_id=owner, payload=payload, url=notebook_url(family),
+                        content_markdown=render_markdown(payload),
+                        **{k: payload[k] for k in ("project_id", "family", "slug", "title", "status",
+                                                  "status_label", "status_tone", "updated_when", "updated_at")})
+
+    def source(self, owner, family, kind, ref):
+        with self.lock:
+            return lab_sources.destination(self._conn(), owner, family, kind, ref)
+
+    def current_books(self, owner, families=None):
+        return [book for family in (TRACKS if families is None else families)
+                if (book := self.current(owner, family))]
 
     def _build_family_payload(self, conn, owner: int, family: str) -> dict | None:
-        if family not in RULES or not self._table_exists(conn, "lab_runs"):
+        if family not in RULES:
             return None
         project_id = project_id_for_family(family)
         if not project_id:
@@ -702,13 +745,12 @@ class LabNotebookStore:
 
         all_runs = [
             dict(r) for r in conn.execute(
-                "SELECT * FROM lab_runs WHERE user_id=? ORDER BY COALESCE(finished_at, created_at) ASC, rowid ASC",
+                "SELECT * FROM lab_runs WHERE user_id=? AND state IN ('completed','failed','stopped') "
+                "ORDER BY COALESCE(finished_at, started_at, created_at) ASC, rowid ASC",
                 (owner,),
             ).fetchall()
             if family_for_recipe(r["recipe"]) == family
-        ]
-        if not all_runs:
-            return None
+        ] if self._table_exists(conn, "lab_runs") else []
 
         campaigns_by_id = {}
         if self._table_exists(conn, "lab_campaigns"):
@@ -720,7 +762,7 @@ class LabNotebookStore:
 
         runs_by_campaign = {}
         for r in all_runs:
-            if r.get("campaign_id"):
+            if r.get("campaign_id") in campaigns_by_id:
                 runs_by_campaign.setdefault(r["campaign_id"], []).append(r)
 
         # Compute champions across matched windows without mixing incomparable splits.
@@ -728,12 +770,20 @@ class LabNotebookStore:
         completed_runs = []
         failed_runs = []
         attempts = []
+        has_backups = self._table_exists(conn, "lab_backup_status")
+        has_trials = self._table_exists(conn, "lab_trial_sets")
         for r in all_runs:
             rid = r["recipe"]
             spec = recipe(rid) or {}
-            card = _parse_card(r)
+            card = _parse_card(r) if r["state"] == "completed" else {}
             if r["state"] in ("completed", "failed", "stopped"):
-                attempts.append(_attempt(r, card))
+                attempt = _attempt(r, card)
+                version = r.get("version") or ""
+                attempt["version"] = version if lab_trials.DIGEST.fullmatch(version) else ""
+                attempt["trials"] = lab_trials.for_run(conn, owner, r["id"]) if has_trials else None
+                attempt["backup"] = lab_trials.backup_label(conn, owner, r["id"]) if has_backups else "Unverified"
+                attempt["lookup"] = f"Dieter {TRACKS[family]} {r['id']}"
+                attempts.append(attempt)
             ts = r.get("finished_at") or r.get("started_at") or r.get("created_at")
             if r["state"] == "completed" and card:
                 completed_runs.append((r, spec, card, ts))
@@ -773,8 +823,16 @@ class LabNotebookStore:
         fam_columns = list(family_def.get("columns") or ())
         champ_pairs = {(ch["run"], ch["row"]) for ch in window_champions.values()}
 
+        chart_cards = []
         comparisons = []
-        for rid, (r, spec, card, ts) in latest_by_recipe.items():
+        for r, spec, card, ts in reversed(completed_runs):
+            rid = r["recipe"]
+            chart_cards.append(dict(recipe=rid, finished_at=ts, run_id=r["id"],
+                                    label=spec.get("label", rid).removeprefix("Run "),
+                                    rows=[dict(model=name, metrics=metrics, is_champion=(r["id"], name) in champ_pairs)
+                                          for name, metrics in card.items()]))
+            if latest_by_recipe[rid][0]["id"] != r["id"]:
+                continue
             # Include family columns present in card, plus any extra numeric metrics for sweeps.
             present_keys = set()
             for sec_metrics in card.values():
@@ -782,19 +840,12 @@ class LabNotebookStore:
             cols = [{"key": k, "label": label} for k, label in fam_columns if k in present_keys]
             for key in ("unwanted_write_rate", "unwanted_read_rate", "invalid", "clarify_recall",
                         "escalation_rate", "p50_ms", "p95_ms", "active_cells", "cells", "threshold",
-                        "silent_regions", "shifted_rate"):
-                if key in present_keys:
+                        "silent_regions", "shifted_rate", "radius", "clarify_precision"):
+                if key in present_keys and not any(col["key"] == key for col in cols):
                     cols.append({"key": key, "label": key.replace("_", " ").capitalize()})
             if not cols:
                 extra_order = ("first", "args", "clarify_precision", "clarify_recall", "unwanted_write_rate", "p50_ms")
                 cols = [{"key": k, "label": k.replace("_", " ")} for k in extra_order if k in present_keys]
-            rows = []
-            for model_name, metrics in card.items():
-                rows.append({
-                    "model": model_name,
-                    "metrics": metrics,
-                    "is_champion": (r["id"], model_name) in champ_pairs,
-                })
             comparisons.append({
                 "run_id": r["id"],
                 "campaign_id": r.get("campaign_id") or "",
@@ -804,9 +855,8 @@ class LabNotebookStore:
                 "finished_at": ts or 0,
                 "lab_url": f"/lab#run-{r['id']}",
                 "columns": cols,
-                "rows": rows,
+                "rows": chart_cards[-1]["rows"],
             })
-        comparisons.sort(key=lambda c: c["finished_at"], reverse=True)
 
         # Build campaign history (newest first, deduplicated by campaign_id).
         history = []
@@ -865,11 +915,11 @@ class LabNotebookStore:
             })
 
         # Also record standalone runs (not tied to a campaign) in history.
-        standalone = [r for r in reversed(all_runs) if not r.get("campaign_id")]
+        standalone = [r for r in reversed(all_runs) if r.get("campaign_id") not in campaigns_by_id]
         for r in standalone:
             spec = recipe(r["recipe"]) or {}
             history.append({
-                "campaign_id": f"standalone-{r['id']}",
+                "campaign_id": r.get("campaign_id") or f"standalone-{r['id']}",
                 "campaign_key": r["recipe"],
                 "title": spec.get("label", r["recipe"]),
                 "state": r["state"],
@@ -891,12 +941,12 @@ class LabNotebookStore:
             })
 
         champions = list(window_champions.values())
-        latest_failed = bool(history and history[0]["failed_steps"] > 0)
+        latest_failed = any(f["recipe"] not in latest_by_recipe for f in failed_runs)
         if champions and not latest_failed:
             status = "verified"
-        elif failed_runs and not champions:
+        elif latest_failed and not champions:
             status = "failed"
-        elif failed_runs:
+        elif latest_failed:
             status = "partial"
         else:
             status = "reference_only"
@@ -909,11 +959,17 @@ class LabNotebookStore:
             "methodology": ["Fixed allowlisted Lab recipes executed on Bertha; numeric scorecards only."],
             "limitations": ["Interpret results within the tested dataset and split bounds."],
         })
-        charts = _build_charts(family, comparisons)
+        charts = _build_charts(family, chart_cards)
         interpretation, recommendations = _interpret_and_recommend(
-            family, comparisons, failed_runs, champions, status
+            family, comparisons, failed_runs
         )
-        now = self.clock()
+        now = max((a["timestamp"] for a in attempts), default=None)
+        if not attempts:
+            status, status_label, status_tone = "empty", "No results yet", "info"
+        elif not completed_runs and not failed_runs:
+            status, status_label, status_tone = "unscored", "No scores yet", "info"
+        elif not champions and not latest_failed and any(c["recipe"] != "ask_cpu_floor" for c in comparisons):
+            status, status_label, status_tone = "observed", "Scores recorded · no eligible champion", "info"
         failed_runs.reverse()  # Same timestamp and rowid order as attempts, newest first.
         return {
             "family": family,
@@ -933,6 +989,9 @@ class LabNotebookStore:
             "hypotheses": list(meta["hypotheses"]),
             "methodology": list(meta["methodology"]),
             "comparisons": comparisons,
+            "sources": list(lab_sources.links(conn, owner, family, TRACKS[family])),
+            "description": meta["description"],
+            "results": _headline(family, champions, comparisons),
             "charts": charts,
             "interpretation": interpretation,
             "limitations": list(meta["limitations"]),
@@ -949,10 +1008,17 @@ class LabNotebookStore:
         with self.lock:
             conn = self._conn()
             payload = self._build_family_payload(conn, owner, family)
-            if not payload:
+            if not payload or not payload["synced_runs"]:
                 return None
+            if self._missing(conn, owner, payload) is not None:
+                return self.current(owner, family)
+            if self._table_exists(conn, "projects") and self._table_exists(conn, "project_artifacts"):
+                previous = conn.execute("SELECT id FROM project_artifacts WHERE project_id=? AND slug=?",
+                                        (payload["project_id"], payload["slug"])).fetchone()
+                if previous:
+                    self.artifact_link(owner, previous[0], remember=True)
             markdown = render_markdown(payload)
-            now = payload["updated_at"]
+            now = self.clock()
             conn.execute(
                 """INSERT INTO lab_notebooks
                     (user_id, project_id, family, slug, title, status, payload_json, content_markdown, created_at, updated_at)
@@ -968,10 +1034,8 @@ class LabNotebookStore:
                     payload["status"], json.dumps(payload), markdown, now, now,
                 ),
             )
-            self._mirror_project_artifact(
-                conn, owner, payload["project_id"], payload["slug"],
-                payload["title"], markdown, payload["status"],
-            )
+            lab_sources.index(conn, owner, family)
+            self._link_project(conn, owner, payload)
             self.db._commit()
             return self.get(owner, payload["project_id"], payload["slug"])
 
@@ -1051,7 +1115,7 @@ class LabNotebookStore:
         data["status_label"] = payload.get("status_label", data["status"])
         data["status_tone"] = payload.get("status_tone", "info")
         data["updated_when"] = payload.get("updated_when") or _when(data.get("updated_at"))
-        data["url"] = f"/projects/{data['project_id']}/notebooks/{data['slug']}"
+        data["url"] = notebook_url(data["family"])
         return data
 
     def list_for_user(self, owner: int) -> list[dict]:
