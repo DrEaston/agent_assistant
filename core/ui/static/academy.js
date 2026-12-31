@@ -70,10 +70,92 @@
     buttons.forEach(function (b) { b.addEventListener("click", function () { apply(b.getAttribute("data-track")); }); });
   }
 
+  function initAttempt(form) {
+    var button = form.querySelector("button");
+    var status = form.querySelector("[role=status]");
+    var answer = form.elements.answer;
+    function announce(text) {
+      status.textContent = text;
+      status.focus();
+      status.scrollIntoView({block: "center"});
+    }
+    async function post(url, step, body) {
+      var controller = new AbortController();
+      var timer = setTimeout(function () { controller.abort(); }, step === "save" ? 20000 : 100000);
+      try {
+        var response = await fetch(url, {
+          method: "POST", body: body, signal: controller.signal,
+          headers: {"X-Academy-Submit": step}, redirect: "error"
+        });
+        if (!response.ok) throw new Error(String(response.status));
+        return await response.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    form.addEventListener("submit", async function (event) {
+      event.preventDefault();
+      if (button.disabled) return;
+      if (answer && !answer.value.trim()) return announce("Enter an answer first.");
+      if (answer && answer.id === "revision" && answer.value.trim() === answer.defaultValue.trim()) {
+        return announce("Edit your answer before submitting a revision.");
+      }
+      button.disabled = true;
+      var review = form.dataset.academyGrade;
+      try {
+        if (!review) {
+          answer.readOnly = true;
+          announce("Saving your answer…");
+          var saved = await post(form.action, "save", new FormData(form));
+          review = saved.review;
+          if (!saved.grade) return location.replace(review);
+        }
+        // Refresh during grading must open the saved attempt, never replay a POST.
+        history.replaceState(null, "", review + "?grading=1");
+        announce("Answer saved. Grading with your subscription…");
+        await post(review + "/grade", "grade");
+      } catch (error) {
+        if (!review) {
+          answer.readOnly = false;
+          button.disabled = false;
+          announce(error.message === "409" ? "A newer attempt exists. Keep your edits and check the latest attempt."
+            : "Could not confirm the save. Your answer is still here. Check your connection and try again.");
+          return;
+        }
+        // A timeout can race a successful grade. Read the stored result either way.
+      }
+      location.replace(review + "#academy-result");
+    });
+    window.addEventListener("pageshow", function (event) {
+      if (event.persisted && button.disabled) location.reload();
+    });
+    // A refresh can interrupt the browser's wait while the server finishes.
+    // Only read the result here. A new grade always requires a user action.
+    if (form.dataset.academyGrade && location.search === "?grading=1") {
+      var remaining = 32;
+      setTimeout(async function check() {
+        if (button.disabled) return;
+        try {
+          var response = await fetch(form.dataset.academyGrade, {
+            cache: "no-store", headers: {"X-Academy-Submit": "status"}
+          });
+          if ((await response.json()).graded) {
+            location.replace(form.dataset.academyGrade + "#academy-result");
+            return;
+          }
+        } catch (_) { /* Grade now remains available. */ }
+        if (--remaining) setTimeout(check, 3000);
+      }, 3000);
+    }
+  }
+
   ready(function () {
     document.querySelectorAll("[data-academy-slides]").forEach(initSlides);
     document.querySelectorAll("[data-academy-check]").forEach(initCheck);
     document.querySelectorAll("[data-academy-filters]").forEach(initFilters);
+    if (window.fetch && window.AbortController) {
+      document.querySelectorAll("[data-academy-submit], [data-academy-grade]").forEach(initAttempt);
+    }
     initCopy();
   });
 })();

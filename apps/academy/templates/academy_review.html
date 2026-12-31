@@ -4,31 +4,12 @@
 {% block content %}
 {{ ui.page_header("Evidence review", crumbs=(("Academy", "/academy"), (campaign.title, "/academy/" ~ campaign_id))) }}
 <main class="wrap stack">
-{% if evidence.assessor %}{% call ui.banner("info") %}Independently reviewed.{% endcall %}{% else %}{% call ui.banner("info") %}Your evidence is saved and waiting for an independent rubric review.{% endcall %}{% endif %}
-{% if skill %}<p class="small muted">Chapter: {{ skill.title }} · type: {{ evidence.evidence_type }} · hints used: {{ evidence.hints }}</p>{% endif %}
+{% include "academy_attempt.html" %}
+<p class="small muted">Chapter: {{ skill.title }} · type: {{ evidence.evidence_type }} · hints used: {{ evidence.hints }}</p>
 <h2 class="section-title">Your answer</h2><blockquote class="card academy-prose">{{ evidence.answer }}</blockquote>
-{% if evidence.assessor %}
-<section class="card stack">
-<h2>Mastery {{ evidence.new_level }} of 4</h2>
-<p>Target {{ skill.target_mastery }} of 4</p>
-<p>{{ evidence.reason }}</p>
-<h3>Rubric results</h3>
-{% if evidence.rubric_results %}<ul>{% for key, value in evidence.rubric_results.items() %}<li><strong>{{ key }}</strong>: {{ value }}</li>{% endfor %}</ul>{% else %}<p class="small muted">No rubric detail was recorded.</p>{% endif %}
-{% if evidence.misconceptions %}<h3>Worth another look</h3><ul>{% for m in evidence.misconceptions %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
-{% if evidence.review_on %}<p class="small">Suggested review date: {{ evidence.review_on }}</p>{% endif %}</section>
-{% if reference %}<section class="card stack"><h2>Reference answer</h2><p>{{ reference }}</p></section>{% endif %}
-{% if evidence.new_level is not none and evidence.new_level < skill.target_mastery %}
-<a class="button" href="/academy/{{ campaign_id }}/chapter/{{ skill.id }}">Revise &amp; try again</a>
-{% elif following and following.available and following.quest %}
-{% call ui.banner("info") %}Next chapter unlocked. {{ following.title }}{% endcall %}
-<a class="button" href="/academy/{{ campaign_id }}/chapter/{{ following.id }}">Continue to next chapter</a>
-{% endif %}
-{% else %}
-<form method="post" action="/academy/{{ campaign_id }}/review/{{ evidence.id }}/grade">
-<button>Grade now</button> <span class="small muted">Uses your connected subscription.</span>
-</form>
-{% endif %}
+{% if evidence.assessor and reference %}<section class="card stack"><h2>Reference answer</h2><p>{{ reference }}</p></section>{% endif %}
 <p class="small muted">Mastery and XP change only after review. Agent-completed project work cannot count as learner evidence.</p>
 {% include "academy_reports.html" %}
-<div class="row"><a class="button" href="/academy/{{ campaign_id }}">Back to campaign</a><button type="button" class="quiet" data-open-ask data-ask-prompt="Here is how this chapter or question needs to improve: ">Discuss or improve this lesson</button></div></main>
+<div class="row"><a class="button quiet" href="/academy/{{ campaign_id }}">Back to campaign</a><button type="button" class="quiet" data-open-ask data-ask-prompt="Here is how this chapter or question needs to improve: ">Discuss or improve this lesson</button></div></main>
 {% endblock %}
+{% block after %}<script src="{{ asset_url('academy.js') }}"></script>{% endblock %}

@@ -1,0 +1,57 @@
+{% set review_url = "/academy/" ~ campaign_id ~ "/review/" ~ evidence.id %}
+{% set latest = attempts and attempts[0].id == evidence.id %}
+{% set passed = evidence.new_level is not none and evidence.new_level >= skill.target_mastery %}
+<section class="card stack academy-hero" id="academy-result" aria-labelledby="result-title" tabindex="-1">
+  {% if evidence.assessor %}
+    <h2 id="result-title">Mastery {{ evidence.new_level }} of 4</h2>
+    <p><strong>{{ "Passed" if passed else "Below target" }}</strong> · Target {{ skill.target_mastery }} of 4</p>
+    <p>{{ evidence.reason }}</p>
+    {% if latest and can_revise %}
+      <p>Address the gaps in the checks below. Your revision will be graded as a new attempt.</p>
+      <details class="confirm">
+        <summary class="button">Revise &amp; resubmit</summary>
+        <form class="stack" method="post" action="/academy/{{ campaign_id }}/chapter/{{ skill.id }}/evidence" data-academy-submit>
+          <p>{{ skill.quest.challenge }}</p>
+          <input type="hidden" name="after" value="{{ evidence.id }}">
+          <input type="hidden" name="hints" value="{{ [evidence.hints, hint|default(0)]|max }}">
+          <input type="hidden" name="evidence_type" value="{{ evidence.evidence_type }}">
+          <label for="revision">Edit your answer</label>
+          <textarea id="revision" name="answer" rows="8" required>{{ evidence.answer }}</textarea>
+          <button>Submit revision</button>
+          <p role="status" tabindex="-1"></p>
+        </form>
+      </details>
+    {% elif not latest %}
+      <a class="button" href="/academy/{{ campaign_id }}/review/{{ attempts[0].id }}">See latest attempt</a>
+    {% elif passed and following and following.available and following.quest %}
+      <p>Next chapter unlocked. {{ following.title }}</p>
+      <a class="button" href="/academy/{{ campaign_id }}/chapter/{{ following.id }}">Continue to next chapter</a>
+    {% elif passed and following %}
+      <p>The next chapter is still locked. Check the campaign for remaining requirements.</p>
+    {% elif not passed %}
+      <a class="button" href="/academy/{{ campaign_id }}">Check the current chapter and requirements</a>
+    {% endif %}
+    <button type="button" class="quiet" data-open-ask data-ask-prompt="Help me understand the feedback on this attempt: ">Discuss this feedback</button>
+    <h3>Rubric results</h3>
+    {% if evidence.rubric_results %}
+      <ul class="stack">{% for key, value in evidence.rubric_results.items() %}
+        <li><strong>{{ key }}</strong><br>{{ value }}</li>
+      {% endfor %}</ul>
+    {% else %}<p class="small muted">No rubric detail was recorded.</p>{% endif %}
+    {% if evidence.misconceptions %}<h3>Worth another look</h3><ul>{% for m in evidence.misconceptions %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
+    {% if evidence.review_on %}<p class="small">Suggested review date: {{ evidence.review_on }}</p>{% endif %}
+  {% else %}
+    <h2 id="result-title">Answer saved · Grade pending</h2>
+    <p>Grading hasn’t finished. If your subscription connection was unavailable or timed out, try again here. You don’t need to resubmit your answer.</p>
+    <form method="post" action="{{ review_url }}/grade" data-academy-grade="{{ review_url }}">
+      <button>Grade now</button>
+      <p role="status" tabindex="-1"></p>
+    </form>
+  {% endif %}
+  {% if chapter is defined %}<a href="{{ review_url }}">View submitted answer and review</a>{% endif %}
+  {% if attempts|length > 1 %}
+    <details><summary>Attempt history</summary>
+      <ol reversed>{% for item in attempts %}<li><a href="/academy/{{ campaign_id }}/review/{{ item.id }}">Attempt {{ loop.revindex }} · {{ "Reviewed" if item.assessor else "Pending" }}</a></li>{% endfor %}</ol>
+    </details>
+  {% endif %}
+</section>

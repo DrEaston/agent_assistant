@@ -35,6 +35,7 @@
   {% if skill.available and ch.accepted %}<a class="button" href="/academy/{{ campaign.id }}/chapter/{{ skill.id }}">{{ "Review chapter" if ch.mastered else "Open chapter" }}</a>
   {% elif skill.available %}<span class="tag">Waiting for review</span>
   {% else %}<span class="tag">Locked: master {{ ch.unmet|join(", ") if ch.unmet else "its prerequisites" }} first</span>{% endif %}
+  {% if skill.last_evidence %}<a href="/academy/{{ campaign.id }}/review/{{ skill.last_evidence }}">View latest attempt</a>{% endif %}
   {% if ch.pending_review %}<span class="tag">Evidence waiting for review</span>{% endif %}
 </div></li>
 {% endfor %}</ol>
