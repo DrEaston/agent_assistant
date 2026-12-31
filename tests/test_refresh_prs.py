@@ -22,15 +22,121 @@ merge_risk = _load("merge_risk")
 risk_gate = _load("risk_gate")
 
 
+def _ready(number, **overrides):
+    pull = {
+        "number": number, "mergeStateStatus": "BEHIND", "behindBy": 2, "labels": [], "isDraft": False,
+        "headRefOid": "aaaaaaa1111", "headRefName": f"codex/branch-{number}", "body": "",
+        "statusCheckRollup": [{"workflowName": "ci", "name": "tests", "status": "COMPLETED",
+                               "conclusion": "SUCCESS"}],
+    }
+    pull.update(overrides)
+    return pull
+
+
+class _FakeGh:
+    """Stands in for gh: update-branch, the PR's head before and after, and its own file changes."""
+
+    def __init__(self, new_head, update_code=0, files_before=None, files_after=None):
+        self.calls = []
+        self.new_head = new_head
+        self.update_code = update_code
+        self.updated = False
+        self.files_before = files_before or {}
+        self.files_after = files_after or {}
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        if args[:3] == ("api", "-X", "PUT"):
+            self.updated = self.update_code == 0
+            return self.update_code, ""
+        if args[:2] == ("pr", "view"):
+            return 0, self.new_head if self.updated else "aaaaaaa1111"
+        if args[0] == "api" and args[1].endswith("/files"):
+            files = self.files_after if self.updated else self.files_before
+            lines = [json.dumps({"filename": k, "status": v[0], "patch": v[1]}) for k, v in files.items()]
+            return 0, "\n".join(lines)
+        return 0, ""
+
+
 class LeanRefreshPrsTests(unittest.TestCase):
-    def test_clean_behind_pr_is_not_rewritten_with_bot_merge_commits(self):
-        calls = []
-        done = refresh_prs.refresh(
-            [{"number": 612, "mergeStateStatus": "BEHIND", "behindBy": 10, "labels": []}],
-            run=lambda *a: (calls.append(a), (0, ""))[1],
-        )
-        self.assertEqual(done, {})
-        self.assertEqual(calls, [])
+    def test_behind_pr_that_is_not_ready_is_left_alone(self):
+        # Pending or missing ci, drafts, hold and risk-high: no bot merge commits on work in progress (#653).
+        cases = [
+            _ready(612, statusCheckRollup=[]),
+            _ready(612, statusCheckRollup=[{"workflowName": "ci", "status": "IN_PROGRESS", "conclusion": ""}]),
+            _ready(612, statusCheckRollup=[{"workflowName": "ci", "status": "COMPLETED", "conclusion": "FAILURE"}]),
+            _ready(612, isDraft=True),
+            _ready(612, labels=[{"name": "hold"}]),
+            _ready(612, labels=[{"name": "risk-high"}]),
+            _ready(612, risk="high"),
+        ]
+        for pull in cases:
+            with self.subTest(pull=pull):
+                calls = []
+                done = refresh_prs.refresh([pull], run=lambda *a: (calls.append(a), (0, ""))[1])
+                self.assertEqual(done, {})
+                self.assertEqual(calls, [])
+
+    def test_ready_green_behind_pr_is_updated_with_expected_head(self):
+        fake = _FakeGh(new_head="bbbbbbb2222")
+        done = refresh_prs.refresh([_ready(620)], run=fake, can_run_ci=True, pause=lambda _s: None)
+        self.assertEqual(done, {"620": "updated"})
+        self.assertIn(("api", "-X", "PUT", "repos/{owner}/{repo}/pulls/620/update-branch",
+                       "-f", "expected_head_sha=aaaaaaa1111"), fake.calls)
+        self.assertFalse(any(call[:2] == ("workflow", "run") for call in fake.calls))
+        self.assertFalse(any(call[:2] == ("pr", "comment") for call in fake.calls))
+
+    def test_behind_by_counts_when_github_says_clean(self):
+        fake = _FakeGh(new_head="bbbbbbb2222")
+        done = refresh_prs.refresh([_ready(621, mergeStateStatus="CLEAN", behindBy=3)], run=fake, can_run_ci=True,
+                                   pause=lambda _s: None)
+        self.assertEqual(done, {"621": "updated"})
+
+    def test_without_refresh_token_ci_is_started_on_the_new_head(self):
+        fake = _FakeGh(new_head="bbbbbbb2222")
+        refresh_prs.refresh([_ready(622)], run=fake, can_run_ci=False, pause=lambda _s: None)
+        self.assertIn(("workflow", "run", "ci.yml", "--ref", "codex/branch-622"), fake.calls)
+
+    def test_update_refused_by_github_is_reported_and_nothing_else_happens(self):
+        fake = _FakeGh(new_head="bbbbbbb2222", update_code=1)
+        done = refresh_prs.refresh([_ready(623)], run=fake, can_run_ci=False, pause=lambda _s: None)
+        self.assertEqual(done, {"623": "update-failed"})
+        self.assertFalse(any(call[:2] in (("workflow", "run"), ("pr", "comment")) for call in fake.calls))
+
+    def test_reviewed_pr_with_same_own_changes_keeps_its_review(self):
+        files = {"apps/x.py": ("modified", "@@ -1 +1 @@\n-a\n+b")}
+        fake = _FakeGh(new_head="bbbbbbb2222", files_before=files, files_after=files)
+        pull = _ready(624, body="Needs independent review before merge.")
+        done = refresh_prs.refresh([pull], run=fake, can_run_ci=True, pause=lambda _s: None)
+        self.assertEqual(done, {"624": "updated"})
+        comments = [call for call in fake.calls if call[:2] == ("pr", "comment")]
+        self.assertEqual(len(comments), 1)
+        self.assertIn("still applies", comments[0][-1])
+        self.assertNotIn(("pr", "ready", "624", "--undo"), fake.calls)
+
+    def test_reviewed_pr_whose_own_changes_differ_goes_back_to_draft(self):
+        fake = _FakeGh(new_head="bbbbbbb2222",
+                       files_before={"apps/x.py": ("modified", "@@ -1 +1 @@\n-a\n+b")},
+                       files_after={"apps/x.py": ("modified", "@@ -1 +1 @@\n-a\n+c")})
+        pull = _ready(625, body="Needs independent review before merge.")
+        done = refresh_prs.refresh([pull], run=fake, can_run_ci=True, pause=lambda _s: None)
+        self.assertEqual(done, {"625": "updated-needs-review"})
+        self.assertIn(("pr", "ready", "625", "--undo"), fake.calls)
+        self.assertIn("review", [c for c in fake.calls if c[:2] == ("pr", "comment")][0][-1])
+
+    def test_flagged_pr_that_resolved_its_conflict_is_cleared_then_updated(self):
+        fake = _FakeGh(new_head="bbbbbbb2222")
+        done = refresh_prs.refresh([_ready(626, labels=[{"name": "needs-refresh"}])], run=fake, can_run_ci=True,
+                                   pause=lambda _s: None)
+        self.assertEqual(done, {"626": "updated"})
+        self.assertIn(("pr", "edit", "626", "--remove-label", "needs-refresh"), fake.calls)
+
+    def test_workflow_runs_after_ci_and_updates_with_refresh_token(self):
+        text = (SCRIPTS.parent / "workflows" / "refresh-prs.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_run:", text)
+        self.assertIn("workflows: [ci]", text)
+        self.assertIn("secrets.REFRESH_TOKEN || secrets.GITHUB_TOKEN", text)
+        self.assertIn("REFRESH_CAN_RUN_CI: ${{ secrets.REFRESH_TOKEN != '' }}", text)
 
     def test_dirty_pr_is_flagged_with_needs_refresh(self):
         calls = []
