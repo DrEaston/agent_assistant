@@ -21,12 +21,14 @@ class TimeStore:
         self.db = db
 
     def _conn(self):
-        conn = self.db.connect()
-        conn.executescript(SCHEMA)
+        # Repeating executescript on reads can commit another request's pending writes.
+        return self.db.run_schema_once("assistant_time_tracking", SCHEMA, self._upgrade)
+
+    @staticmethod
+    def _upgrade(conn):
         columns = {r[1] for r in conn.execute("PRAGMA table_info(recommended_actions)")}
         if "estimated_hours" not in columns:
             conn.execute("ALTER TABLE recommended_actions ADD COLUMN estimated_hours REAL")
-        return conn
 
     @staticmethod
     def _hours(value, allow_empty=False):

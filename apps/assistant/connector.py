@@ -349,7 +349,13 @@ def search_projects(args):
 
 
 def get_project(args):
-    project = _project(args.get("project_id"))
+    # Concurrent lookups can reuse the same SQLite statements on the shared
+    # connection. Keep the whole read together with schema setup and commits.
+    with db()._write_lock:
+        return _read_project(_project(args.get("project_id")))
+
+
+def _read_project(project):
     times = time_tracking.TimeStore(db())
     time_summary = times.rollup(project["id"])
     actions = []
