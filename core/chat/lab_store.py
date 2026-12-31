@@ -362,6 +362,20 @@ class LabStore:
             self._promote_next(conn, owner, now)
         return status == "completed"
 
+    def receive_backup(self, owner, data):
+        from .lab_trials import receipt, valid_backup
+        if not valid_backup(data):
+            return None
+        with self._write() as conn:
+            if not conn.execute("SELECT 1 FROM lab_runs WHERE user_id=? AND id=? AND version=? "
+                                "AND state IN ('completed','failed','stopped')",
+                                (owner, data["run"], data["version"])).fetchone():
+                return None
+            conn.execute("INSERT INTO lab_backup_status VALUES(?,?,?,?) ON CONFLICT(user_id, run) DO UPDATE SET "
+                         "status=excluded.status, shortfall=excluded.shortfall",
+                         (owner, data["run"], data["status"], data["shortfall"]))
+            return receipt(data)
+
     def receive_trials(self, user_id, batch):
         from .lab_trials import receive
         with self._write() as conn:

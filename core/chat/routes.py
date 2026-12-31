@@ -758,11 +758,14 @@ def _lab_exchange(identity, body):
         return {}
     store = lab_store()
     events = body.get("lab")
-    trial_ack = None
+    trial_ack = backup_ack = None
     for event in (events if isinstance(events, list) else [])[:8]:
         if isinstance(event, dict) and set(event) == {"trials"}:
             if body.get("lab_version") == 2 and not trial_ack:
                 trial_ack = store.receive_trials(owner, event["trials"])
+        elif isinstance(event, dict) and set(event) == {"backup"}:
+            if body.get("lab_version") == 2 and not backup_ack:
+                backup_ack = store.receive_backup(owner, event["backup"])
         else:
             store.report(owner, event)
     capable = body.get("lab_version") == 2
@@ -773,6 +776,8 @@ def _lab_exchange(identity, body):
         if isinstance(events, list) and events and isinstance(events[0], dict):
             if "run" in events[0]:
                 directive["ack"] = events[0]["run"]
+        if backup_ack:
+            directive["backup_ack"] = backup_ack
         if trial_ack:
             directive["trial_ack"] = trial_ack
     return {"lab": directive} if directive else {}

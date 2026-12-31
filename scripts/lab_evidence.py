@@ -6,6 +6,7 @@ import re
 from core.chat import lab_trials as trials
 from core.chat.lab_scoring import RADII, METRICS, sections
 from scripts.research_artifacts import write_json
+from scripts import lab_backup
 
 ROOT = Path(__file__).resolve().parents[1]
 ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError)
@@ -130,15 +131,19 @@ def journal_change(runner, data):
     if (event["run"] != run or manifest["run"] != run or saved["recipe"] != manifest["recipe"]
             or event["version"] != manifest["version"]):
         return
-    manifest["state"] = event["state"]
-    write_json(path, manifest)
-    rows, complete = collect(root / "out", saved["recipe"], event["scorecard"])
+    try:
+        rows, complete = collect(root / "out", saved["recipe"], event["scorecard"])
+    except ERRORS:
+        rows, complete = [], False
     metadata = {k: manifest[k] for k in ("schema", "run", "recipe", "version", "revision")}
     for start in range(0, len(rows), trials.BATCH):
         batch = dict(metadata, offset=start, total=len(rows), complete=complete and event["state"] == "completed",
                      rows=rows[start:start + trials.BATCH])
         if trials.valid(batch):
             write_json(runner.journal.parent / "trial-queue" / f"{run}-{start:04d}.json", batch)
+    manifest["state"] = event["state"]
+    write_json(path, manifest)
+    runner.next_backup = 0
 
 
 def save(runner, data):
@@ -153,6 +158,8 @@ def save(runner, data):
 def outgoing(runner):
     if not runner.journal:
         return []
+    if (runner.journal.parent / "drive.json").is_file():
+        lab_backup.schedule(runner)
     for path in sorted((runner.journal.parent / "trial-queue").glob("*.json")):
         try:
             batch = read(path)
@@ -161,10 +168,26 @@ def outgoing(runner):
                 return [{"trials": batch}]
         except ERRORS:
             continue
+    for path in sorted((runner.journal.parent / "backup-status").glob("*.json")):
+        try:
+            data = read(path)
+            if trials.valid_backup(data):
+                runner.pending_backup = (path, trials.receipt(data))
+                return [{"backup": data}]
+        except ERRORS:
+            continue
     return []
 
 
 def acknowledge(runner, directive):
+    backup = getattr(runner, "pending_backup", None)
+    if backup and directive.get("backup_ack") == backup[1]:
+        try:
+            if trials.receipt(read(backup[0])) == backup[1]:
+                backup[0].replace(backup[0].with_suffix(".sent"))
+            runner.pending_backup = None
+        except ERRORS:
+            pass
     pending = getattr(runner, "pending_trial", None)
     if pending:
         path, expected = pending

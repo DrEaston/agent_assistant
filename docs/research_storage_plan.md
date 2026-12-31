@@ -182,3 +182,30 @@ deployment check both notebooks, downloads, legacy links, connector output and
 Studio errors. Verify companion delivery separately. Roll back readers and
 stop new transfers if evidence disagrees, preserving old rows, local outputs
 and queued work for reconciliation.
+
+## Workstation recovery procedure
+
+Only the workstation companion can transfer files. Website deployment, notebook
+reads and numeric sync do not authorize Drive access. The signed-in workstation
+user needs an existing desktop OAuth client with the Drive API available and
+the optional Python packages `google-api-python-client` and
+`google-auth-oauthlib` in the companion environment. Keep all authorization
+files in the private user profile, outside Git. Never send them to Studio.
+
+1. From the installed Lab runtime, run
+   `python -m scripts.lab_backup connect <private-desktop-client-file>` interactively.
+   Enter the intended account locally. Review the Google consent page. The helper
+   requests only `drive.file`, verifies the account and My Drive root and shows
+   available bytes before offering to enable transfers. Cancel to leave them off.
+   Run `python -m scripts.lab_backup check` for a read-only check.
+2. After each terminal run and daily while the companion is running, it checks
+   locally bound runs and writes private My Drive files named
+   `Dieter <track> <run> <role>`. Search for the notebook lookup key to find
+   `manifest.json`. The manifest contains file roles, sizes, SHA-256 checksums
+   and private references. The original Lab files stay in place. Unknown older
+   directories without proof of their Lab ID remain untouched.
+3. Use the role in that manifest with
+   `python -m scripts.lab_backup restore <track> <run> <role> <new-folder>`.
+   A failed check leaves any partial download separate from working files.
+   To pause transfers set the private `drive.json` setting `enabled` to false.
+   Never fix a privacy or space warning by sharing a folder or upgrading storage.

@@ -178,6 +178,7 @@
         {% else %}Configuration details unavailable{% endif %}
       </summary>
       <p>{{ attempt.when }}{% if attempt.retry_of %} · Retry of {{ attempt.retry_of }}{% endif %}</p>
+      <p>Private backup · {{ attempt.backup }} · Search Drive for <strong>{{ attempt.lookup }}</strong></p>
       <p>Recipe fingerprint · {{ attempt.version or "unavailable" }}</p>
       <p>Source revision · {{ evidence.revision if evidence and evidence.revision else "unavailable" }}</p>
       {% if evidence %}

@@ -18,7 +18,14 @@ RATES = set("args first top3 ask-R ask-P clarify_precision clarify_recall escala
             "unwanted_write_rate escalation_rate pair_accuracy false_activity_rate shifted_rate active_rate".split())
 DIGEST = re.compile("[a-f0-9]{64}")
 REVISION = re.compile("[a-f0-9]{40}")
+BACKUP = {"verified": "Verified", "account": "Paused · wrong account", "privacy": "Paused · check privacy",
+          "capacity": "Paused · capacity unknown", "space": "Paused · insufficient space",
+          "conflict": "Paused · conflicting files", "corrupt": "Paused · checksum mismatch",
+          "missing": "No recoverable files found", "authorization": "Paused · Drive authorization needed",
+          "unsafe": "Paused · unsafe files", "retry": "Retry pending"}
 SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS lab_backup_status (
+       user_id INTEGER, run TEXT, status TEXT, shortfall INTEGER, PRIMARY KEY(user_id, run))""",
     """CREATE TABLE IF NOT EXISTS lab_trial_sets (
        user_id INTEGER, run TEXT, revision TEXT, expected INTEGER, complete INTEGER, conflict INTEGER DEFAULT 0,
        PRIMARY KEY(user_id,run))""",
@@ -137,3 +144,18 @@ def for_run(conn, owner, run):
                 settings[name] = labels[settings[name]]
     return dict(rows=rows, count=len({r["ordinal"] for r in rows}), expected=meta["expected"],
                 revision=meta["revision"], status="Conflict" if meta["conflict"] else status)
+
+def valid_backup(data):
+    return (isinstance(data, dict) and set(data) == {"run", "version", "status", "shortfall"}
+            and isinstance(data["run"], str) and re.fullmatch("[a-f0-9]{16}", data["run"])
+            and isinstance(data["version"], str) and DIGEST.fullmatch(data["version"])
+            and isinstance(data["status"], str) and data["status"] in BACKUP
+            and integer(data["shortfall"], 2**62))
+
+
+def backup_label(conn, owner, run):
+    row = conn.execute("SELECT status,shortfall FROM lab_backup_status WHERE user_id=? AND run=?",
+                       (owner, run)).fetchone()
+    if not row:
+        return "Unverified"
+    return BACKUP[row[0]] + (f" · short by {row[1]:,} bytes" if row[1] else "")

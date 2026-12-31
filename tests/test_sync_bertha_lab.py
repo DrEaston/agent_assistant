@@ -101,7 +101,7 @@ class SyncScript(unittest.TestCase):
         self.original = b"\xef\xbb\xbf# local\r\nPINNED = {'old': 'hash'}  # keep {}\r\nprint(PINNED)\r\n"
         self.launcher.write_bytes(self.original)
         self.modules = ["core/chat/lab_recipes.py", "core/chat/lab_scoring.py", "core/chat/lab_crash.py",
-                        "core/chat/lab_trials.py", "scripts/lab_evidence.py", "scripts/research_probe.py"]
+                        "core/chat/lab_trials.py", "scripts/lab_evidence.py", "scripts/lab_backup.py", "scripts/research_probe.py"]
         for package in PACKAGES:
             self.modules.extend(f"{package}/{name}" for name in ("run_bakeoff.py", "models.py"))
         for relative in self.modules:

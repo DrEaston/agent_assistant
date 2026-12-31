@@ -972,7 +972,7 @@ def studio_lab(request: Request, said: str = "", problem: str = ""):
 
 @router.post("/research/sync")
 def research_sync(request: Request, destination: str = Form("/research", alias="next")):
-    admin(request)
+    _research_admin(request)
     from core.chat import routes as chat_routes
     from core.chat.lab_notebooks import TRACKS, test_url
     from core.chat.lab_recipes import RECIPES

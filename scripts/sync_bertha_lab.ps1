@@ -142,7 +142,7 @@ if (-not $NoPull) {
 # P24 imports the display probe from lab-v2/scripts. Keep the local GPU gate separate.
 $packages = @('scripts/ask_deeter_bakeoff', 'scripts/calcium_bakeoff')
 $modules = @('core/chat/lab_recipes.py', 'core/chat/lab_scoring.py', 'core/chat/lab_crash.py',
-             'core/chat/lab_trials.py', 'scripts/lab_evidence.py')
+             'core/chat/lab_trials.py', 'scripts/lab_evidence.py', 'scripts/lab_backup.py')
 if (-not $OnlyIfChanged) { $modules += 'scripts/research_probe.py' }
 $protected = @('p24.py', 'bertha_gpu.py', 'bertha_lab.py', 'lab_runner.py', 'manifest.json')
 foreach ($package in $packages) {

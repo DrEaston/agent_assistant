@@ -592,6 +592,7 @@ def render_markdown(payload: dict) -> str:
     for attempt in payload["attempts"]:
         retry = f" · retry of {attempt['retry_of']}" if attempt.get("retry_of") else ""
         lines.append(f"- [{attempt['run_id']}]({attempt['lab_url']}) · {attempt['when']} · {attempt['state']}{retry}")
+        lines.append(f"  - Private backup: {attempt['backup']} · Lookup: {attempt['lookup']}")
         evidence = attempt["trials"]
         lines.append(f"  - Recipe fingerprint: {attempt['version'] or 'unavailable'}")
         if evidence:
@@ -712,6 +713,7 @@ class LabNotebookStore:
         completed_runs = []
         failed_runs = []
         attempts = []
+        has_backups = self._table_exists(conn, "lab_backup_status")
         has_trials = self._table_exists(conn, "lab_trial_sets")
         for r in all_runs:
             rid = r["recipe"]
@@ -722,6 +724,8 @@ class LabNotebookStore:
                 version = r.get("version") or ""
                 attempt["version"] = version if lab_trials.DIGEST.fullmatch(version) else ""
                 attempt["trials"] = lab_trials.for_run(conn, owner, r["id"]) if has_trials else None
+                attempt["backup"] = lab_trials.backup_label(conn, owner, r["id"]) if has_backups else "Unverified"
+                attempt["lookup"] = f"Dieter {TRACKS[family]} {r['id']}"
                 attempts.append(attempt)
             ts = r.get("finished_at") or r.get("started_at") or r.get("created_at")
             if r["state"] == "completed" and card:
