@@ -79,6 +79,24 @@
           <strong>{{ comp.label }}</strong>
           <span class="small muted">{{ comp.when }} · <a href="{{ comp.lab_url }}">Lab run {{ comp.run_id }}</a></span>
         </div>
+        {% if comp.recordings %}
+        <p>{{ comp.verdict }}</p>
+        <p class="small">Values in each cell follow {{ comp.method_order }}.</p>
+        <table class="data-table">
+          <thead><tr><th>Recording</th>{% for col in comp.columns %}<th>{{ col.label }}</th>{% endfor %}<th>Outcome</th></tr></thead>
+          <tbody>
+          {% for row in comp.recordings %}
+            <tr>
+              <th scope="row">{{ row.label }}</th>
+              {% for col in comp.columns %}
+              <td class="num">{% for method in row.methods %}{{ "%.4g"|format(method[col.key]) }}{% if not loop.last %} / {% endif %}{% endfor %}</td>
+              {% endfor %}
+              <td>{{ row.outcome }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
         <table class="data-table">
           <thead>
             <tr>
@@ -97,6 +115,7 @@
             {% endfor %}
           </tbody>
         </table>
+        {% endif %}
       </div>
       {% endfor %}
     {% else %}

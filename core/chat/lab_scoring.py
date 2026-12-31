@@ -66,6 +66,7 @@ def clean_scorecard(card, rid=None):
             if not (row.keys() >= set(HELDOUT_FIELDS) and -1 <= row["spike_correlation"] <= 1
                     and row["abs_peak_shift"] >= 0 and 0 <= row["false_activity_rate"] <= 1):
                 return {}
+        return {name: {key: row[key] for key in HELDOUT_FIELDS} for name, row in result.items()}
     return result
 
 
