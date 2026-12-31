@@ -21,12 +21,12 @@ CONFIG = dict(bits=4, quant="nf4", rank=16, alpha=32, length=1024,
 DEFAULT_EPOCHS = 2
 
 
-def samples(rows, repeats):
+def samples(rows, repeats, catalog=cases.TOOLS):
     for row in rows:
         tool = row["expected"]
         answer = dict(choice=dict(tool=tool, args=row["args"]), alternatives=[], confidence=1)
         for _ in range(repeats if tool == "clarify" else 1):
-            yield models.messages(cases.request(row)), json.dumps(answer)
+            yield models.messages(cases.request(row), catalog), json.dumps(answer)
 
 
 def configurations():
@@ -34,11 +34,11 @@ def configurations():
             for r, w, a in product((8, 16), (1, 3, 5), ("independent", "paired"))]
 
 
-def units(rows, repeats):
+def units(rows, repeats, catalog=cases.TOOLS):
     # One paired unit per scenario. Extra clarify repetitions are singletons.
     pairs = {}
     for row in rows:
-        examples = list(samples([row], repeats))
+        examples = list(samples([row], repeats, catalog))
         if "pair" in row:
             pairs.setdefault(row["pair"], []).append(examples.pop())
         for example in examples:
@@ -84,9 +84,9 @@ class Adapter:
             return models.ask(True), 0
 
 
-def predict_adapter(model, tokenizer, split, rows):
+def predict_adapter(model, tokenizer, split, rows, splits=None):
     adapter = Adapter(model, tokenizer)
-    catalog = sweep_hybrid.catalog_for(split)
+    catalog = sweep_hybrid.catalog_for(split, splits)
 
     def route(row):
         return adapter.predict(cases.request(row), catalog)[0], None
@@ -178,21 +178,22 @@ def train(opts, examples):
     tokenizer.save_pretrained(opts.out)
     if opts.sweep:
         model.eval()
-        return clean_card({name: predict_adapter(model, tokenizer, name, opts.splits[name])
+        return clean_card({name: predict_adapter(model, tokenizer, name, opts.splits[name], opts.splits)
                            for name in ("dev", "blind", "unseen")})
 
 
 def sweep_configs(splits):
     configs = configurations()
     for config in configs:
-        config["examples"] = sum(map(len, units(splits["train"], config["clarify_weight"])))
+        catalog = sweep_hybrid.catalog_for("train", splits)
+        config["examples"] = sum(map(len, units(splits["train"], config["clarify_weight"], catalog)))
     return configs
 
 
 def sweep_id(path, epochs, splits, configs):
     base = [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in sorted(path.iterdir())
             if p.is_file()]
-    return fingerprint([CONFIG, path.resolve(), base, epochs, splits, configs])
+    return fingerprint([CONFIG, path.resolve(), base, epochs, getattr(splits, "digest", splits), configs])
 
 
 def sweep(opts):
@@ -215,7 +216,8 @@ def sweep(opts):
         else:
             folder.mkdir(exist_ok=True)
             job = SimpleNamespace(**(vars(opts) | config | dict(splits=splits, out=folder)))
-            card = train(job, list(units(splits["train"], job.clarify_weight)))
+            catalog = sweep_hybrid.catalog_for("train", splits)
+            card = train(job, list(units(splits["train"], job.clarify_weight, catalog)))
             result = dict(run_id=run_id, checkpoint=folder.name, config=config, scores=card)
             write_json(marker, result)
             gc.collect()
@@ -226,7 +228,7 @@ def sweep(opts):
         tmp.replace(log)
         best = max(results, key=lambda r: sweep_hybrid.quality(r["scores"]["dev"]))
         write_json(out / "champion.json", best)
-        write_json(out / "scorecard.json", best["scores"])
+        sweep_hybrid.save_card(out, splits, best["scores"])
     return best
 
 
@@ -252,7 +254,11 @@ def main(argv=None):
     if opts.sweep:
         return sweep(opts)
     opts.arm, opts.rank = "independent", CONFIG["rank"]
-    examples = list(samples(cases.load(opts.cases, training=True), opts.clarify_weight))
+    if opts.cases and opts.cases.suffix.lower() == ".kiwi":
+        edition = cases.frozen_splits(opts.cases, opts.dev, opts.blind)
+        examples = list(samples(edition["train"], opts.clarify_weight, edition.catalog("train")))
+    else:
+        examples = list(samples(cases.load(opts.cases, training=True), opts.clarify_weight))
     print(json.dumps(dict(CONFIG, examples=len(examples), epochs=opts.epochs,
                           clarify_weight=opts.clarify_weight)))
     if opts.dry_run:

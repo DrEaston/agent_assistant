@@ -1,4 +1,4 @@
-"""Invented examples. No connection to a running app."""
+"""Offline router cases. Built-ins and private frozen editions never call tools."""
 import hashlib
 import json
 import unicodedata
@@ -63,6 +63,21 @@ def valid(tool, args, catalog=TOOLS):
     if not isinstance(tool, str) or tool not in catalog or not isinstance(args, dict):
         return False
     key = catalog[tool][1]
+    if isinstance(key, dict):
+        props = key["properties"]
+        if not set(key["required"]) <= args.keys() <= props.keys():
+            return False
+        for name, value in args.items():
+            spec = props[name]
+            if type(value) is not {"string": str, "integer": int, "boolean": bool}.get(spec["type"]):
+                return False
+            if isinstance(value, str) and not value.strip():
+                return False
+            if "enum" in spec and value not in spec["enum"]:
+                return False
+            if type(value) is int and not spec.get("minimum", value) <= value <= spec.get("maximum", value):
+                return False
+        return True
     return (not args if not key else
             set(args) == {key} and isinstance(args[key], str) and bool(args[key].strip()))
 
@@ -141,6 +156,11 @@ BLIND = (
 
 
 def frozen_splits(training=None, dev=None, blind=None):
+    if training and Path(training).suffix.lower() == ".kiwi":
+        if dev or blind:
+            raise ValueError("A frozen edition cannot be mixed with other splits")
+        from .private_cases import read
+        return read(training)
     train = load(training, training=True)
     train.extend(permission_pairs("note_search", ["Maple", "Daisy", "Birch", "Willow"]))
     train.extend(permission_pairs("recipe_search", ["Beans", "Kale", "Pears", "Corn"]))
