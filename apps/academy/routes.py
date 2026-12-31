@@ -1,6 +1,6 @@
 
 from fastapi import APIRouter, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from database import get_current_user_id
 from core.notify.store import clean_url, optional_learning
 from . import classes as academy_classes, grader, presentation
@@ -98,6 +98,12 @@ def academy_depth(campaign_id: int, depth: str = Form(...)):
     store._conn().execute("UPDATE academy_campaigns SET depth=? WHERE id=? AND user_id=?", (depth, campaign_id, get_current_user_id())); store.db._commit()
     return RedirectResponse(f"/academy/{campaign_id}", 303)
 
+def _can_revise(skill, evidence):
+    return (evidence and evidence["assessor"] and evidence["new_level"] is not None
+            and evidence["new_level"] < skill["target_mastery"] and skill["available"]
+            and skill["quest"] and evidence["quest_id"] in (None, skill["quest"]["id"]))
+
+
 @router.get("/academy/{campaign_id}/chapter/{skill_id}", response_class=HTMLResponse)
 def academy_chapter(request: Request, campaign_id: int, skill_id: int, hint: int = 0, simulation: int = 0):
     campaign = _campaign_or_404(campaign_id)
@@ -109,31 +115,62 @@ def academy_chapter(request: Request, campaign_id: int, skill_id: int, hint: int
     index = chapters.index(current)
     lesson = presentation.lesson_view(skill)
     hint = max(0, min(hint, len(lesson["hints"])))
-    lesson_reports = store.lesson_feedback_for(get_current_user_id(), campaign_id=campaign_id, skill_id=skill_id)
-    return render("academy_quest.html", request=request, campaign=campaign, skill=skill, lesson=lesson, chapter=current,
-                  previous=chapters[index - 1] if index else None, following=chapters[index + 1] if index + 1 < len(chapters) else None,
+    uid = get_current_user_id()
+    lesson_reports = store.lesson_feedback_for(uid, campaign_id=campaign_id, skill_id=skill_id)
+    attempts = store.attempts(uid, campaign_id, skill_id)
+    evidence = store.evidence_for(uid, campaign_id, attempts[0]["id"]) if attempts else None
+    return render("academy_quest.html", request=request, campaign=campaign, campaign_id=campaign_id,
+                  skill=skill, lesson=lesson, chapter=current, evidence=evidence, attempts=attempts,
+                  can_revise=_can_revise(skill, evidence),
+                  previous=chapters[index - 1] if index else None,
+                  following=chapters[index + 1]["skill"] if index + 1 < len(chapters) else None,
                   total=len(chapters), hint=hint, simulation=bool(simulation), lesson_reports=lesson_reports)
 
 @router.post("/academy/{campaign_id}/chapter/{skill_id}/evidence")
 @router.post("/apps/academy/{campaign_id}/quest/{skill_id}/evidence")
-def academy_evidence(campaign_id: int, skill_id: int, answer: str = Form(...), evidence_type: str = Form("challenge"), hints: int = Form(0)):
+def academy_evidence(request: Request, campaign_id: int, skill_id: int, answer: str = Form(...),
+                     evidence_type: str = Form("challenge"), hints: int = Form(0), after: int | None = Form(None)):
     if not answer.strip(): raise HTTPException(400)
     campaign = _campaign_or_404(campaign_id)
     skill = next((s for s in campaign["skills"] if s["id"] == skill_id), None)
     if not skill: raise HTTPException(404)
-    evidence_id = store.record_learner_evidence(get_current_user_id(), campaign_id, skill_id, evidence_type, answer, hints)
+    uid = get_current_user_id()
+    unchanged = False
+    if after:
+        previous = store.evidence_for(uid, campaign_id, after)
+        if not previous or previous["skill_id"] != skill_id:
+            raise HTTPException(404)
+        unchanged = previous["answer"].strip() == answer.strip()
+    evidence_id = 0 if unchanged else store.record_learner_evidence(
+        uid, campaign_id, skill_id, evidence_type, answer, hints, after=after)
+    replay = evidence_id == 0
+    if replay:
+        attempts = store.attempts(uid, campaign_id, skill_id)
+        if not attempts:
+            raise HTTPException(409)
+        evidence_id = attempts[0]["id"]
+        if store.evidence_for(uid, campaign_id, evidence_id)["answer"] != answer.strip():
+            raise HTTPException(409, "A newer answer exists. Keep your edits and check the latest attempt.")
     if not evidence_id: raise HTTPException(403)
-    grader.grade(store, get_current_user_id(), campaign_id, evidence_id)
-    return RedirectResponse(f"/academy/{campaign_id}/review/{evidence_id}", 303)
+    review = f"/academy/{campaign_id}/review/{evidence_id}"
+    # The enhanced form can show a durable save before the slow subscription
+    # turn. Plain forms still grade immediately and use POST/redirect/GET.
+    if request.headers.get("X-Academy-Submit") == "save":
+        return {"review": review, "grade": not replay}
+    if not replay:
+        grader.grade(store, uid, campaign_id, evidence_id)
+    return RedirectResponse(review, 303)
 
 @router.post("/academy/{campaign_id}/review/{evidence_id}/grade")
-def academy_grade(campaign_id: int, evidence_id: int):
+def academy_grade(request: Request, campaign_id: int, evidence_id: int):
     uid = get_current_user_id()
     evidence = store.evidence_for(uid, campaign_id, evidence_id)
     if not evidence:
         raise HTTPException(404)
     if not evidence["assessor"]:
         grader.grade(store, uid, campaign_id, evidence_id)
+    if request.headers.get("X-Academy-Submit") == "grade":
+        return {"review": f"/academy/{campaign_id}/review/{evidence_id}"}
     return RedirectResponse(f"/academy/{campaign_id}/review/{evidence_id}", 303)
 
 
@@ -142,6 +179,8 @@ def academy_review(request: Request, campaign_id: int, evidence_id: int):
     uid = get_current_user_id()
     evidence = store.evidence_for(uid, campaign_id, evidence_id)
     if not evidence: raise HTTPException(404)
+    if request.headers.get("X-Academy-Submit") == "status":
+        return JSONResponse({"graded": bool(evidence["assessor"])}, headers={"Cache-Control": "no-store"})
     campaign = _campaign_or_404(campaign_id)
     skill = next((s for s in campaign["skills"] if s["id"] == evidence["skill_id"]), None)
     chapters = presentation.ordered_chapters(campaign)
@@ -153,7 +192,9 @@ def academy_review(request: Request, campaign_id: int, evidence_id: int):
         reference = grader.material(campaign_id, quest).get("rubric", {}).get("model_answer", "")
     reports = store.lesson_feedback_for(uid, campaign_id=campaign_id, skill_id=skill["id"], evidence_id=evidence_id)
     return render("academy_review.html", request=request, campaign_id=campaign_id, campaign=campaign, lesson_reports=reports,
-                  skill=skill, evidence=evidence, reference=reference, following=following)
+                  skill=skill, evidence=evidence, reference=reference, following=following,
+                  can_revise=_can_revise(skill, evidence),
+                  attempts=store.attempts(uid, campaign_id, skill["id"]))
 
 # ---- old links keep working (bookmarks, notifications) ----
 

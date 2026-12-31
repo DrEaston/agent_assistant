@@ -5,6 +5,7 @@
 {% block content %}
 {{ ui.page_header(skill.title, crumbs=(("Academy", "/academy"), (campaign.title, "/academy/" ~ campaign.id)), sub="Chapter " ~ chapter.number ~ " of " ~ total ~ (" · about " ~ lesson.minutes ~ " min" if lesson.minutes else "")) }}
 <main class="wrap stack academy-lesson">
+{% if evidence %}{% include "academy_attempt.html" %}{% endif %}
 <details class="card academy-outline"><summary>Chapter outline</summary><ol>{% for s in lesson.slides %}<li>{{ s.title }}</li>{% endfor %}<li>Practice</li><li>Your evidence</li></ol></details>
 <section class="card stack academy-epitome" aria-labelledby="academy-goal"><span class="pill">Big picture</span><h2 id="academy-goal">What you will be able to do</h2><p class="academy-prose">{{ lesson.epitome.model }}</p>
 {% if lesson.epitome.stakes %}<p class="small"><strong>Why it matters:</strong> {{ lesson.epitome.stakes }}</p>{% endif %}
@@ -43,9 +44,19 @@
 {% if hint %}<div id="academy-hints" class="stack">{% for h in lesson.hints[:hint] %}{% call ui.banner("info") %}Hint {{ loop.index }} of {{ lesson.hints|length }}: {{ h }}{% endcall %}{% endfor %}<p class="small muted">Hints are free and don't change XP.</p></div>{% endif %}
 {% if simulation %}<div id="academy-sim" class="card sunk stack"><strong>Simulation</strong>{{ render_blocks(lesson.simulation_blocks) }}</div>{% endif %}</div>{% endcall %}
 {% if lesson.sources %}<p class="small muted">Sources: {{ lesson.sources|join(", ") }}</p>{% endif %}
-<form class="card stack" method="post" action="/academy/{{ campaign.id }}/chapter/{{ skill.id }}/evidence"><input type="hidden" name="hints" value="{{ hint }}"><input type="hidden" name="evidence_type" value="challenge"><label for="evidence">Your evidence</label>{% if simulation %}<p class="small muted">Answer the Challenge above for grading. You can use the simulation as your example.</p>{% endif %}<textarea id="evidence" name="answer" required data-academy-keep></textarea><button>Submit evidence</button></form>
+{% if simulation %}<p class="small muted">Answer the Challenge above for grading. You can use the simulation as your example.</p>{% endif %}
+{% if evidence and (not evidence.assessor or can_revise) %}
+<a class="button" href="#academy-result">{{ "Return to feedback" if evidence.assessor else "Return to pending answer" }}</a>
+{% else %}
+<form class="card stack" method="post" action="/academy/{{ campaign.id }}/chapter/{{ skill.id }}/evidence" data-academy-submit>
+<input type="hidden" name="after" value="{{ evidence.id if evidence else 0 }}">
+<input type="hidden" name="hints" value="{{ hint }}"><input type="hidden" name="evidence_type" value="challenge">
+<label for="evidence">Your evidence</label>
+<textarea id="evidence" name="answer" required data-academy-keep></textarea><button>Submit evidence</button>
+<p role="status" tabindex="-1"></p></form>
+{% endif %}
 {% include "academy_reports.html" %}
 <nav class="row spread">{% if previous %}<a class="button quiet" href="/academy/{{ campaign.id }}">Mission map</a>{% endif %}{% if following %}<span class="small muted">Next chapter: {{ following.title }}</span>{% endif %}</nav>
 </main>
 {% endblock %}
-{% block after %}<script src="/static/ui/academy.js"></script>{% endblock %}
+{% block after %}<script src="{{ asset_url('academy.js') }}"></script>{% endblock %}

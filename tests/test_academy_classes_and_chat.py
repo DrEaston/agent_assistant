@@ -126,6 +126,65 @@ class AcademyClassesAndChatTests(unittest.TestCase):
                 reset_current_user_id(token)
             self.assertEqual(8, turn.call_count)
 
+    def test_mobile_save_feedback_revision_and_replay(self):
+        cid, sid = self.campaign["id"], self.skill["id"]
+        chapter = f"/academy/{cid}/chapter/{sid}"
+        path = chapter + "/evidence"
+        save = {"X-Academy-Submit": "save"}
+        grade = {"X-Academy-Submit": "grade"}
+        status = {"X-Academy-Submit": "status"}
+        original = {"answer": "First <answer>", "after": self.evidence_id, "hints": 1}
+        failed = self.grade_result(mastery=1, review_on="", reason="Explain both rules.",
+                                   rubric_results={"Blocks private IPs": "Met: blocks",
+                                                   "Limits permissions": "Missing: second rule"})
+        with mock.patch("apps.academy.grader.subscription_turn",
+                        side_effect=[failed, TimeoutError(), self.grade_result()]) as turn:
+            saved = self.client.post(path, data=original, headers=save).json()
+            review = saved["review"]
+            self.assertTrue(saved["grade"])
+            self.assertFalse(self.client.get(review, headers=status).json()["graded"])
+            self.assertIn("Grade now", self.client.get(review + "?grading=1").text)
+            self.assertNotIn("SECRET MODEL ANSWER", self.client.get(chapter).text)
+            turn.assert_not_called()
+            self.client.post(review + "/grade", headers=grade)
+            self.assertTrue(self.client.get(review, headers=status).json()["graded"])
+            html = self.client.get(review).text
+            self.assertLess(html.index("Mastery 1 of 4"), html.index("Your answer"))
+            for page in (html, self.client.get(chapter).text):
+                for text in ("Target 2 of 4", "Explain both rules.", "Missing: second rule", "Met: blocks",
+                             "Revise &amp; resubmit", "First &lt;answer&gt;</textarea>", "Discuss this feedback"):
+                    self.assertIn(text, page)
+                self.assertNotIn("Continue to next chapter", page)
+            self.assertIn("SECRET MODEL ANSWER", html)
+            self.assertNotIn("SECRET MODEL ANSWER", self.client.get(chapter).text)
+            self.assertIn('href="' + review + '"', self.client.get(f"/academy/{cid}").text)
+            attempt = int(review.split("/")[-1])
+            for after in (self.evidence_id, attempt):
+                self.assertEqual({"review": review, "grade": False}, self.client.post(
+                    path, data={**original, "after": after}, headers=save).json())
+            self.assertEqual(409, self.client.post(path, data={**original, "answer": "Stale"}, headers=save).status_code)
+            turn.assert_called_once()
+            revised = self.client.post(path, data={"after": attempt, "answer": "Both rules", "hints": 1},
+                                       headers=save).json()["review"]
+            self.assertNotEqual(review, revised)
+            self.client.post(revised + "/grade", headers=grade)
+            for url in (revised, chapter):
+                pending = self.client.get(url).text
+                self.assertIn("Grade pending", pending)
+                self.assertIn("Grade now", pending)
+                self.assertNotIn("Submit evidence", pending)
+                self.assertNotIn("SECRET MODEL ANSWER", pending)
+            self.assertIn("First &lt;answer&gt;", self.client.get(review).text)
+            self.assertIn("See latest attempt", self.client.get(review).text)
+            self.assertIn("Passed", self.client.post(revised + "/grade").text)
+            self.client.post(revised + "/grade", headers=grade)
+            self.assertEqual(3, turn.call_count)
+            self.assertIn("Both rules", turn.call_args.args[1])
+            self.assertEqual(20, self.store.campaign(self.uid, cid)["skills"][0]["xp"])
+            self.assertEqual(3, len(self.store.attempts(self.uid, cid, sid)))
+            self.assertEqual([], self.store.attempts(self.other_uid, cid, sid))
+            self.assertEqual(404, self.client.get(review.replace(f"/{cid}/", "/999/"), headers=status).status_code)
+
     def test_record_feedback_validates_attempt_without_changing_progress(self):
         cid = self.campaign["id"]
         args = dict(campaign_id=cid, skill_id=self.skill["id"], evidence_id=self.evidence_id,
