@@ -36,7 +36,7 @@ class Lifecycle(unittest.TestCase):
         self.j.register(self.spec, authorized=self.spec)
 
     def journal(self):
-        def measure(challenge):
+        def measure(challenge, resource):
             if self.current.gpu is None:
                 return self.current
             return replace(self.current, gpu=replace(self.current.gpu, challenge=challenge))
@@ -136,16 +136,16 @@ class Lifecycle(unittest.TestCase):
         self.run_stage("prepare")
         seen = []
 
-        def capture(challenge):
+        def capture(challenge, resource):
             seen.append(replace(self.free, gpu=replace(self.free.gpu, challenge=challenge)))
             return dict(gpu="clear", vram=999, lease=challenge)
 
         self.j.measure = capture
         self.assertIsNone(self.claim())
-        self.j.measure = lambda challenge: seen[0]
+        self.j.measure = lambda challenge, resource: seen[0]
         self.assertIsNone(self.claim())
         self.open()
-        self.j.measure = lambda challenge: seen[0]
+        self.j.measure = lambda challenge, resource: seen[0]
         self.assertIsNone(self.claim())
 
     def test_only_approved_checkout_and_source_at_claim_and_launch(self):
@@ -339,7 +339,7 @@ class Lifecycle(unittest.TestCase):
         self.assertIsNone(self.claim())
         self.open()
         self.assertIsNone(self.claim(replace(self.free, measured=99)))
-        self.j.measure = lambda challenge: None
+        self.j.measure = lambda challenge, resource: None
         self.assertIsNone(self.claim())
 
     def test_restart_and_resume(self):
@@ -487,8 +487,8 @@ class Lifecycle(unittest.TestCase):
         samples = []
         measure = self.j.measure
 
-        def replay(challenge):
-            samples.append(measure(challenge))
+        def replay(challenge, resource):
+            samples.append(measure(challenge, resource))
             return samples[0]
         self.j.measure = replay
         _, reservation, _ = self.claim()

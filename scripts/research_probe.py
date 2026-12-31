@@ -98,8 +98,8 @@ def _times(kernel):
     return ticks[0], ticks[1] + ticks[2]
 
 
-def sample(lease):
-    result = {"lease": lease}
+def cpu_ram():
+    """Measure available CPU percent and physical MiB locally, without a GPU query."""
     try:
         kernel = ctypes.windll.kernel32
         idle, total = _times(kernel)
@@ -107,10 +107,19 @@ def sample(lease):
         idle2, total2 = _times(kernel)
         # MEMORYSTATUSEX begins with two DWORDs and seven unsigned 64-bit values.
         memory = (ctypes.c_ulonglong * 8)(64)
-        if kernel.GlobalMemoryStatusEx(memory) and total2 > total:
-            result.update(cpu=100 * (idle2 - idle) // (total2 - total), ram=memory[2] >> 20)
+        if (kernel.GlobalMemoryStatusEx(memory) and 0 <= memory[2] <= memory[1]
+                and total2 > total and 0 <= idle2 - idle <= total2 - total):
+            return 100 * (idle2 - idle) // (total2 - total), memory[2] >> 20
     except (AttributeError, OSError):
         pass
+    return None
+
+
+def sample(lease):
+    result = {"lease": lease}
+    available = cpu_ram()
+    if available is not None:
+        result.update(cpu=available[0], ram=available[1])
     try:
         result.update(gpu_sample())
     except (AttributeError, KeyError, OSError, subprocess.SubprocessError, ValueError):
