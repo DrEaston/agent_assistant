@@ -72,7 +72,10 @@ class LabStore:
         with self.lock:
             conn = self.db.connect()
             if not self._ready:
+                from . import lab_trials
                 conn.execute(SCHEMA)
+                for statement in lab_trials.SCHEMA:
+                    conn.execute(statement)
                 columns = {r[1] for r in conn.execute("PRAGMA table_info(lab_runs)")}
                 for name, kind in (("version", "TEXT NOT NULL DEFAULT ''"), ("campaign_id", "TEXT"),
                                    ("retry_at", "REAL DEFAULT 0"), ("pending_note", "TEXT"),
@@ -358,6 +361,11 @@ class LabStore:
         if status == "completed":
             self._promote_next(conn, owner, now)
         return status == "completed"
+
+    def receive_trials(self, user_id, batch):
+        from .lab_trials import receive
+        with self._write() as conn:
+            return receive(conn, user_id, batch)
 
     def report(self, user_id, event):
         if not isinstance(event, dict):

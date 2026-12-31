@@ -194,6 +194,8 @@ class LabRunner:
             self.saved = json.loads(self.journal.read_text(encoding="utf8"))
 
     def _save(self, data):
+        from scripts import lab_evidence
+        lab_evidence.save(self, data)
         if self.journal:
             write_json(self.journal, data)
         self.saved = data
@@ -201,7 +203,8 @@ class LabRunner:
     def take(self):
         if self.saved.get("event"):
             return [self.saved["event"]]
-        return self.events[:]
+        from scripts import lab_evidence
+        return self.events[:] or lab_evidence.outgoing(self)
 
     def _terminal(self, run_id, state, note="", scorecard=None, version=""):
         event = dict(run=run_id, state=state, note=note, scorecard=scorecard or {}, version=version,
@@ -356,6 +359,8 @@ class LabRunner:
     def step(self, directive):
         """Called only after a successful exchange. Reconcile before restarting."""
         directive = directive or {}
+        from scripts import lab_evidence
+        lab_evidence.acknowledge(self, directive)
         self.events = []
         if self.saved.get("event"):
             if self.journal and directive.get("ack") != self.saved["event"]["run"]:

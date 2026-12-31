@@ -161,6 +161,39 @@
     {% endif %}
     {% endcall %}
 
+    {% if p.attempts %}
+    {% call ui.section("Run details") %}
+    {% for attempt in p.attempts %}
+    <details class="card stack">
+      {% set evidence = attempt.trials %}
+      <summary>{{ attempt.recipe }} · {{ attempt.run_id }} · {{ attempt.state }} ·
+        {% if evidence %}{{ evidence.count }} configurations · {{ evidence.status }}
+        {% else %}Configuration details unavailable{% endif %}
+      </summary>
+      <p>{{ attempt.when }}{% if attempt.retry_of %} · Retry of {{ attempt.retry_of }}{% endif %}</p>
+      <p>Recipe fingerprint · {{ attempt.version or "unavailable" }}</p>
+      <p>Source revision · {{ evidence.revision if evidence and evidence.revision else "unavailable" }}</p>
+      {% if evidence %}
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Configuration scores">
+        <table class="data-table">
+          <thead><tr><th>Configuration</th><th>Evaluation</th><th>Settings</th><th>Scores</th></tr></thead>
+          <tbody>
+          {% for row in evidence.rows %}
+            <tr><th scope="row">{{ row.ordinal + 1 }}{% if row.selected %} · Selected{% endif %}</th>
+              <td>{{ row.evaluation }}</td>
+              <td>{% for key, value in row.settings.items() %}{{ key }} {{ value }}<br>{% endfor %}</td>
+              <td>{% for key, value in row.metrics.items() %}{{ key }} {{ "%.4g"|format(value) }}<br>{% endfor %}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </details>
+    {% endfor %}
+    {% endcall %}
+    {% endif %}
+
     {% call ui.section("Experiment history & Lab links") %}
     {% if p.history %}
     <div class="card flush">

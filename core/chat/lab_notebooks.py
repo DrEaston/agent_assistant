@@ -22,6 +22,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+from . import lab_trials
 from .lab_recipes import CALCIUM, CAMPAIGNS, FAMILIES, KIWI, RECIPES, RULES, recipe
 from .lab_scoring import KIWI_SPLIT_RECIPES, champion, clean_scorecard
 
@@ -587,6 +588,11 @@ def render_markdown(payload: dict) -> str:
     for attempt in payload["attempts"]:
         retry = f" · retry of {attempt['retry_of']}" if attempt.get("retry_of") else ""
         lines.append(f"- [{attempt['run_id']}]({attempt['lab_url']}) · {attempt['when']} · {attempt['state']}{retry}")
+        evidence = attempt["trials"]
+        lines.append(f"  - Recipe fingerprint: {attempt['version'] or 'unavailable'}")
+        if evidence:
+            lines.append(f"  - Source revision: {evidence['revision'] or 'unavailable'} · "
+                         f"{evidence['count']} configurations · {evidence['status']}")
     if "snapshot" in payload:
         lines.extend(["## Saved snapshot (source runs missing, may be outdated)", "", payload["snapshot"]])
     return "\n".join(lines)
@@ -697,12 +703,17 @@ class LabNotebookStore:
         completed_runs = []
         failed_runs = []
         attempts = []
+        has_trials = self._table_exists(conn, "lab_trial_sets")
         for r in all_runs:
             rid = r["recipe"]
             spec = recipe(rid) or {}
             card = _parse_card(r) if r["state"] == "completed" else {}
             if r["state"] in ("completed", "failed", "stopped"):
-                attempts.append(_attempt(r, card))
+                attempt = _attempt(r, card)
+                version = r.get("version") or ""
+                attempt["version"] = version if lab_trials.DIGEST.fullmatch(version) else ""
+                attempt["trials"] = lab_trials.for_run(conn, owner, r["id"]) if has_trials else None
+                attempts.append(attempt)
             ts = r.get("finished_at") or r.get("started_at") or r.get("created_at")
             if r["state"] == "completed" and card:
                 completed_runs.append((r, spec, card, ts))
