@@ -38,19 +38,27 @@ def _hash_stream(stream, size, deadline):
     return digest.hexdigest()
 
 
-def _open_local(root, name):
-    """Deny concurrent writes and deletion for the lifetime of this Windows handle."""
+def local_root(root):
+    """Validate the fixed local directory before any lookup inside it."""
     if os.name != "nt":
         raise OSError("Research file locking requires Windows")
-    import _winapi
     import ctypes
-    import msvcrt
 
     root = Path(root)
     if (not root.is_absolute() or not re.fullmatch("[a-zA-Z]:", root.drive)
             or ctypes.windll.kernel32.GetDriveTypeW(root.anchor) != 3  # DRIVE_FIXED
             or root.resolve(strict=True) != root or not root.is_dir()):
         raise ValueError("Expected a fixed local research directory")
+    return root
+
+
+def _open_local(root, name):
+    """Deny concurrent writes and deletion for the lifetime of this Windows handle."""
+    root = local_root(root)
+    import _winapi
+    import ctypes
+    import msvcrt
+
     path = root / name
     # Never follow a link at the leaf, including one swapped in after a path check.
     share_read, open_reparse_point = 1, 0x00200000
