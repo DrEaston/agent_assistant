@@ -23,7 +23,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from .lab_recipes import CALCIUM, CAMPAIGNS, FAMILIES, KIWI, RECIPES, RULES, recipe
-from .lab_scoring import champion, clean_scorecard
+from .lab_scoring import KIWI_SPLIT_RECIPES, champion, clean_scorecard
 
 LOCK = threading.RLock()
 
@@ -133,6 +133,9 @@ RECIPE_META = {
     "ask_qlora_sweep": _meta(
         "QLoRA Sweep", "Compare ways to train a small adapter to recognize when a request needs clarification.",
         ROUTER_GOAL, "Check the selected adapter on unseen permission requests without retuning it."),
+    "ask_kiwi_cascade": _meta(
+        "Hybrid + QLoRA", "Can the fast matcher handle easy requests and send only uncertain ones to the trained adapter?",
+        ROUTER_GOAL, "Compare blind accuracy, handoff rate and response times with the Hybrid and QLoRA sweeps."),
     "ask_architecture_ablation": _meta(
         "Architecture", "Compare text matching, a trained router and combinations of routing stages.",
         "Find the simplest design that preserves accurate, safe tool choices.",
@@ -175,7 +178,7 @@ def _attempt(row, card):
     """Record a run's highest primary metric separately from champion eligibility."""
     rid = row["recipe"]
     metric = RULES[family_for_recipe(rid)]["metric"]
-    candidates = ("dev",) if rid in ("ask_hybrid_sweep", "ask_qlora_sweep") else card
+    candidates = ("dev",) if rid in KIWI_SPLIT_RECIPES else card
     score = max((dict(model=name, value=card[name][metric], metric=metric)
                  for name in candidates if metric in card.get(name, {})),
                 key=lambda s: s["value"], default=None)
@@ -294,6 +297,8 @@ def _diagnose_failure(rid: str, note: str) -> str:
             "Check the installed local model and server (default 127.0.0.1:11434/v1, qwen3:8b). "
             "The hybrid router can share this model when the specialist is offline."
         )
+    if rid == "ask_kiwi_cascade":
+        return "Check for a completed local QLoRA Sweep with the same base model and cases, then check the Lab log."
     if rid in ("ask_hybrid_sweep", "ask_qlora_sweep") and ("set up" in low or "missing" in low):
         base = "QLoRA requires a local model folder in DIETER_KIWI_BASE. " if rid == "ask_qlora_sweep" else ""
         return (base + "Check DIETER_LAB_PYTHON and DIETER_KIWI_CASES if set. "
@@ -346,6 +351,7 @@ def _build_charts(family: str, comparisons: list[dict]) -> list[dict]:
         "calcium_synthetic_cuda": 2,
         "calcium_eval_calibrate": 1,
         "ask_qlora_sweep": 4,
+        "ask_kiwi_cascade": 4,
         "ask_hybrid_sweep": 3,
         "ask_architecture_ablation": 3,
         "ask_gpu_bakeoff": 2,
@@ -492,6 +498,14 @@ def _interpret_and_recommend(
                     f"QLoRA sweep reached dev args {_fmt_num(d.get('args'))} "
                     f"(unwanted writes {_fmt_num(d.get('unwanted_write_rate'))})"
                     + (f" and blind args {_fmt_num(b.get('args'))}." if b else ".")
+                )
+        if "ask_kiwi_cascade" in by_recipe:
+            rows = {r["model"]: r["metrics"] for r in by_recipe["ask_kiwi_cascade"]["rows"]}
+            if "blind" in rows:
+                b = rows["blind"]
+                interp.append(
+                    f"Hybrid + QLoRA reached blind args {_fmt_num(b.get('args'))} with an escalation rate of "
+                    f"{_fmt_num(b.get('escalation_rate'))} and p95 latency of {_fmt_num(b.get('p95_ms'))} ms."
                 )
         failed_recipes = {r["recipe"] for r in failed_runs}
         if "ask_gpu_bakeoff" in failed_recipes:
@@ -767,7 +781,8 @@ class LabNotebookStore:
                 present_keys.update(sec_metrics.keys())
             cols = [{"key": k, "label": label} for k, label in fam_columns if k in present_keys]
             for key in ("unwanted_write_rate", "unwanted_read_rate", "invalid", "clarify_recall",
-                        "p50_ms", "active_cells", "cells", "threshold", "silent_regions", "shifted_rate"):
+                        "escalation_rate", "p50_ms", "p95_ms", "active_cells", "cells", "threshold",
+                        "silent_regions", "shifted_rate"):
                 if key in present_keys:
                     cols.append({"key": key, "label": key.replace("_", " ").capitalize()})
             if not cols:

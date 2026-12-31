@@ -72,6 +72,11 @@ RECIPES = {
         "argv": ("{PY}", "-E", "-s", "-B", "-m", "scripts.ask_deeter_bakeoff.train_qlora_router", "--sweep",
                  "--cases", "{CASES}", "--base", "{BASE}", "--out", "{OUT}"),
     },
+    "ask_kiwi_cascade": {
+        "models": (), "family": "ask", "label": "Run Hybrid + QLoRA", "gpu": True, "timeout": 3600,
+        "argv": ("{PY}", "-E", "-s", "-B", "-m", "scripts.ask_deeter_bakeoff.kiwi_cascade",
+                 "--cases", "{CASES}", "--base", "{BASE}", "--out", "{OUT}"),
+    },
     "ask_architecture_ablation": {
         "models": ("text_tfidf", "text_bm25_char", "trained_fast_router", "cascade_10", "cascade_20"),
         "family": "ask", "label": "Run Router Architecture Ablation", "gpu": False, "timeout": 600,

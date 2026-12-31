@@ -47,6 +47,24 @@ The cleanest, highest-leverage architecture is a **3-tier calibrated cascade beh
    - Only fires when Kiwi's calibrated uncertainty (token logprob margin / risk score) is high, multi-step planning is needed,
      or Curtis toggles **Deep**.
 
+## Offline Stage 2 experiment (Studio #482)
+
+Use **Run Hybrid + QLoRA** in Lab after a completed QLoRA Sweep. This standalone
+recipe leaves the four-step Kiwi ladder and live routing unchanged.
+
+1. Find the last successful local sweep with all 12 results. Verify its base,
+   cases and settings match. Choose the adapter on development scores only and
+   load it once, offline. Stop if the required local files are missing.
+2. Keep permission denials, explicit writes and ambiguous requests on the fast
+   clarification path. Sweep the match score, margin and specialist confidence
+   cutoffs on development cases. Minimize unwanted writes, reads and invalid
+   answers before maximizing accuracy, breaking ties toward fewer handoffs.
+3. Freeze the cutoffs. Time fresh predictions on development, blind and unseen
+   cases, one pass per split. Compare exact tool and argument matches, unwanted
+   reads and writes, handoff rate and p50/p95 milliseconds with the two sweeps
+   in the Kiwi notebook. Timing excludes model loading and calibration. Only
+   numeric scorecards leave the machine. No tools run during evaluation.
+
 ## 4. Next models worth training & evaluating on Bertha
 
 1. **Trained Small Encoder / Bi-Encoder Tool Retriever (MiniLM / ModernBERT / DeBERTa-small, 22M–150M params):**

@@ -4,6 +4,7 @@ import math
 from .lab_recipes import RECIPES, RULES
 
 TRAINED = ("SUPPORT", "ConvAttn", "DenoiseUNet")
+KIWI_SPLIT_RECIPES = ("ask_hybrid_sweep", "ask_qlora_sweep", "ask_kiwi_cascade")
 CALIBRATION = "calcium_eval_calibrate"
 RADII = (2, 3, 4, 5, 6)
 BASELINES = ("Raw", "Mean4", "Median4")
@@ -24,7 +25,7 @@ METRICS = set("""first top3 args ask-P ask-R escalate invalid p50-ms p95-ms clar
 
 
 def sections(rid):
-    if rid in ("ask_hybrid_sweep", "ask_qlora_sweep"):
+    if rid in KIWI_SPLIT_RECIPES:
         return ("dev", "blind", "unseen")
     if rid == "ask_architecture_ablation":
         return ABLATION
@@ -60,7 +61,7 @@ def champion(recipe_id, run_id, card, incumbent):
     family = RECIPES[recipe_id]["family"]
     rule = RULES[family]
     metric = rule["metric"]
-    if recipe_id in ("ask_hybrid_sweep", "ask_qlora_sweep"):
+    if recipe_id in KIWI_SPLIT_RECIPES:
         candidates = ("dev",)
         guards = {"unwanted_read_rate": -1, "invalid": -1}
         window = "dev"
