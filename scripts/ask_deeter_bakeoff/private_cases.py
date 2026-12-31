@@ -1,5 +1,6 @@
 """Build and check a private, immutable Kiwi edition. No app imports at Lab runtime."""
 import argparse
+import copy
 import json
 from pathlib import Path
 import re
@@ -178,20 +179,27 @@ def questions(database, owner):
 
 
 def extend(edition, texts):
-    """Conservative automatic labels. Match exact held-out numeric patterns, skip uncertain turns."""
-    import copy
+    """Use only development wording and explicit ID lookups. Skip uncertain turns."""
     data = copy.deepcopy(edition.data)
     data["archive"] = False
     seen = {cases.prompt_hash(r["prompt"]) for rows in edition.values() for r in rows}
-    patterns = set()
-    for split in ("dev",):
-        for row in edition[split]:
-            if len(row["args"]) != 1 or row.get("local"):
-                continue
-            (key, value), = row["args"].items()
-            if type(value) is int and row["prompt"].count(str(value)) == 1:
-                left, right = row["prompt"].split(str(value))
-                patterns.add((re.escape(left) + r"([1-9][0-9]{0,8})" + re.escape(right), row["expected"], key))
+    number = r"([1-9][0-9]{0,8})"
+    patterns = {
+        (r"(?:show|open|read|pull up)(?: me)?(?: the)? " + noun + r" #?" + number + r"[.?]?", tool, key)
+        for noun, tool, key in (
+            ("recipe", "kitchen_get_recipe", "recipe_id"),
+            ("shopping list", "kitchen_get_shopping_list", "list_id"),
+            ("project", "assistant_get_project", "project_id"),
+            ("studio report", "studio_get_report", "report_id"),
+        )
+    }
+    for row in edition["dev"]:
+        if len(row["args"]) != 1 or row.get("local"):
+            continue
+        (key, value), = row["args"].items()
+        if type(value) is int and row["prompt"].count(str(value)) == 1:
+            left, right = row["prompt"].split(str(value))
+            patterns.add((re.escape(left) + number + re.escape(right), row["expected"], key))
     rules = [(re.compile(p, re.I), tool, key) for p, tool, key in patterns]
     for text in texts:
         h = cases.prompt_hash(text)
@@ -203,7 +211,7 @@ def extend(edition, texts):
         tool, key, value = matches.pop()
         args = {key: value}
         app = data["catalog"][tool][0]
-        split = "unseen" if app == "logbook" else ("dev" if int(h[0], 16) < 8 else "blind")
+        split = "dev" if int(h[0], 16) < 8 else "blind"
         if cases.valid(tool, args, edition.catalog(split)):
             data["splits"][split].append(dict(prompt=text, app=app, expected=tool, args=args, local=True))
             seen.add(h)
