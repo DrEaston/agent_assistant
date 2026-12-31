@@ -104,10 +104,14 @@ class Sample:
     gpu: LocalGPU | None
 
     def blocker(self, spec, stage, challenge):
-        if (not positive(self.free_cpu) or self.free_cpu < spec.cpu[stage] + spec.reserve_cpu
+        if (not positive(self.free_cpu) or self.free_cpu > 100
+                or self.free_cpu < spec.cpu[stage] + spec.reserve_cpu
                 or not positive(self.free_ram) or self.free_ram < spec.ram[stage] + spec.reserve_ram):
             return "CPU or RAM unavailable"
         if STAGES[stage][1] == "gpu":
+            if (type(self.gpu) is LocalGPU and self.gpu.challenge == challenge
+                    and self.gpu.imaging_active is True):
+                return "imaging process detected"
             if type(self.gpu) is not LocalGPU or not self.gpu.idle(challenge):
                 return "GPU busy or unknown"
             if not positive(self.free_vram) or self.free_vram < spec.vram + spec.reserve_vram:
@@ -277,7 +281,7 @@ class Journal:
             grant = self.clearance(spec.build, name, reservation)
             if type(grant) is not Clearance or not grant.valid(spec, name, reservation, started):
                 return "approval or dependency unavailable", None
-            sample = self.measure(challenge)
+            sample = self.measure(challenge, STAGES[stage][1])
             inputs = self._inputs(spec, row)
             if inputs is None:
                 return "recipe or input unavailable", None

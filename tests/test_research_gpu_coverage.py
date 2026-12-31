@@ -13,7 +13,7 @@ OTHER = "luid_0x00000000_0x00000001_phys_0"
 BUS = "0000:02:00.0"
 
 
-def counters(adapter=TARGET, allocated=True, active=True):
+def counters(adapter=TARGET, allocated=True, active=True, copying=False):
     rows = []
     for tick in (101, 102):
         time = (11644473600 + tick) * 10_000_000
@@ -23,7 +23,7 @@ def counters(adapter=TARGET, allocated=True, active=True):
             rows.append(f"{instance},dedicated usage,{int(allocated and pid == 72341)},0")
             rows.append(f"{instance},shared usage,{int(allocated and pid == 92822)},0")
             rows.append(f"{instance}_eng_0_engtype_3d,running time,{tick if active else 101},0")
-            rows.append(f"{instance}_eng_1_engtype_copy,running time,10,0")
+            rows.append(f"{instance}_eng_1_engtype_copy,running time,{tick if copying else 10},0")
     return rows
 
 
@@ -73,8 +73,19 @@ class GPUCoverage(unittest.TestCase):
         self.assertEqual({
             "gpu": "busy", "windows_memory_users": 2, "nvidia_processes": 2,
             "windows_only": 1, "nvidia_only": 1, "engines_observed": 2, "engines_active": 1,
+            "active_users": 2, "active_outside_nvidia": 1,
             "nvidia_used_mib": 3, "windows_dedicated_mib": 2,
         }, result)
+
+    def test_activity_outside_compute_list_even_without_allocations(self):
+        rows = counters(allocated=False, copying=True)
+        result = self.observe(rows)
+        self.assertEqual(result["windows_only"], 0)
+        self.assertEqual(result["engines_active"], 2)
+        self.assertEqual(result["active_users"], 2)
+        self.assertEqual(result["active_outside_nvidia"], 2)
+        self.assertEqual(result["gpu"], "busy")
+        self.assertEqual(self.observe(rows, {"72341", "92822"})["active_outside_nvidia"], 0)
 
     def test_no_positive_clearance_even_when_quiet(self):
         result = self.observe(counters(allocated=False, active=False) + counters(OTHER))
