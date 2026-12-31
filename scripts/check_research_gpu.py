@@ -108,8 +108,11 @@ def _windows(rows, adapter, start, end):
         if dedicated.keys() != processes | {None} or memory["shared usage"].keys() != processes:
             raise ValueError
         allocated.update(pid for pid in processes if dedicated[pid] or memory["shared usage"][pid])
-    active = {key[1] for key in new if new[key] > old[key]}
-    return allocated, len(engine_ids), len(active), after["dedicated usage"][None] >> 20
+    # Retain activity independently of allocations. A process can use an
+    # engine even when both memory snapshots show zero for that process.
+    active = {(pid, engine) for (pid, engine, kind), value in new.items()
+              if value > old[pid, engine, kind]}
+    return allocated, len(engine_ids), active, after["dedicated usage"][None] >> 20
 
 
 def check():
@@ -129,11 +132,13 @@ def check():
     except (AttributeError, KeyError, OSError, subprocess.SubprocessError, ValueError):
         return unknown
     # Counts are observations, never proof of complete graphics or imaging coverage.
+    active_users = {pid for pid, _ in active}
     return {
         "gpu": "busy" if pids or allocated or active else "unknown",
         "nvidia_processes": len(pids), "windows_memory_users": len(allocated),
         "windows_only": len(allocated - pids), "nvidia_only": len(pids - allocated),
-        "engines_observed": engines, "engines_active": active,
+        "engines_observed": engines, "engines_active": len({engine for _, engine in active}),
+        "active_users": len(active_users), "active_outside_nvidia": len(active_users - pids),
         "nvidia_used_mib": used, "windows_dedicated_mib": dedicated,
     }
 

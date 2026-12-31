@@ -223,10 +223,33 @@ It resolves the single NVIDIA PCI address to a Windows adapter identifier
 after sampling because loading the CUDA driver can add a memory user.
 It compares users of dedicated or shared GPU memory with NVIDIA's compute
 list in both directions and counts distinct engines whose running time
-increased. The memory totals come from different counters at different
+increased. It also counts distinct active processes missing from NVIDIA's
+compute list, including those without a visible memory allocation.
+The memory totals come from different counters at different
 instants and may differ. Only aggregate numbers appear in the output.
 
 An unknown result without counts means the check could not compare the
 samples. Even stable, matching counts cannot prove that Windows listed every
 process or engine. This diagnostic never reports clearance, runs on a timer,
 or sends observations to Studio. The companion and Lab gates are unchanged.
+
+### Local measurements for the restricted journal
+
+Supply `scripts.research_admission.measure` as the journal's measurement
+callback to exercise admission on Windows. The journal chooses CPU or GPU
+from the approved stage and samples again at launch. Both check recent
+idle CPU percentage and available physical RAM in MiB against the stage
+budget plus headroom. Invalid readings block the stage. CPU stages skip
+the GPU and process queries entirely.
+
+For training, the adapter also samples free VRAM and the compute process
+count, and looks for the known #403 Python module invocation. Only a match
+leaves the local process query. A different invocation, inaccessible command
+line, or absent match cannot exclude imaging. A positive match supplies a
+fixed reason for blocking. The adapter always leaves graphics and engine
+coverage unknown, so even an empty compute list cannot admit training.
+
+This is an opt-in local check with no dispatcher. The running companion
+still sends only advisory readings. Live execution still requires verified
+coverage, authenticated clearance, a trusted checkout, and process and
+output verification as described above.

@@ -148,6 +148,32 @@ class Lifecycle(unittest.TestCase):
         self.j.measure = lambda challenge, resource: seen[0]
         self.assertIsNone(self.claim())
 
+    def test_local_measurements_recheck_cpu_then_block_unverified_gpu(self):
+        from scripts import research_admission as local
+
+        self.j.measure = local.measure
+        with patch.object(local.time, "monotonic", return_value=100), \
+                patch.object(local, "cpu_ram", return_value=(4, 12)) as available, \
+                patch.object(local, "imaging_activity", return_value=True) as imaging, \
+                patch.object(local, "_gpu_usage", return_value=(15, 0)) as gpu:
+            for reading in (None, (101, 12), (2, 12), (4, 7)):
+                available.return_value = (4, 12)
+                reservation = self.claim()[1]
+                available.return_value = reading
+                self.assertIsNone(self.launch(reservation))
+                self.assertEqual(self.j.summary(7)["state"], "blocked")
+            available.return_value = (4, 12)
+            self.run_stage("prepare")
+            imaging.assert_not_called()
+            gpu.assert_not_called()
+            self.assertIsNone(self.claim())
+            self.assertEqual(self.j.summary(7)["reason"], "imaging process detected")
+            imaging.return_value = None
+            self.assertIsNone(self.claim())
+            self.assertEqual(self.j.summary(7)["reason"], "GPU busy or unknown")
+            self.assertEqual(gpu.call_count, 2)
+            self.assertEqual(imaging.call_count, 2)
+
     def test_only_approved_checkout_and_source_at_claim_and_launch(self):
         original = self.checkouts["prepare"]
         for invalid in (None, replace(original, clean=False), replace(original, clean=1),
