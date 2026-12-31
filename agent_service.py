@@ -430,6 +430,7 @@ class AgentService:
             "completed",
             "done",
             "mark",
+            "marked",
             "deployed",
             "uploaded",
             "set up",
@@ -440,7 +441,8 @@ class AgentService:
             "local hosting",
         ]
 
-        if not any(phrase in lower for phrase in mutation_phrases):
+        # Whole words only: "completed" says something got done; "completely" or "incomplete" don't (Studio #487).
+        if not any(re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", lower) for phrase in mutation_phrases):
             return False
 
         return not used_context_project or not project_updates_applied

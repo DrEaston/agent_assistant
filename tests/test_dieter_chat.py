@@ -275,6 +275,36 @@ class MainSiteChatTests(unittest.TestCase):
                                                                                        page_url="/apps/planner")))
         self.assertEqual(claude.seen, [])
 
+    def test_research_question_goes_to_the_chat_not_the_old_planner(self):
+        # Studio #487: on /research, "complete" made the old planner ask "which project?" and the dock reloaded.
+        question = "Now that we have a good denoiser, would we reanalyze the complete ca imaging dataset?"
+        with mock.patch.object(self.api.claude_agent, "available", return_value=True):
+            for page in ("/research", "/research/kiwi", "/now", "/questions", "/reports/3", "/trainer-calendar",
+                         "/kitchen", "/recipes/4"):
+                self.assertTrue(self.api.dieter_chat_handles(self.api.DieterActionMessage(content=question,
+                                                                                          page_url=page)), page)
+        claude = script("Yes: rerun the full dataset with the new denoiser, starting with one session.")
+        data = self.ask(question, "/research", claude)
+        self.assertEqual(data["model"], "claude")
+        self.assertFalse(data.get("changed_fields"))
+        self.assertNotIn("Which project should I edit", data["assistant_message"])
+
+    def test_old_planner_reads_whole_words_only(self):
+        from agent_service import AgentService
+        needs = AgentService._needs_project_clarification
+        self.assertFalse(needs("is the dataset incomplete?", False, False, False))
+        self.assertFalse(needs("that went completely fine", False, False, False))
+        self.assertTrue(needs("mark it done", False, False, False))
+        self.assertTrue(needs("i completed the upload", False, False, False))
+
+    def test_a_question_back_is_not_a_change(self):
+        updates = [{"type": "project_clarification_needed", "projects": ["A"]},
+                   {"type": "step_already_completed", "project": "A", "step": "s", "action": "a"},
+                   {"type": "recipe_hosting_plan_updated", "project": "A", "already_current": True}]
+        self.assertEqual(self.api.applied_planner_updates(updates), [])
+        real = {"type": "action_added", "project": "A"}
+        self.assertEqual(self.api.applied_planner_updates(updates + [real]), [real])
+
     def test_trainer_questions_go_to_the_chat_and_notes_to_the_reflection(self):
         claude = script([("trainer_run", {"date": "2026-11-26"})], "17:10 for 3 miles: your fastest pace this fall.")
         data = self.ask("how did my race go today? legs felt good", "/apps/trainer/run/21133954975", claude)
