@@ -5,6 +5,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from PIL import Image
+
 from scripts import lab_backup as backup
 from scripts.research_artifacts import write_json
 
@@ -89,6 +91,30 @@ class Backup(TestCase):
         notice, = (self.parent / "backup-status").glob("*.json")
         self.assertIn("authorization", notice.read_text())
         self.assertNotIn("path", notice.read_text())
+
+    def test_only_bound_comparison_joins_private_restore(self):
+        path = self.root / "out" / backup.CLIP
+        Image.new("L", (8, 8)).save(path, save_all=True, append_images=[Image.new("L", (8, 8), 255)])
+        (path.parent / "other.png").write_bytes(b"private")
+        self.assertNotIn(backup.CLIP, dict(backup.outputs(self.root, self.manifest)))
+        for change in (dict(state="failed"), dict(recipe="calcium_synthetic_cuda")):
+            self.assertIsNone(backup.clip_digest(self.root, self.manifest | change))
+        self.manifest["clip_sha256"] = backup.clip_digest(self.root, self.manifest)
+        self.assertTrue(self.manifest["clip_sha256"])
+        write_json(self.root / "lab-manifest.json", self.manifest)
+        write_json(self.parent / "drive.json", {"enabled": True})
+        with patch.object(backup, "authorized", return_value=self.drive):
+            backup.reconcile(self.parent)
+        notice, = (self.parent / "backup-status").glob("*.json")
+        self.assertIn('"clip": true', notice.read_text())
+        self.assertIn("verified", notice.read_text())
+        self.assertNotIn(self.manifest["clip_sha256"], notice.read_text())
+        self.assertNotIn("private", str(self.drive.files))
+        restored = backup.restore(self.drive, "calcium", self.manifest["run"], backup.CLIP, self.parent / "fresh")
+        self.assertEqual(restored.read_bytes(), path.read_bytes())
+        path.write_bytes(b"replacement")
+        with self.assertRaises(backup.Pause):
+            backup.archive(self.root, self.manifest, self.drive)
 
     def test_verified_requires_real_download_then_reuses_receipt(self):
         write_json(self.parent / "drive.json", {"enabled": True})

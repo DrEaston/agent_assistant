@@ -1,10 +1,17 @@
-# Label conflicting pull requests `needs-refresh` and comment once. Clear the label when conflicts resolve.
-# Skip forks and leave branches untouched, even when they fall behind main.
+# Keeps ready pull requests mergeable as main moves (Studio #492; .github/scripts/refresh_prs.py says how).
+# A ready, green, conflict-free pull request that is behind main gets main merged in once, so ci reruns and
+# automerge can merge it. Drafts, `hold`, `risk-high`, pending or failing ci, and forks are left alone.
+# Conflicted pull requests are labelled `needs-refresh` with one note, and the label clears when they resolve.
+# Updates use REFRESH_TOKEN when it exists, because a push made with this workflow's own token starts no ci;
+# without it, the script starts ci on the new head itself.
 name: refresh-prs
 
 on:
   push:
     branches: [main]
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
   schedule:
     - cron: "17 */3 * * *"
   workflow_dispatch:
@@ -21,11 +28,11 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_TOKEN: ${{ secrets.REFRESH_TOKEN || secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
-      REFRESH_CAN_RUN_CI: "true"
+      REFRESH_CAN_RUN_CI: ${{ secrets.REFRESH_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - run: python .github/scripts/refresh_prs.py

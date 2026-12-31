@@ -25,7 +25,7 @@ METRICS = set("""first top3 args ask-P ask-R escalate invalid p50-ms p95-ms clar
     unwanted_write_rate unwanted_read_rate escalation_rate cases server_calls pair_accuracy p50_ms p95_ms
     server_p50_ms server_p95_ms mse psnr dff_snr_gain quiet_snr_gain abs_peak_shift amplitude_ratio trace_correlation
     spike_correlation false_activity_rate radius threshold active_cells cells silent_regions active_rate
-    shifted_rate""".split())
+    shifted_rate training_cases training_writer case_writer local_questions""".split())
 
 
 def sections(rid):

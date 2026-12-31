@@ -5,6 +5,39 @@ The small invented read catalog in `cases.py` covers recipes, notes, projects an
 workout history. This is a smoke test, not a reproduction of a larger benchmark.
 No Deeter account, model download, paid API or tool execution is involved.
 
+## Frozen connector editions
+
+Build with the site's Python environment on the research PC. Keep all inputs and
+outputs outside Git. Supply a private JSON object keyed by train, dev, blind and
+unseen. Each has a writer (Codex or Qwen3-8B) and requests. Each request has a
+tool and a pattern with named placeholders, plus a list of argument dictionaries
+in values. Use paired for a permission twin. Clarifications have an app and no
+arguments. A new app can add its read-only scalar tools to READS and the catalog
+builder. Review the connector projection before refreshing CATALOG_ID.
+
+Use separate authors and scenarios. Keep real text out of synthetic editions.
+Use only local aggregate wording features. For a purely synthetic edition eligible
+for the opt-in Drive archive, run the following with private paths.
+
+~~~powershell
+python -m scripts.ask_deeter_bakeoff.private_cases $source $edition --archive-synthetic
+~~~
+
+Choose a fresh .kiwi file each time. Before use, have a non-builder sample labels
+from every split and record the edition digest. Set DIETER_KIWI_CASES to that file
+for a new campaign. Hybrid, QLoRA and the cascade use the embedded catalog, with
+Logbook visible only for unseen evaluation. Only numeric counts and writer codes
+travel to Lab. Keep the source file in place through backup verification.
+
+To add new real questions periodically, use a local SQLite snapshot and the
+correct owner ID. The next edition keeps the previous splits, appends only
+unambiguous automatic labels to evaluation, and disables Drive export. Repeat
+the independent spot check locally. Never forward raw questions to a hosted model.
+
+~~~powershell
+python -m scripts.ask_deeter_bakeoff.private_cases $edition $next --database $snapshot --owner $owner
+~~~
+
 ## CPU check
 
 ```powershell

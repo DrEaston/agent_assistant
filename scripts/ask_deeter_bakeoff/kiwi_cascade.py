@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from . import cases, models, sweep_hybrid as hybrid, train_qlora_router as qlora
-from scripts.research_artifacts import clean_card, outside_git, write_json
+from scripts.research_artifacts import outside_git, write_json
 
 
 def latest_adapter(state, base, splits):
@@ -64,8 +64,8 @@ def cascade(stage, specialist, cuts, cache=None):
     return predict
 
 
-def calibrate(dev, specialist):
-    stage = hybrid.FastStage(cases.TOOLS)
+def calibrate(dev, specialist, catalog=cases.TOOLS):
+    stage = hybrid.FastStage(catalog)
     cache = {}
     grid = product((.45, .55, .65, .75), (.05, .10, .15, .20, .25), (.5, .7, .9))
 
@@ -85,15 +85,15 @@ def main(argv=None):
     splits = cases.frozen_splits(opts.cases)
     folder = latest_adapter(out.parent.parent, opts.base, splits)
     specialist = load_specialist(opts, folder)
-    cuts = calibrate(splits["dev"], specialist)
+    cuts = calibrate(splits["dev"], specialist, hybrid.catalog_for("dev", splits))
     # No calibration cache on the timed pass, even for dev.
     card = {}
     for split in ("dev", "blind", "unseen"):
-        stage = hybrid.FastStage(hybrid.catalog_for(split))
+        stage = hybrid.FastStage(hybrid.catalog_for(split, splits))
         card[split] = hybrid.evaluate(splits[split], cascade(stage, specialist, cuts))
     write_json(out / "champion.json", dict(checkpoint=folder.name, sweep=folder.parent.parent.name,
                                            thresholds=cuts))
-    write_json(out / "scorecard.json", clean_card(card))
+    hybrid.save_card(out, splits, card)
 
 
 if __name__ == "__main__":

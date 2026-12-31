@@ -95,6 +95,41 @@ class Trials(TestCase):
         self.lab.report(1, dict(run=self.run, state="completed", scorecard=self.card))
         self.assertIsNone(self.lab.receive_trials(1, batch))
 
+    def test_clip_notice_and_notebook_before_and_after_drive(self):
+        from scripts import lab_evidence
+        from PIL import Image
+
+        self.lab.report(1, dict(run=self.run, state="completed", version="b"*64))
+        notice = dict(run=self.run, version="b"*64, status="verified", shortfall=0, clip=True)
+        self.assertIsNone(self.lab.receive_backup(1, notice))
+        rid = "calcium_p4_cuda"
+        run = self.lab.request_run(1, rid)
+        root = self.root / "dieter-lab-example"
+        saved = dict(id=run, recipe=rid, checkpoint=root.name, version="a"*64)
+        runner = Mock(journal=self.root / "current.json", saved={})
+        lab_evidence.journal_change(runner, saved)
+        runner.saved = saved
+        out = root / "out"
+        out.mkdir()
+        Image.new("L", (8, 8)).save(out / "comparison.png", save_all=True,
+                                   append_images=[Image.new("L", (8, 8), 255)])
+        event = dict(run=run, state="completed", version=saved["version"], scorecard={})
+        lab_evidence.journal_change(runner, {"event": event})
+        self.lab.report(1, event)
+        book = LabNotebookStore(self.db)
+        self.assertNotIn("comparison.png", book.current(1, "calcium")["content_markdown"])
+        notice = read(self.root / "backup-status" / (run + ".json"))
+        self.assertEqual(notice, dict(run=run, status="authorization", version="a"*64, shortfall=0, clip=True))
+        for value in (1, "private", {"path": "private"}):
+            self.assertIsNone(self.lab.receive_backup(1, notice | dict(clip=value)))
+        for status, expected in (("authorization", "Drive authorization needed"), ("verified", "Verified")):
+            self.assertTrue(self.lab.receive_backup(1, notice | dict(status=status)))
+            body = book.current(1, "calcium")["content_markdown"]
+            self.assertIn(expected, body)
+            self.assertIn(f"Dieter calcium {run} comparison.png", body)
+            self.assertIn("no ground truth", body)
+            self.assertNotIn(str(self.root), body)
+
     def test_hybrid_only_selected_has_blind_and_unseen(self):
         grid = [dict(backend="tfidf", cuts=[i/100, .2, .5], dev={"args": .5}) for i in range(60)]
         write_json(self.root / "trials.json", grid)

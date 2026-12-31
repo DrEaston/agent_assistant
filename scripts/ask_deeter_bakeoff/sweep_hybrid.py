@@ -13,11 +13,41 @@ if not __package__:
     __package__ = "scripts.ask_deeter_bakeoff"
 
 from . import cases, models
+from .private_cases import Edition
 from scripts.research_artifacts import clean_card, fingerprint, outside_git, write_json
 
 
-def catalog_for(split):
+def catalog_for(split, splits=None):
+    if isinstance(splits, Edition):
+        return splits.catalog(split)
     return cases.TOOLS | cases.TRANSFER if split == "unseen" else cases.TOOLS
+
+
+def save_card(out, splits, card):
+    safe = clean_card(card)
+    if isinstance(splits, Edition):
+        splits.report(safe, out)
+    write_json(out / "scorecard.json", safe)
+
+
+def connector_args(shape, prompt):
+    """A conservative fast path. Leave complex extraction to the specialist."""
+    props = shape["properties"]
+    for key, spec in props.items():
+        if spec["type"] == "integer":
+            nums = re.findall(r"\b\d{1,9}\b", prompt)
+            if len(nums) == 1:
+                return {key: int(nums[0])}
+        if key == "through" and (date := re.search(r"\b\d{4}-\d\d-\d\d\b", prompt)):
+            return {key: date[0]}
+        if key == "query" and (match := re.search(r"\b(?:about|for|named)\s+(.+)", prompt, re.I)):
+            return {key: match[1].strip(" ?.\"")}
+        if key.endswith("_id") and (match := re.search(r"\b[a-zA-Z0-9_-]*\d[a-zA-Z0-9_-]*\b", prompt)):
+            return {key: match[0]}
+        for value in spec.get("enum", []):
+            if value in models.words(prompt):
+                return {key: value}
+    return {}
 
 
 def evaluate(rows, route):
@@ -92,7 +122,8 @@ class FastStage:
         match = re.search(r"\b(?:about|for|named|cook)\s+(.+)", prompt, re.I)
         if not match:
             match = re.search(r"\bproject\s+(.+)", prompt, re.I)
-        args = {key: match[1].strip(" ?.")} if key and match else {}
+        args = connector_args(key, prompt) if isinstance(key, dict) else (
+            {key: match[1].strip(" ?.")} if key and match else {})
         if (not row.get("allowed", True) or models.WRITE.search(prompt) or
                 models.AMBIGUOUS.search(prompt) or not cases.valid(top, args, self.catalog)):
             return models.ask(), 0., 0.
@@ -157,7 +188,7 @@ def main(argv=None):
     grid = list(product((.45, .55, .65, .75), (.05, .10, .15, .20, .25), (.5, .7, .9)))
     trials = []
     for name, encoder in encoders.items():
-        stage = FastStage(cases.TOOLS, encoder)
+        stage = FastStage(catalog_for("dev", splits), encoder)
         cache = {}
         for cuts in grid:
             metrics = evaluate(splits["dev"], router(stage, local, cuts, cache))
@@ -165,12 +196,12 @@ def main(argv=None):
     best = max(trials, key=lambda t: quality(t["dev"]))
     card = {}
     for split in ("dev", "blind", "unseen"):
-        stage = FastStage(catalog_for(split), encoders[best["backend"]])
+        stage = FastStage(catalog_for(split, splits), encoders[best["backend"]])
         card[split] = evaluate(splits[split], router(stage, local, best["cuts"]))
     write_json(out / "trials.json", trials)
     write_json(out / "champion.json", dict(backend=best["backend"], thresholds=best["cuts"],
                                           split_id=fingerprint(splits), online=bool(local)))
-    write_json(out / "scorecard.json", clean_card(card))
+    save_card(out, splits, card)
     return card
 
 

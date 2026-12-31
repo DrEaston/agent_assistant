@@ -49,5 +49,17 @@ standalone check never changes the campaign winner.
 
 ## Look at the results
 
+For real recordings with trained models, open `comparison.png` in a browser. This looping
+animated PNG uses Pillow, up to 180 consecutive scored frames at 80 ms per frame, and one
+fixed raw brightness range for all three panels. It shows the highest dF/F SNR gain among
+trained models for the first scored recording, including across sweep settings. If no gain is
+defined, the lowest mean squared error is used and labelled in the clip. The transfer
+check shows the first unseen recording. This visual comparison does not promote a campaign
+winner. There is no ground truth on real recordings, so smoothness alone cannot prove accuracy.
+
+The clip stays in the private output directory outside Git. With private Lab backups enabled,
+look up the exact Drive name in the notebook. The notebook receives only the backup status
+and a flag that a clip was saved.
+
 Open `scripts/calcium_review/index.html`, choose `frame_errors.csv` and `region_details.csv` from the output
 folder, click **Open pair**. `scorecard.json` has the summary table that also prints at the end of the run.

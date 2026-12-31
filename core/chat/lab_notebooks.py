@@ -59,7 +59,7 @@ FAMILY_META = {
         "methodology": [
             "Four-stage fixed allowlisted Lab ladder on Bertha's local RTX 3090: (1) unsupervised threshold calibration on local P4 recording, (2) CUDA synthetic ground-truth bake-off, (3) real P4 recording CUDA bake-off with matched train/test time blocks, and (4) temporal context sweep (k=2, 4, 8, 16 with a matched 16-frame split gap).",
             "Primary selection metric: higher dF/F SNR gain (dff_snr_gain). Biological guardrails forbid drops in AR(1) spike correlation or increases in absolute peak shift or silent-region false activity rate relative to the matched baseline.",
-            "Raw recordings and traces stay local. Dieter receives numeric evidence. Private checkpoint backups require separate authorization.",
+            "Source recordings and traces stay local. Dieter receives scores and backup status. Private Drive backups of checkpoints and comparison clips require authorization.",
         ],
         "limitations": [
             "Real P4 recording metrics evaluate unlabeled candidate tiles (150 active tiles, 30 quiet controls) ranked by intensity variation rather than paired ground-truth electrophysiology.",
@@ -468,6 +468,21 @@ def _interpret_and_recommend(family, comparisons, failed_runs):
             if values:
                 lines.append(f"{RECIPE_META[rid]['short_title']} exact tool and input matches · " + ", ".join(values) + ".")
         hybrid, adapter, cascade = KIWI_SPLIT_RECIPES
+        # Fixed labels only. Never accept arbitrary writer, path or prompt strings.
+        writers = {1: "Codex", 2: "Qwen3-8B"}
+        for rid, scores in cards.items():
+            dev = scores.get("dev", {})
+            if rid not in KIWI_SPLIT_RECIPES or dev.get("training_writer") not in writers:
+                continue
+            counts = [f"training {int(dev.get('training_cases', 0))} ({writers[dev['training_writer']]})"]
+            for name in ("dev", "blind", "unseen"):
+                row = scores.get(name, {})
+                if row.get("case_writer") in writers:
+                    source = writers[row["case_writer"]]
+                    if row.get("local_questions"):
+                        source += f" and {int(row['local_questions'])} local Ask questions"
+                    counts.append(f"{name} {int(row.get('cases', 0))} ({source})")
+            lines.append(f"{RECIPE_META[rid]['short_title']} requests by writer · " + ", ".join(counts) + ".")
         for split, label in (("dev", "Development"), ("blind", "Blind"), ("unseen", "Unseen")):
             matches = []
             for rid in KIWI_SPLIT_RECIPES:
@@ -648,6 +663,8 @@ def render_markdown(payload: dict) -> str:
         retry = f" · retry of {attempt['retry_of']}" if attempt.get("retry_of") else ""
         lines.append(f"- [{attempt['run_id']}]({attempt['lab_url']}) · {attempt['when']} · {attempt['state']}{retry}")
         lines.append(f"  - Private backup: {attempt['backup']} · Lookup: {attempt['lookup']}")
+        if attempt.get("clip"):
+            lines.append(f"  - {attempt['clip']}")
         evidence = attempt["trials"]
         lines.append(f"  - Recipe fingerprint: {attempt['version'] or 'unavailable'}")
         if evidence:
@@ -825,6 +842,14 @@ class LabNotebookStore:
                 attempt["trials"] = lab_trials.for_run(conn, owner, r["id"]) if has_trials else None
                 attempt["backup"] = lab_trials.backup_label(conn, owner, r["id"]) if has_backups else "Unverified"
                 attempt["lookup"] = f"Dieter {TRACKS[family]} {r['id']}"
+                if r.get("has_clip") and rid in lab_trials.CLIP_RECIPES:
+                    attempt["lookup"] += " comparison.png"
+                    attempt["clip"] = (
+                        "Bertha saved comparison.png in the run’s output folder. Open it in a browser to watch "
+                        "raw, the top trained model and Mean4 side by side on scored frames. The model has the "
+                        "highest signal-to-noise gain or, if unavailable, the lowest mean squared error. "
+                        "Real recordings have no ground truth. A smoother picture cannot prove "
+                        "accuracy, so read the scores alongside the clip.")
                 attempts.append(attempt)
             ts = r.get("finished_at") or r.get("started_at") or r.get("created_at")
             if r["state"] == "completed" and card:

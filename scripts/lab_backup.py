@@ -10,6 +10,7 @@ import threading
 import time
 
 from core.chat import lab_trials as trials
+from scripts.calcium_bakeoff.clip import FILENAME as CLIP
 from scripts.research_artifacts import outside_git, write_json
 
 SCOPE = "https://www.googleapis.com/auth/drive.file"
@@ -38,12 +39,48 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def clip_digest(root, manifest):
+    """Bind only the finished animation in a real recording run, never arbitrary images."""
+    path = root / "out" / CLIP
+    if (manifest["recipe"] in trials.CLIP_RECIPES and manifest["state"] == "completed"
+            and unlinked(root) and path.parent.is_dir() and unlinked(path.parent) and regular(path)):
+        with path.open("rb") as stream:
+            header = stream.read(64)
+        if header.startswith(b"\x89PNG\r\n\x1a\n") and b"acTL" in header:
+            return digest(path)
+
+
+def backup_event(manifest, status, shortfall=0):
+    event = dict(run=manifest["run"], version=manifest["version"], status=status, shortfall=shortfall)
+    if manifest.get("clip_sha256") and manifest["recipe"] in trials.CLIP_RECIPES:
+        event["clip"] = True
+    return event
+
+
 def outputs(root, manifest):
     """Yield closed outputs only. Derive safe logs and results instead of copying arbitrary JSON."""
     out = root / "out"
     if not out.is_dir() or not unlinked(root) or not unlinked(out):
         raise Pause("missing")
     rid = manifest["recipe"]
+    if rid in ("ask_hybrid_sweep", "ask_qlora_sweep", "ask_kiwi_cascade"):
+        from scripts.ask_deeter_bakeoff import private_cases
+        bundle = out / "synthetic.kiwi"
+        if bundle.exists():
+            if not regular(bundle) or bundle.stat().st_size > 4_000_000:
+                raise Pause("unsafe")
+            edition = private_cases.read(bundle)
+            source = Path(os.getenv("DIETER_KIWI_CASES", ""))
+            if (not edition.data["archive"] or source.suffix != ".kiwi" or not regular(source)
+                    or private_cases.read(source).digest != edition.digest):
+                raise Pause("unsafe")
+            # Re-serialize the validated edition, never upload arbitrary source bytes.
+            safe = root / "synthetic.kiwi"
+            if not safe.exists():
+                private_cases.write(safe, edition)
+            if not regular(safe) or digest(safe) != digest(source):
+                raise Pause("unsafe")
+            yield safe.name, safe
     if rid == "ask_qlora_sweep":
         for i in range(12):
             folder = out / f"adapter-{i:02d}"
@@ -68,6 +105,10 @@ def outputs(root, manifest):
             write_json(config, safe)
             yield config.name, config
     elif rid.startswith("calcium_"):
+        if manifest.get("clip_sha256"):
+            if clip_digest(root, manifest) != manifest["clip_sha256"]:
+                raise Pause("missing")
+            yield CLIP, out / CLIP
         for folder in [out, *sorted(out.glob("k*-*"))]:
             if folder != out and not re.fullmatch(r"k(2|3|4|8|16)-(" + "|".join(trials.LOSSES) + ")", folder.name):
                 continue
@@ -300,7 +341,7 @@ def reconcile(state):
             except Exception:
                 # Never forward exception strings, credentials or object references.
                 status = "retry"
-            event = dict(run=manifest["run"], version=manifest["version"], status=status, shortfall=shortfall)
+            event = backup_event(manifest, status, shortfall)
             notice = state / "backup-status" / (manifest["run"] + ".json")
             current = notice if notice.exists() else notice.with_suffix(".sent")
             if not current.exists() or json.loads(current.read_text()) != event:

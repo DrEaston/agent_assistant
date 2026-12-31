@@ -74,7 +74,7 @@ def obj(**fields):
 def schema(catalog):
     return obj(
         choice={"anyOf": [obj(tool=dict(type="string", enum=[tool]),
-                              args=obj(**({key: {"type": "string"}} if key else {})))
+                              args=key if isinstance(key, dict) else obj(**({key: {"type": "string"}} if key else {})))
                           for tool, (_, key, _) in catalog.items()]},
         alternatives=dict(type="array", maxItems=2, items=dict(type="string", enum=list(catalog))),
         confidence=dict(type="number", minimum=0, maximum=1),
@@ -86,6 +86,16 @@ SCHEMA = schema(TOOLS)
 
 def messages(prompt, tools=TOOLS):
     catalog = {t: {"argument": key, "description": desc} for t, (_, key, desc) in tools.items()}
+    # Keep the connector catalog inside the existing adapter context budget.
+    if any(isinstance(key, dict) for _, key, _ in tools.values()):
+        catalog = {}
+        for t, (_, shape, desc) in sorted(tools.items()):
+            params = []
+            if shape:
+                for key, spec in sorted(shape["properties"].items()):
+                    kind = "|".join(spec["enum"]) if "enum" in spec else spec["type"]
+                    params.append(key + ("" if key in shape["required"] else "?") + ":" + kind)
+            catalog[t] = f"{desc} ({', '.join(params)})"
     return [{"role": "system", "content": (
         "Predict a read only. Clarify if permission is denied. Choose clarify for writes, ambiguity or missing arguments. "
         "Copy argument values from the prompt. Return JSON with choice {tool,args}, "
