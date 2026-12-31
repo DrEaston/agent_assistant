@@ -859,6 +859,33 @@ def now_list(request):
     return _now_for(_user_id(), bool(notify_routes._state["is_admin"](request)), lambda: notify_routes.for_you(request))
 
 
+def _sync_github_pulls(user_id):
+    from core.chat import builds as chat_builds
+    from core.chat import routes as chat_routes
+
+    try:
+        chat_routes.builds().sync_github_pulls(user_id, chat_builds.all_pull_requests())
+    except Exception as exc:
+        print(f"Warning: pull request state could not sync: {type(exc).__name__}")
+
+
+def lab_fix_clock_tick():
+    """A campaign can be waiting even when its owner has no push subscriptions."""
+    from database import reset_current_user_id, set_current_user_id
+    from .lab_fixes import LabFixes
+
+    fixes = LabFixes(_state["db"])
+    for owner in fixes.waiting_runs():
+        token = set_current_user_id(owner)
+        try:
+            _sync_github_pulls(owner)
+            fixes.refresh(owner)
+        except Exception as exc:
+            print(f"Warning: Lab fix could not refresh: {type(exc).__name__}")
+        finally:
+            reset_current_user_id(token)
+
+
 def tick(user_id):
     """The hourly clock: his daily push, "3 things need you, about 10 min" (docs/now_screen_plan.md, step 4)."""
     import time
@@ -867,15 +894,7 @@ def tick(user_id):
     from core.notify import push as push_module
     from core.notify import routes as notify_routes
 
-    try:
-        from core.chat import builds as chat_builds
-        from core.chat import routes as chat_routes
-
-        chat_routes.builds().sync_github_pulls(user_id, chat_builds.all_pull_requests())
-        from .lab_fixes import LabFixes
-        LabFixes(_state["db"]).refresh(user_id)
-    except Exception as exc:
-        print(f"Warning: pull request state could not sync: {type(exc).__name__}")
+    _sync_github_pulls(user_id)
 
     try:
         from core.cost_monitor import CostStore, collect_if_due, evaluate_cost_alerts

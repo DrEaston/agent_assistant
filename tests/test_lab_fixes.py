@@ -68,15 +68,14 @@ class LabFixTests(unittest.TestCase):
         self.db._commit()
         self.studio.set_status(report, "done")
         clocks = [(name, fn) for name, fn in notify_store.clock_ticks() if name == "lab-fixes"]
-        push = Mock()
-        push.users.return_value = []
         with (patch.dict(studio_routes._state, db=self.db, store=self.studio),
-              patch.dict(notify_routes._state, store=Mock(), push=push),
+              patch.dict(notify_routes._state),
               patch.object(notify_routes, "clock_ticks", return_value=clocks),
               patch.object(routes, "builds", return_value=Builds(self.db, None)),
               patch("core.chat.builds.all_pull_requests", side_effect=[[], [pull], [pull]]) as pulls,
               patch.object(merges, "github_evidence", side_effect=[False, True]) as evidence):
-            notify_routes.run_tick()
+            notify_routes.configure(self.db)
+            self.assertEqual(0, notify_routes.run_tick()["people"])
             evidence.assert_not_called()
             self.assertEqual({}, self.lab.directive(1))
             notify_routes.run_tick()
@@ -89,6 +88,7 @@ class LabFixTests(unittest.TestCase):
             self.assertNotEqual(failed["id"], retry["run"])
             notify_routes.run_tick()
             self.assertEqual(3, pulls.call_count)
+            self.assertEqual(2, evidence.call_count)
             self.assertEqual(retry, self.lab.directive(1)["start"])
             self.assertEqual(2, len(self.lab.recent(1)))
 
