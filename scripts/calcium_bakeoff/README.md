@@ -27,6 +27,26 @@ A `.npy` movie is frames x height x width. A `.tif` needs `tifffile`. Keep movie
 Training uses the first 70% of frames, scoring the last 30%, with the same split for every method. Real
 recordings have no labelled cells, so the liveliest 16x16 tiles stand in as `cells` and the flattest as `silent`.
 
+## Check transfer on unseen recordings
+
+Use two or three full-size FITC time series from different days. Keep them outside Git.
+Put one series per numbered folder (`1`, `2`, optionally `3`) under a private `heldout`
+directory beside the training movie. To use another location, set `DIETER_CALCIUM_HELDOUT_DIR`
+on the companion. The Lab recipe **Run Held-out SUPPORT k8** stacks the numbered folders on
+first use, ignoring thumbnails and stills. Existing arrays take precedence. For a new set,
+use a fresh directory. Alternatively, prepare one array per movie ahead of time with NumPy
+and tifffile, using a separate output file each time.
+
+```
+python -m scripts.calcium_bakeoff.heldout <frame-folder> <private-directory>/1.npy
+```
+
+Arrays are numbered in filename order. The fit uses only the original training movie,
+with the context sweep's k=8, default loss and gap of 16. Each new recording uses its
+own 70/30 split for region selection and evaluation. SUPPORT must beat both filters
+on dF/F SNR gain without losing on any of the three biological guardrails. This
+standalone check never changes the campaign winner.
+
 ## Look at the results
 
 Open `scripts/calcium_review/index.html`, choose `frame_errors.csv` and `region_details.csv` from the output

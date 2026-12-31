@@ -2,6 +2,8 @@
 
 from math import isfinite
 
+from core.chat.lab_scoring import HELDOUT_ROWS
+
 _LOWER = {"mse", "abs_peak_shift", "false_activity_rate", "p50-ms", "p95-ms", "invalid", "escalate"}
 _EXTRA = (("p95-ms", "p95 ms"), ("invalid", "Invalid"), ("escalate", "Escalation"))
 _ALIASES = {"p50_ms": "p50-ms", "p95_ms": "p95-ms", "escalation_rate": "escalate"}
@@ -35,6 +37,9 @@ def summarize(family, scorecard):
     if family["id"] == "ask":
         columns.extend((k, label) for k, label in _EXTRA if any(k in row for row in rows.values()))
     winners = {}
+    if rows.keys() & set(HELDOUT_ROWS):
+        # The notebook compares the three methods within each movie.
+        return dict(rows=rows, columns=columns, winners={k: [] for k, _ in columns}, highlights=[])
     for key, _ in columns:
         ranks = {model: _rank(key, row[key]) for model, row in rows.items() if key in row}
         best = max(ranks.values(), default=None)

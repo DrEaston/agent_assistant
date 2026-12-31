@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 
 from core.chat import lab_trials as trials
+from core.chat.lab_recipes import HELDOUT
 from core.chat.lab_scoring import RADII, METRICS, sections
 from scripts.research_artifacts import write_json
 from scripts import lab_backup
@@ -79,6 +80,11 @@ def collect(out, rid, card):
                     add(i*3+j, "calibration", dict(radius=radius, method=j), data[method])
             except ERRORS:
                 complete = False
+    elif rid == HELDOUT:
+        for name, metrics in card.items():
+            number, method = name.split("-")
+            add(len(rows), "recording", dict(window=8, loss=trials.LOSSES.index("default"),
+                                              recording=int(number[1:]), method=trials.METHODS.index(method)), metrics)
     elif rid.startswith("calcium_"):
         groups = sorted({name.rsplit("-", 1)[0] for name in sections(rid) if name.startswith("k")})
         for label in groups or ["k2-charbonnier_jump" if rid == "calcium_v2_bakeoff" else "k2-default"]:

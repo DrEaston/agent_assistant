@@ -139,6 +139,36 @@ class LabNotebookTests(unittest.TestCase):
             self.store.report(1, {"run": job["run"], "state": state, **extra})
         return cid, run_ids
 
+    def test_heldout_recordings_compare_only_matched_controls(self):
+        from pathlib import Path
+        from core import ui
+        from core.chat.lab_scoring import HELDOUT_ROWS
+        from apps.issues.lab_summary import summarize
+
+        run = self.store.request_run(1, lab_recipes.HELDOUT)
+        control = dict(dff_snr_gain=.7, abs_peak_shift=1, spike_correlation=.6, false_activity_rate=.05)
+        card = {name: dict(control) for name in HELDOUT_ROWS}
+        card["R1-SUPPORT"]["dff_snr_gain"] = .8
+        card["R2-SUPPORT"].update(dff_snr_gain=.9, spike_correlation=.5)
+        card["R3-SUPPORT"].update(abs_peak_shift=2, false_activity_rate=.2)
+        self.store.report(1, dict(run=run, state="completed", scorecard=card))
+        self.notebooks.ensure_synced(1)
+        notebook = self.notebooks.get(1, 18, notebook_slug("calcium"))
+        payload = notebook["payload"]
+        self.assertFalse(payload["champions"])
+        self.assertFalse(summarize(lab_recipes.FAMILIES[1], card)["highlights"])
+        comp = payload["comparisons"][0]
+        self.assertEqual(len(comp["recordings"]), 3)
+        self.assertIn("1 of 3", payload["interpretation"][0])
+        self.assertIn("1 of 3", payload["results"][0]["text"])
+        templates = ui.templates(Path(__file__).resolve().parents[1] / "apps/issues/templates")
+        html = templates.get_template("studio_notebook.html").render(notebook=notebook)
+        for output in (html, notebook["content_markdown"]):
+            self.assertEqual(output.count("Recording 1"), 1)
+            self.assertIn("0.8 / 0.7 / 0.7", output)
+            self.assertIn("lower spike correlation", output)
+            self.assertIn("no clear SNR gain over both, larger peak shift, more silent false activity", output)
+
     def test_auto_generates_calcium_notebook_on_campaign_completion(self):
         cid, run_ids = self._run_calcium_campaign()
         nb = self.notebooks.get(1, 18, notebook_slug("calcium"))
