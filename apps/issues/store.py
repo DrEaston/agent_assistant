@@ -440,6 +440,17 @@ class StudioStore:
         report["status"] = status
         report["status_label"] = STATUS_LABELS.get(status, status.replace("_", " ").title())
         report["history"] = _loads(report.get("audit_action_history_json"), [])
+        # Keep the original audit events intact. Only a worker reply tied to this build can be corrected.
+        replies = [event for event in report["history"] if isinstance(event, dict)
+                   and event.get("action") == "claude_replied" and isinstance(event.get("details"), dict)]
+        if replies and "recovery_note" in {r[1] for r in self._conn().execute("PRAGMA table_info(dieter_chat_builds)")}:
+            notes = {str(r["id"]): r["recovery_note"] for r in self._conn().execute(
+                "SELECT id,recovery_note FROM dieter_chat_builds WHERE report_id=? AND user_id=? AND recovery_note!=''",
+                (report["id"], report.get("user_id")))}
+            for event in replies:
+                note = notes.get(str(event["details"].get("build_id")))
+                if note:
+                    event["summary"] = note
         report["codex_history"] = _loads(report.get("codex_history_json"), [])
         report["old_plan"] = report.get("audit_plan") or ""
         report["created"] = str(report.get("created_at") or "")[:10]

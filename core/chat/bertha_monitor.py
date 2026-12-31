@@ -45,7 +45,7 @@ def _recent(builds, user_id, host):
         return []
     rows = builds._conn().execute(
         "SELECT b.id, b.report_id, r.title, b.claimed_by_worker, b.status, b.repo, b.pull_request, "
-        "b.updated_at, b.stop_source, b.stopped_by, b.failure_reason FROM dieter_chat_builds b "
+        "b.updated_at, b.stop_source, b.stopped_by, b.failure_reason, b.recovery_note FROM dieter_chat_builds b "
         "LEFT JOIN app_feedback_reports r ON r.id = b.report_id "
         "WHERE b.user_id = ? AND b.model = 'codex' AND b.claimed_by_worker != '' "
         "ORDER BY b.updated_at DESC, b.id DESC", (user_id,))
@@ -60,7 +60,7 @@ def _recent(builds, user_id, host):
             reason = " · ".join(filter(None, (reason, row["stopped_by"])))
         pr = row["pull_request"]
         recent.append({"id": row["id"], "report_id": row["report_id"], "title": row["title"],
-                       "status": row["status"], "when": _when(row["updated_at"]), "reason": reason,
+                       "status": row["status"], "when": _when(row["updated_at"]), "reason": row["recovery_note"] or reason,
                        "pr": pr, "url": f"https://github.com/{row['repo'] or REPO}/pull/{pr}" if pr else ""})
         if len(recent) == 10:
             break
