@@ -149,10 +149,13 @@ def journal_change(runner, data):
             write_json(runner.journal.parent / "trial-queue" / f"{run}-{start:04d}.json", batch)
     manifest["batches"] = len(range(0, len(rows), trials.BATCH))
     manifest["state"] = event["state"]
+    clip = lab_backup.clip_digest(root, manifest)
+    if clip:
+        manifest["clip_sha256"] = clip
     write_json(path, manifest)
     if not (runner.journal.parent / "drive.json").exists():
         write_json(runner.journal.parent / "backup-status" / (run + ".json"),
-                   dict(run=run, version=manifest["version"], status="authorization", shortfall=0))
+                   lab_backup.backup_event(manifest, "authorization"))
     runner.next_backup = 0
 
 
