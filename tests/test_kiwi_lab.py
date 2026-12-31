@@ -139,6 +139,24 @@ class KiwiLabTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0].b_model, "custom")
             unload.assert_called_once()
 
+    def test_qlora_disables_hub_kernels_before_training_imports(self):
+        # PEFT can import Transformers itself. Check the environment at the
+        # first ML import, even if the parent process enabled Hub kernels.
+        original_import = __import__
+
+        def check_import(name, *args, **kwargs):
+            if name in ("torch", "peft", "transformers", "bitsandbytes"):
+                self.assertEqual(os.environ["USE_HUB_KERNELS"], "0")
+                self.assertEqual(os.environ["HF_HUB_OFFLINE"], "1")
+                self.assertEqual(os.environ["TRANSFORMERS_OFFLINE"], "1")
+                raise ImportError("fixture has no GPU dependencies")
+            return original_import(name, *args, **kwargs)
+
+        with patch.dict(os.environ, USE_HUB_KERNELS="1", HF_HUB_OFFLINE="0", TRANSFORMERS_OFFLINE="0"), patch(
+                "builtins.__import__", check_import):
+            with self.assertRaisesRegex(SystemExit, "optional GPU dependencies"):
+                train_qlora_router.train(None, [])
+
     def test_qlora_sweep_ignores_imaging_pythonpath(self):
         # The companion injects imaging packages into every Lab child. A
         # conflicting import must not reach the training interpreter.
