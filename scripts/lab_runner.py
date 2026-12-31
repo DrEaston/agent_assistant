@@ -1,7 +1,7 @@
 """Bertha's side of Deeter Lab (Studio #421). Runs only allowlisted recipes in a killable tree.
 
 The website sends a recipe id. Everything else (python, output folder, the P4 recording path) comes from this
-computer. Only numeric scorecards leave it.
+computer. Only numeric scorecards, fixed progress and filtered crash summaries leave it.
 """
 
 import json
@@ -206,6 +206,9 @@ class LabRunner:
     def _terminal(self, run_id, state, note="", scorecard=None, version=""):
         event = dict(run=run_id, state=state, note=note, scorecard=scorecard or {}, version=version,
                      progress=100 if state == "completed" else 0)
+        if note == "crashed" and self.run:
+            from core.chat.lab_crash import read_crash
+            event["crash"] = read_crash(self.run["log"], self.run.get("exit_code"))
         self._save({"event": event})
         self.run = None
 
@@ -347,6 +350,7 @@ class LabRunner:
             card = clean_scorecard(read_scorecard(run["out"], text, run["recipe"]), run["recipe"])
             if card:
                 return self._finish("completed", scorecard=card)
+        run["exit_code"] = code
         self._finish("failed", "crashed")
 
     def step(self, directive):
