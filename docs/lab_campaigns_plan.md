@@ -31,8 +31,10 @@ On Bertha, from a clean checkout of main as the companion user, preview with
 and omit `-WhatIf` to sync.
 The script fast-forwards main (`-NoPull` uses the local commit), backs up
 `lab-v2` and `p24.py` together under `backup-before-sync-*` without duplicating
-credentials, and updates recipes, scoring, bake-off modules and the read-only
-hardware probe in `lab-v2/scripts`. The local GPU gate stays untouched. It hashes
+credentials, and updates recipes, scoring, crash reporting, bake-off modules and the read-only
+hardware probe in `lab-v2/scripts`. An older P24 runner gets two insertions at the
+known crash and event sites during idle sync. The local GPU gate stays untouched.
+An unrecognized runner stops the update before the task is stopped. The sync hashes
 all installed Lab Python files for `manifest.json` and the single `PINNED`
 dictionary in `p24.py` before restarting P24. Wait for Lab to
 finish first. Using `-Force` bypasses the job checks and can interrupt a run.
@@ -45,6 +47,12 @@ and GPU dependencies are described in the bake-off folders. Run journals
 and outputs stay in the user's local application data under Dieter/lab-state.
 The supervisor enforces timeouts during disconnected periods. Do not remove
 a running experiment's directory.
+
+For new campaign crashes the runner reads at most the last 32 KiB of the log locally.
+Studio receives the exit code, Python exception type, a recognized diagnostic phrase
+and up to five Python file names and line numbers. Other message text is redacted.
+Source lines, folders and logs stay on the paired machine. Older events still file
+the generic report. No run folder access is needed by the repair build.
 
 ## 1. Recipes and scoring (`recipes`)
 
