@@ -1,14 +1,16 @@
 """Studio #447. Real Lab, Studio and build tables, no network or local experiments."""
 
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
-from apps.issues import merges
+from apps.issues import merges, routes as studio_routes
 from apps.issues.lab_fixes import LabFixes
 from core.chat import routes
 from core.chat.builds import Builds
 from core.chat.lab_store import LabStore
+from core.notify import routes as notify_routes
 from database import Database
 
 
@@ -50,6 +52,45 @@ class LabFixTests(unittest.TestCase):
         with patch.object(merges, "github_evidence", return_value=live) as evidence:
             self.fixes.refresh(1)
             return evidence
+
+    def test_clock_without_push_retries_failed_build_after_late_merge_and_deploy(self):
+        from api import notify_store
+
+        self.now = time.time() - 3600
+        failed = self.fail("crashed")
+        report = failed["fix_report_id"]
+        build = self.conn.execute(
+            "INSERT INTO dieter_chat_builds(chat_id,user_id,report_id,status,created_at) "
+            "VALUES (1,1,?,'working',?)", (report, self.now + 1)).lastrowid
+        pull = dict(number=42, branch=f"chat-{build}-repair", state="merged", merge_sha=SHA)
+        # The worker reports failure after merge. Studio learns of the PR on a later poll.
+        self.conn.execute("UPDATE dieter_chat_builds SET status='failed' WHERE id=?", (build,))
+        self.db._commit()
+        self.studio.set_status(report, "done")
+        clocks = [(name, fn) for name, fn in notify_store.clock_ticks() if name == "lab-fixes"]
+        push = Mock()
+        push.users.return_value = []
+        with (patch.dict(studio_routes._state, db=self.db, store=self.studio),
+              patch.dict(notify_routes._state, store=Mock(), push=push),
+              patch.object(notify_routes, "clock_ticks", return_value=clocks),
+              patch.object(routes, "builds", return_value=Builds(self.db, None)),
+              patch("core.chat.builds.all_pull_requests", side_effect=[[], [pull], [pull]]) as pulls,
+              patch.object(merges, "github_evidence", side_effect=[False, True]) as evidence):
+            notify_routes.run_tick()
+            evidence.assert_not_called()
+            self.assertEqual({}, self.lab.directive(1))
+            notify_routes.run_tick()
+            evidence.assert_called_once_with("deploy", self.now, merge_sha=SHA)
+            self.assertEqual({}, self.lab.directive(1))
+            notify_routes.run_tick()
+            self.assertEqual(1, len(self.lab.recent(1)))  # Only Lab can queue the retry.
+            retry = self.lab.directive(1)["start"]
+            self.assertEqual((self.cid, failed["recipe"]), (retry["campaign"], retry["recipe"]))
+            self.assertNotEqual(failed["id"], retry["run"])
+            notify_routes.run_tick()
+            self.assertEqual(3, pulls.call_count)
+            self.assertEqual(retry, self.lab.directive(1)["start"])
+            self.assertEqual(2, len(self.lab.recent(1)))
 
     def test_missing_dedup_across_campaigns_live_retry_once_after_restart(self):
         first = self.fail()
