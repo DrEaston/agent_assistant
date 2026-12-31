@@ -41,6 +41,24 @@ and lab notes in the private research project. Use synthetic tools and records o
 execute calls, import private or external data, send prompts to paid services, change live
 routing or deploy a model. Use existing historical comparisons only where labels match.
 
+### Private connector cases (Studio #486)
+
+The approved exception for this offline comparison covers real connector **schemas**,
+invented record values and local Ask wording. Keep the original benchmark unchanged.
+Generate at least 300 training requests and 100 distinct requests per evaluation
+split. Write training and evaluation with different models. Hold Logbook out of
+training, development and blind catalogs. Validate typed arguments, keep permission
+pairs together, check normalized overlap, and freeze each edition before any sweep.
+Have a fresh agent sample the labels. Fit on training, choose on development only.
+
+Keep the generator and checks here. Keep the requests and model outputs outside Git
+on the research PC. Use only aggregate style features from past questions for the
+synthetic edition. Only synthetic editions are eligible for the opt-in private Drive
+archive. Later local exports can add automatically labeled, independently checked
+questions to new evaluation editions. Those editions stay on the PC. Publish only
+split counts and fixed writer identifiers in the numeric Lab results. No tool calls,
+paid generation, new live routing or change to Studio's resource gates.
+
 ### 1. Define the safety question (scope)
 
 Aim for one reproducible technical safety paper or preprint in 2027 alongside the product
