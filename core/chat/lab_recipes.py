@@ -7,9 +7,11 @@ environment (never from the website), so a local recording path stays on that co
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
-PLACEHOLDERS = ("{PY}", "{OUT}", "{P4_MOVIE}", "{CASES}", "{BASE}")
+PLACEHOLDERS = ("{PY}", "{OUT}", "{P4_MOVIE}", "{HELDOUT_DIR}", "{CASES}", "{BASE}")
+HELDOUT = "calcium_heldout_k8"
 MAX_VRAM_GB = "20"
 
 FAMILIES = (
@@ -87,6 +89,13 @@ RECIPES = {
         "family": "ask", "label": "Run Local Semantic Router Bake-Off", "gpu": True, "timeout": 1800,
         "argv": ("{PY}", "-m", "scripts.ask_deeter_bakeoff.semantic_router", "--out", "{OUT}"),
     },
+    HELDOUT: {
+        "models": (), "family": "calcium", "label": "Run Held-out SUPPORT k8 (CUDA)",
+        "gpu": True, "timeout": 10800,
+        "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.run_bakeoff", "--movie", "{P4_MOVIE}",
+                 "--heldout-dir", "{HELDOUT_DIR}", "--device", "cuda", "--max-vram-gb", MAX_VRAM_GB,
+                 "--preset", "context_sweep", "--iteration", "3", "--methods", "SUPPORT", "--out", "{OUT}"),
+    },
     "calcium_eval_calibrate": {
         "models": (), "family": "calcium", "label": "Run Evaluation Calibration", "gpu": False, "timeout": 3600,
         "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.calibrate_eval", "--movie", "{P4_MOVIE}", "--out", "{OUT}"),
@@ -135,12 +144,16 @@ def recipe_version(recipe_id):
     return digest.hexdigest()
 
 
-def build_argv(recipe_id, *, python, out, p4_movie="", cases="", base=""):
+def build_argv(recipe_id, *, python, out, p4_movie="", cases="", base="", heldout_dir=""):
     """Fill the placeholders from Bertha's local values. Raises ValueError if a needed local value is missing."""
     spec = recipe(recipe_id)
     if not spec:
         raise ValueError("unknown recipe")
     values = {"{PY}": python, "{OUT}": out, "{P4_MOVIE}": p4_movie, "{CASES}": cases, "{BASE}": base}
+    if recipe_id == HELDOUT:
+        # Installed companions already supply the local training path.
+        values["{HELDOUT_DIR}"] = str(heldout_dir or os.getenv("DIETER_CALCIUM_HELDOUT_DIR")
+                                       or Path(p4_movie).parent / "heldout")
     argv = []
     for part in spec["argv"]:
         if part == "{CASES}" and not cases and argv[-1] == "--cases":

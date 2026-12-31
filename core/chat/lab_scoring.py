@@ -1,7 +1,11 @@
 """Numeric Lab exports and conservative comparisons within a campaign."""
 import math
 
-from .lab_recipes import RECIPES, RULES
+from .lab_recipes import HELDOUT, RECIPES, RULES
+
+HELDOUT_METHODS = ("SUPPORT", "Mean4", "Median4")
+HELDOUT_ROWS = tuple(f"R{i}-{method}" for i in (1, 2, 3) for method in HELDOUT_METHODS)
+HELDOUT_FIELDS = ("dff_snr_gain", "abs_peak_shift", "spike_correlation", "false_activity_rate")
 
 TRAINED = ("SUPPORT", "ConvAttn", "DenoiseUNet")
 KIWI_SPLIT_RECIPES = ("ask_hybrid_sweep", "ask_qlora_sweep", "ask_kiwi_cascade")
@@ -15,7 +19,7 @@ LOSS = {f"k2-{loss}-{model}" for loss in ("mse", "l1", "jump_l1", "anscombe_l1")
 SUPPORT_DEEP = tuple(f"k{k}-{loss}-SUPPORT" for k in (2, 3) for loss in ("anscombe_l1", "mse", "anscombe_mse"))
 ABLATION = ("text_tfidf", "text_bm25_char", "trained_fast_router", "cascade_10", "cascade_20", "kiwi_only", "kiwi_topk")
 SECTIONS = {"baseline", "a", "b", "dev", "blind", "unseen", "Raw", "Mean4", "Median4",
-            *CALIBRATION_ROWS, *TRAINED, *CONTEXT, *LOSS, *SUPPORT_DEEP, *ABLATION,
+            *CALIBRATION_ROWS, *TRAINED, *CONTEXT, *LOSS, *SUPPORT_DEEP, *ABLATION, *HELDOUT_ROWS,
             *RECIPES["ask_semantic_router"]["models"]}
 METRICS = set("""first top3 args ask-P ask-R escalate invalid p50-ms p95-ms clarify_precision clarify_recall
     unwanted_write_rate unwanted_read_rate escalation_rate cases server_calls pair_accuracy p50_ms p95_ms
@@ -25,6 +29,8 @@ METRICS = set("""first top3 args ask-P ask-R escalate invalid p50-ms p95-ms clar
 
 
 def sections(rid):
+    if rid == HELDOUT:
+        return HELDOUT_ROWS
     if rid in KIWI_SPLIT_RECIPES:
         return ("dev", "blind", "unseen")
     if rid == "ask_architecture_ablation":
@@ -53,6 +59,13 @@ def clean_scorecard(card, rid=None):
                    if key in METRICS and type(v) in (int, float) and abs(v) < 1e100 and math.isfinite(v)}
             if row:
                 result[name] = row
+    if rid == HELDOUT:
+        if set(result) not in (set(HELDOUT_ROWS[:6]), set(HELDOUT_ROWS)):
+            return {}
+        for row in result.values():
+            if not (row.keys() >= set(HELDOUT_FIELDS) and -1 <= row["spike_correlation"] <= 1
+                    and row["abs_peak_shift"] >= 0 and 0 <= row["false_activity_rate"] <= 1):
+                return {}
     return result
 
 
