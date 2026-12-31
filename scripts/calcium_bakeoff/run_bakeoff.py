@@ -323,6 +323,7 @@ def main(argv=None, *, calibration=False):
     p.add_argument("--loss", choices=LOSSES)
     p.add_argument("--resume", action="store_true")
     p.add_argument("--movies-dir", type=Path)
+    p.add_argument("--heldout-dir", type=Path, help="Score only unseen movies with the fixed k8 context fit")
     p.add_argument("--alpha", type=float, default=.7)
     p.add_argument("--radius", type=int, choices=calibrate_eval.RADII, default=3)
     args = p.parse_args(argv)
@@ -347,6 +348,11 @@ def main(argv=None, *, calibration=False):
         wanted = [name for name in args.methods.split(",") if name]
     if set(wanted) - set(METHODS):
         p.error("Unknown method")
+    if args.heldout_dir:
+        if (not args.movie or args.movies_dir or calibration or args.preset != "context_sweep"
+                or args.iteration != 3 or configs[2] != (8, None) or wanted != ["SUPPORT"]
+                or not models.TORCH_AVAILABLE):
+            p.error("Held-out scoring requires a training movie and the default k8 SUPPORT context fit")
     if wanted and not models.TORCH_AVAILABLE:
         print("torch not found: running the baselines only", file=sys.stderr)
         wanted = []
@@ -361,7 +367,7 @@ def main(argv=None, *, calibration=False):
         source = "synthetic"
     else:
         args.movie = args.movie or os.getenv("DIETER_CALCIUM_P4_MOVIE")
-        if not calibration:
+        if not calibration and not args.heldout_dir:
             args.movies_dir = args.movies_dir or os.getenv("DIETER_CALCIUM_MOVIES_DIR")
         if not args.movie and not args.movies_dir:
             p.error("Supply --synthetic, --movie or --movies-dir")
@@ -378,7 +384,12 @@ def main(argv=None, *, calibration=False):
     out = outside_git(args.out)
     gap = max(2, max(k for k, _ in configs))
     train, test = split_blocks(len(frames), gap)
-    if not args.synthetic:
+    if args.heldout_dir:
+        from scripts.calcium_bakeoff.heldout import recordings
+        extra = recordings(args.heldout_dir, frames)
+        for other in extra:
+            split_blocks(len(load_movie(other)), gap)
+    elif not args.synthetic:
         rois = tile_rois(frames, train)
     summary = {}
     for index, (k, loss) in enumerate(configs, 1):
@@ -391,7 +402,7 @@ def main(argv=None, *, calibration=False):
         identity = fingerprint([source, k, gap, loss, args.seed, args.lr, args.patch, args.temporal_weight,
                                 args.batch_size, args.epochs])
         nets = {name: fit(name, frames, train, k, args, folder, identity) for name in wanted}
-        cards = [evaluate(frames, test, nets, rois, truth, folder, args)]
+        cards = [] if args.heldout_dir else [evaluate(frames, test, nets, rois, truth, folder, args)]
         for i, other in enumerate(extra, 1):
             movie = load_movie(other)
             before, after = split_blocks(len(movie), gap)
@@ -399,6 +410,16 @@ def main(argv=None, *, calibration=False):
                                   folder / f"recording-{i}", args))
             del movie
         del nets
+        if args.heldout_dir:
+            from core.chat.lab_recipes import HELDOUT
+            from core.chat.lab_scoring import HELDOUT_METHODS, HELDOUT_FIELDS, clean_scorecard
+            summary = clean_scorecard({
+                f"R{i}-{name}": {field: card[name].get(field) for field in HELDOUT_FIELDS}
+                for i, card in enumerate(cards, 1) for name in HELDOUT_METHODS
+            }, HELDOUT)
+            if not summary:
+                raise ValueError("Incomplete held-out measurements")
+            break
         if len(configs) == 1 and not extra:
             return cards[0]
         for name in wanted or BASELINES:

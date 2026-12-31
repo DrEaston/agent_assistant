@@ -71,7 +71,11 @@
   {% elif not c or c.state != "queued" %}
   <form method="post" action="/lab/campaign/start">
     <input type="hidden" name="campaign" value="{{ key }}">
-    <button type="submit" class="primary"{% if not lab.paired or (lab.busy and not lab.active_campaign) %} disabled{% endif %}>{% if lab.active_campaign %}Queue next &middot; {{ preset.title }}{% else %}Start campaign{% endif %}</button>
+    <button type="submit" class="primary"{% if not lab.paired or (lab.busy and not lab.active_campaign) %} disabled{% endif %}>
+      {%- if lab.active_campaign %}Queue next &middot; {{ preset.title }}
+      {%- elif c and c.state in ("completed", "stopped", "failed") %}Run again
+      {%- else %}Start campaign{% endif -%}
+    </button>
   </form>
   {% endif %}
 </div>

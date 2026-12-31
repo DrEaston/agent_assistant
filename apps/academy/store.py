@@ -195,10 +195,19 @@ class AcademyStore:
             result.append(quest)
         return result
 
-    def record_evidence(self, skill_id, actor_type, actor_id, evidence_type, answer, hints=0, *, quest_id=None):
-        conn = self._conn(); cur = conn.execute("""INSERT INTO academy_evidence
-          (skill_id,actor_type,actor_id,evidence_type,answer,hints,quest_id) VALUES(?,?,?,?,?,?,?)""",
-          (skill_id, actor_type, actor_id, evidence_type, answer, hints, quest_id)); self.db._commit(); return cur.lastrowid
+    def record_evidence(self, skill_id, actor_type, actor_id, evidence_type, answer, hints=0, *,
+                        quest_id=None, after=None):
+        # A rendered form can create only one successor. Check inside the insert
+        # so simultaneous taps and a stale Back page cannot create extra XP.
+        cur = self._conn().execute("""INSERT INTO academy_evidence
+          (skill_id,actor_type,actor_id,evidence_type,answer,hints,quest_id)
+          SELECT ?,?,?,?,?,?,? WHERE ? IS NULL OR ? = (
+            SELECT COALESCE(MAX(id),0) FROM academy_evidence
+            WHERE skill_id=? AND actor_type=? AND actor_id=?)""",
+          (skill_id, actor_type, actor_id, evidence_type, answer, hints, quest_id,
+           after, after, skill_id, actor_type, actor_id))
+        self.db._commit()
+        return cur.lastrowid if cur.rowcount else 0
 
     def assess(self, evidence_id, assessor, level, reason, rubric_results=None, misconceptions=(), review_on=""):
         conn = self._conn(); evidence = conn.execute("SELECT * FROM academy_evidence WHERE id=?", (evidence_id,)).fetchone()
@@ -288,7 +297,7 @@ class AcademyStore:
             result.append(item)
         return result
 
-    def record_learner_evidence(self, user_id, campaign_id, skill_id, evidence_type, answer, hints=0):
+    def record_learner_evidence(self, user_id, campaign_id, skill_id, evidence_type, answer, hints=0, *, after=None):
         """Write evidence only for an available skill with an accepted quest in the learner's own campaign."""
         campaign = self.campaign(user_id, campaign_id)
         skill = next((s for s in campaign["skills"] if s["id"] == skill_id), None) if campaign else None
@@ -297,7 +306,14 @@ class AcademyStore:
         if evidence_type not in {"explanation", "challenge", "practical", "review"}:
             evidence_type = "challenge"
         return self.record_evidence(skill_id, "learner", str(user_id), evidence_type, answer.strip(), max(0, min(int(hints), 20)),
-                                    quest_id=skill["quest"]["id"])
+                                    quest_id=skill["quest"]["id"], after=after)
+
+    def attempts(self, user_id, campaign_id, skill_id):
+        return self._conn().execute("""
+            SELECT e.id, e.assessor, e.created_at FROM academy_evidence e
+            JOIN academy_skills s ON s.id=e.skill_id JOIN academy_campaigns c ON c.id=s.campaign_id
+            WHERE c.user_id=? AND c.id=? AND s.id=? AND e.actor_type='learner' AND e.actor_id=?
+            ORDER BY e.id DESC""", (user_id, campaign_id, skill_id, str(user_id))).fetchall()
 
     def attempt_quest(self, skill, evidence):
         """Quest rows are versioned inserts. Only pre-versioning attempts use the latest quest."""

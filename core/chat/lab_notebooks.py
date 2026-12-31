@@ -24,8 +24,8 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from . import lab_sources, lab_trials
-from .lab_recipes import CALCIUM, CAMPAIGNS, FAMILIES, KIWI, RECIPES, RULES, recipe
-from .lab_scoring import KIWI_SPLIT_RECIPES, champion, clean_scorecard
+from .lab_recipes import CALCIUM, CAMPAIGNS, FAMILIES, HELDOUT, KIWI, RECIPES, RULES, recipe
+from .lab_scoring import HELDOUT_METHODS, KIWI_SPLIT_RECIPES, champion, clean_scorecard
 
 LOCK = threading.RLock()
 
@@ -166,6 +166,9 @@ RECIPE_META = {
     "calcium_context_sweep": _meta(
         "Context Sweep", "Does looking at more neighboring frames help distinguish activity from noise?",
         SIGNAL_GOAL, "Compare longer windows with the two-frame model on the same 16-frame split."),
+    HELDOUT: _meta(
+        "Held-out SUPPORT k8", "Fit SUPPORT on P4 and compare it with Mean4 and Median4 on unseen movies.",
+        SIGNAL_GOAL, "Check whether all recordings improve without losing spike agreement or shifting peaks."),
     "calcium_loss_sweep": _meta(
         "Loss Sweep", "Compare ways to penalize errors during training with the same frame window.",
         SIGNAL_GOAL, "Compare peak shifts across loss functions while holding the model fixed."),
@@ -185,6 +188,8 @@ def _attempt(row, card):
     rid = row["recipe"]
     metric = RULES[family_for_recipe(rid)]["metric"]
     candidates = ("dev",) if rid in KIWI_SPLIT_RECIPES else card
+    if rid == HELDOUT:
+        candidates = ()  # No single best score across recordings.
     score = max((dict(model=name, value=card[name][metric], metric=metric)
                  for name in candidates if metric in card.get(name, {})),
                 key=lambda s: s["value"], default=None)
@@ -247,7 +252,7 @@ def build_test_detail(payload, recipe_id):
     failures = [r for r in payload.get("failed_runs", []) if r["recipe"] == recipe_id]
     completed = [r for r in payload.get("attempts", []) if r["recipe"] == recipe_id and r["state"] == "completed"]
     score = test["latest_score"]
-    takeaway = None
+    takeaway = comparison.get("verdict") if comparison else None
     if score:
         if score["model"] == "dev":
             takeaway = (f"Tool and inputs matched in {score['value']:.1%} of development cases. "
@@ -383,9 +388,33 @@ def _build_charts(family: str, comparisons: list[dict]) -> list[dict]:
     return charts
 
 
+def _heldout_comparison(card):
+    """Compare within recordings only. The recipe cleaner requires complete matched triples."""
+    rows = []
+    wins = 0
+    for i in range(1, len(card) // len(HELDOUT_METHODS) + 1):
+        methods = [card[f"R{i}-{name}"] for name in HELDOUT_METHODS]
+        model, *controls = methods
+        reasons = []
+        if any(model["dff_snr_gain"] <= c["dff_snr_gain"] for c in controls):
+            reasons.append("no clear SNR gain over both")
+        if any(model["abs_peak_shift"] > c["abs_peak_shift"] for c in controls):
+            reasons.append("larger peak shift")
+        if any(model["spike_correlation"] < c["spike_correlation"] for c in controls):
+            reasons.append("lower spike correlation")
+        if any(model["false_activity_rate"] > c["false_activity_rate"] for c in controls):
+            reasons.append("more silent false activity")
+        if not reasons:
+            wins += 1
+        rows.append(dict(label=f"Recording {i}", methods=methods, outcome=", ".join(reasons) or "beats both"))
+    return dict(recordings=rows, method_order=" / ".join(HELDOUT_METHODS),
+                verdict=f"SUPPORT k8 beat both Mean4 and Median4 on {wins} of {len(rows)} held-out recordings "
+                        "with higher dF/F SNR gain and no worse peak shift, spike correlation or silent false activity.")
+
+
 def _headline(family, champions, comparisons):
     """Keep selection separate from held-out observations and unlike split gaps."""
-    results = []
+    results = [dict(text=c["verdict"], url=c["lab_url"]) for c in comparisons if c.get("verdict")]
     for ch in champions:
         label = RECIPE_META[ch["recipe"]]["short_title"]
         score = (f"{ch['score']:.1%} exact tool and input matches on development cases"
@@ -467,6 +496,10 @@ def _interpret_and_recommend(family, comparisons, failed_runs):
             recs.append("Check handoffs and delays on fresh requests with ambiguous permissions.")
     else:
         for rid, rows in cards.items():
+            if rid == HELDOUT:
+                lines.insert(0, _heldout_comparison(rows)["verdict"])
+                recs.append("Keep these recordings separate from training and model selection.")
+                continue
             if rid == "calcium_eval_calibrate":
                 raw = rows.get("Raw", {})
                 if "active_cells" in raw:
@@ -479,7 +512,7 @@ def _interpret_and_recommend(family, comparisons, failed_runs):
                 leaders = ", ".join(name for name, m in values if m["dff_snr_gain"] == high)
                 lines.append(f"{RECIPE_META[rid]['short_title']} {scope} · highest observed dF/F SNR gain "
                              f"{high:.4g} ({leaders}). Check spike agreement, peak timing and quiet regions separately.")
-        if scored:
+        if scored and HELDOUT not in scored:
             recs.append("Check peak timing, spike agreement and false activity against matched controls on a held-out recording.")
 
     unresolved = {}
@@ -544,6 +577,15 @@ def render_markdown(payload: dict) -> str:
         for comp in payload["comparisons"]:
             lines.append(f"### {comp['label']} (Lab run `{comp['run_id']}` · {comp['when']})")
             cols = comp["columns"]
+            if comp.get("recordings"):
+                lines.extend([comp["verdict"], "", "Values in each cell follow " + comp["method_order"] + ".", "",
+                              "| Recording | " + " | ".join(col["label"] for col in cols) + " | Outcome |",
+                              "| --- | " + " | ".join("---:" for _ in cols) + " | --- |"])
+                for row in comp["recordings"]:
+                    vals = [" / ".join(_fmt_num(m[col["key"]]) for m in row["methods"]) for col in cols]
+                    lines.append(f"| {row['label']} | " + " | ".join(vals) + f" | {row['outcome']} |")
+                lines.append("")
+                continue
             lines.append("| Model | " + " | ".join(col["label"] for col in cols) + " |")
             lines.append("| --- | " + " | ".join("---:" for _ in cols) + " |")
             for row in comp["rows"]:
@@ -857,6 +899,8 @@ class LabNotebookStore:
                 "columns": cols,
                 "rows": chart_cards[-1]["rows"],
             })
+            if rid == HELDOUT:
+                comparisons[-1].update(_heldout_comparison(card))
 
         # Build campaign history (newest first, deduplicated by campaign_id).
         history = []
@@ -960,6 +1004,11 @@ class LabNotebookStore:
             "limitations": ["Interpret results within the tested dataset and split bounds."],
         })
         charts = _build_charts(family, chart_cards)
+        methodology = list(meta["methodology"])
+        if HELDOUT in latest_by_recipe:
+            methodology.append("Held-out check uses the P4 context sweep fit at k=8 and a 16-frame gap. "
+                               "Each unseen movie supplies regions from the first 70% and scores from the last 30%. "
+                               "No held-out movie trains or selects the model.")
         interpretation, recommendations = _interpret_and_recommend(
             family, comparisons, failed_runs
         )
@@ -987,7 +1036,7 @@ class LabNotebookStore:
             "failed_count": len(failed_runs),
             "champions": champions,
             "hypotheses": list(meta["hypotheses"]),
-            "methodology": list(meta["methodology"]),
+            "methodology": methodology,
             "comparisons": comparisons,
             "sources": list(lab_sources.links(conn, owner, family, TRACKS[family])),
             "description": meta["description"],
