@@ -198,6 +198,24 @@ class LeanRefreshPrsTests(unittest.TestCase):
         self.assertEqual(result, "draft-failed")
         self.assertEqual(calls, [("pr", "ready", "628", "--undo")])
 
+    def test_unavailable_comparison_never_reuses_review(self):
+        with patch.object(subprocess, "check_output", side_effect=OSError("unavailable")):
+            self.assertFalse(refresh_prs.main_only("a" * 40, "b" * 40))
+
+    def test_review_note_is_required_before_leaving_draft(self):
+        fake = _FakeGh(new_head="bbbbbbb2222")
+
+        def run(*args):
+            if args[:2] == ("pr", "comment"):
+                return 1, ""
+            return fake(*args)
+
+        with patch.object(refresh_prs, "main_only", return_value=True):
+            result = refresh_prs.update(_ready(629, body="Independent review"), run)
+        self.assertEqual(result, "review-note-failed")
+        self.assertNotIn(("pr", "ready", "629"), fake.calls)
+        self.assertFalse(any(c[:2] == ("workflow", "run") for c in fake.calls))
+
     def test_flagged_pr_that_resolved_its_conflict_is_cleared_then_updated(self):
         fake = _FakeGh(new_head="bbbbbbb2222")
         done = refresh_prs.refresh([_ready(626, labels=[{"name": "needs-refresh"}])], run=fake, can_run_ci=True,
@@ -208,7 +226,7 @@ class LeanRefreshPrsTests(unittest.TestCase):
     def test_workflow_runs_after_ci_and_updates_with_refresh_token(self):
         text = (SCRIPTS.parent / "workflows" / "refresh-prs.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_run:", text)
-        self.assertIn("workflows: [ci, automerge]", text)
+        self.assertIn("workflows: [ci]", text)
         self.assertIn("secrets.REFRESH_TOKEN || secrets.GITHUB_TOKEN", text)
         self.assertIn("REFRESH_CAN_RUN_CI: ${{ secrets.REFRESH_TOKEN != '' }}", text)
 

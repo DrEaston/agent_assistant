@@ -1,6 +1,6 @@
 """Keep ready pull requests mergeable as main moves (Studio #492).
 
-Run by .github/workflows/refresh-prs.yml when main moves, after ci or automerge, and on a schedule.
+Run by .github/workflows/refresh-prs.yml when main moves, when ci finishes, and on a schedule.
 
 - Conflicted (DIRTY) pull requests get the `needs-refresh` label and one note, as before.
 - A pull request that is ready to merge except that it is behind main gets main merged in: not a draft, not
@@ -98,7 +98,7 @@ def main_only(old, new, repo="."):
     try:
         # Only reviewed PRs need history. Fetch objects without checking out or executing PR code.
         depth = ["--unshallow"] if git("rev-parse", "--is-shallow-repository").strip() == b"true" else []
-        git("fetch", "--no-tags", *depth, "origin", "refs/heads/main", old, new)
+        git("fetch", "--quiet", "--no-tags", *depth, "origin", "refs/heads/main", old, new)
         parents = git("rev-list", "--parents", "-1", new).decode().split()
         if len(parents) != 3 or parents[1] != old:
             return False
@@ -144,7 +144,8 @@ def update(pull, run=gh, can_run_ci=False, pause=time.sleep):
         return "update-pending"
     if reviewed:
         if not main_only(old_head, new_head) or _wait_for_head(number, old_head, run, attempts=1) != new_head:
-            run("pr", "comment", number, "--body", CHANGED_NOTE.format(old=old_head, new=new_head))
+            if run("pr", "comment", number, "--body", CHANGED_NOTE.format(old=old_head, new=new_head))[0]:
+                return "review-note-failed"
             return "updated-needs-review"
         if run("pr", "comment", number, "--body", SAME_NOTE.format(old=old_head, new=new_head))[0]:
             return "review-note-failed"
