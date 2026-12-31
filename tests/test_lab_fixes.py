@@ -11,6 +11,7 @@ from apps.issues import merges, routes as studio_routes
 from apps.issues.lab_fixes import LabFixes
 from core.chat import routes
 from core.chat.builds import Builds
+from core.chat.lab_crash import read_crash
 from core.chat.lab_store import LabStore
 from core.notify import routes as notify_routes
 from database import Database
@@ -90,8 +91,19 @@ private-example
         for part in ("Exit code 1", "ValueError: kernels-community/rotary v2 unavailable offline",
                      "train_qlora_router.py:42", "_versions.py:19"):
             self.assertIn(part, report["raw_feedback"])
-        self.assertNotIn("private", report["raw_feedback"].split("Fix this recipe")[0])
+        for value in ("private-user", "private-home", "private-weights", "private-example", "private_value"):
+            self.assertNotIn(value, report["raw_feedback"])
         self.assertIsNone(self.conn.execute("SELECT pending_crash FROM lab_runs").fetchone()[0])
+
+    def test_missing_log_and_chained_exception_with_no_publishable_frame(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "epochs.log"
+            self.assertEqual({"exit": -1}, read_crash(path, -1))
+            path.write_text('Traceback (most recent call last):\n  File "first.py", line 1\n'
+                            'ValueError: private\nTraceback (most recent call last):\n'
+                            '  File "<string>", line 10\nException: Permission denied: /private/data\n')
+            self.assertEqual({"exit": 1, "exception": "Exception", "message": "Permission denied"},
+                             read_crash(path, 1))
 
     def test_retry_filters_untrusted_diagnostics_before_adding_to_existing_report(self):
         report = self.fail("crashed")["fix_report_id"]

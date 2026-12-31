@@ -5,7 +5,8 @@ import re
 
 _FRAME = re.compile(r'  File "([^"]+)", line ([1-9][0-9]{0,6})(?:, in .*)?')
 _SOURCE = re.compile(r"[A-Za-z_][A-Za-z_0-9]{0,62}\.py")
-_ERROR = re.compile(r"(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w{0,55}(?:Error|Exception)|KeyboardInterrupt|SystemExit)(?:: (.*))?")
+_ERROR = re.compile(r"(?:[A-Za-z_]\w*\.)*((?:[A-Za-z_]\w{0,55})?(?:Error|Exception)"
+                    r"|KeyboardInterrupt|SystemExit|StopIteration)(?:: (.*))?")
 _TAIL = 32768
 
 # Exception messages can contain entire examples, paths or credentials, even
@@ -76,7 +77,8 @@ def read_crash(log, code):
         return clean_crash(data)
     frames = []
     caller = None
-    for line in text.rsplit("Traceback (most recent call last):", 1)[-1].splitlines():
+    _, traceback, tail = text.rpartition("Traceback (most recent call last):")
+    for line in tail.splitlines():
         frame = _FRAME.fullmatch(line)
         if frame:
             path = frame[1].replace("\\", "/")
@@ -85,7 +87,7 @@ def read_crash(log, code):
                 frames.append(dict(file=name, line=int(frame[2])))
                 if "ask_deeter_bakeoff/" in path or "calcium_bakeoff/" in path:
                     caller = frames[-1]
-        elif frames and (error := _ERROR.fullmatch(line[:2048])):
+        elif (traceback or frames) and (error := _ERROR.fullmatch(line[:2048])):
             data.update(exception=error[1], message=error[2])
             break
     if frames:
