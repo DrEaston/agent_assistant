@@ -859,6 +859,33 @@ def now_list(request):
     return _now_for(_user_id(), bool(notify_routes._state["is_admin"](request)), lambda: notify_routes.for_you(request))
 
 
+def _sync_github_pulls(user_id):
+    from core.chat import builds as chat_builds
+    from core.chat import routes as chat_routes
+
+    try:
+        chat_routes.builds().sync_github_pulls(user_id, chat_builds.all_pull_requests())
+    except Exception as exc:
+        print(f"Warning: pull request state could not sync: {type(exc).__name__}")
+
+
+def lab_fix_clock_tick():
+    """A campaign can be waiting even when its owner has no push subscriptions."""
+    from database import reset_current_user_id, set_current_user_id
+    from .lab_fixes import LabFixes
+
+    fixes = LabFixes(_state["db"])
+    for owner in fixes.waiting_runs():
+        token = set_current_user_id(owner)
+        try:
+            _sync_github_pulls(owner)
+            fixes.refresh(owner)
+        except Exception as exc:
+            print(f"Warning: Lab fix could not refresh: {type(exc).__name__}")
+        finally:
+            reset_current_user_id(token)
+
+
 def tick(user_id):
     """The hourly clock: his daily push, "3 things need you, about 10 min" (docs/now_screen_plan.md, step 4)."""
     import time
@@ -867,15 +894,7 @@ def tick(user_id):
     from core.notify import push as push_module
     from core.notify import routes as notify_routes
 
-    try:
-        from core.chat import builds as chat_builds
-        from core.chat import routes as chat_routes
-
-        chat_routes.builds().sync_github_pulls(user_id, chat_builds.all_pull_requests())
-        from .lab_fixes import LabFixes
-        LabFixes(_state["db"]).refresh(user_id)
-    except Exception as exc:
-        print(f"Warning: pull request state could not sync: {type(exc).__name__}")
+    _sync_github_pulls(user_id)
 
     try:
         from core.cost_monitor import CostStore, collect_if_due, evaluate_cost_alerts
@@ -953,7 +972,7 @@ def studio_lab(request: Request, said: str = "", problem: str = ""):
 
 @router.post("/research/sync")
 def research_sync(request: Request, destination: str = Form("/research", alias="next")):
-    admin(request)
+    _research_admin(request)
     from core.chat import routes as chat_routes
     from core.chat.lab_notebooks import TRACKS, test_url
     from core.chat.lab_recipes import RECIPES
@@ -964,11 +983,54 @@ def research_sync(request: Request, destination: str = Form("/research", alias="
     return RedirectResponse(destination if destination in allowed else "/research", status_code=303)
 
 
+def _research_admin(request):
+    admin(request)
+    if ui.is_pilot_scope():
+        raise HTTPException(403)
+
+
+@router.get("/research/{track}/sources/{kind}/{ref}")
+def research_source(request: Request, track: str, kind: str, ref: int):
+    _research_admin(request)
+    from core.chat import lab_notebooks as books, routes as chat_routes
+
+    family = books.canonical_family(track)
+    if family:
+        url = chat_routes.lab_notebooks().source(_user_id(), family, kind, ref)
+        if url:
+            return RedirectResponse(url, status_code=303)
+    raise HTTPException(404)
+
+
+@router.get("/research/{track}/notebook")
+@router.get("/research/{track}/notebook/notebook.md")
+def research_notebook(request: Request, track: str):
+    _research_admin(request)
+    from core.chat import lab_notebooks as books, routes as chat_routes
+
+    family = books.canonical_family(track)
+    if not family:
+        raise HTTPException(404)
+    download = request.url.path.endswith("/notebook.md")
+    if track != books.TRACKS[family]:
+        return RedirectResponse(books.notebook_url(family) + ("/notebook.md" if download else ""), status_code=303)
+    notebook = chat_routes.lab_notebooks().current(_user_id(), family, include_empty=True)
+    if not notebook:
+        raise HTTPException(404)
+    if download:
+        return Response(notebook["content_markdown"], media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{notebook["slug"]}.md"'})
+    notebook["track"] = track
+    notebook["tests"] = books.build_test_index(notebook["payload"])
+    return render("studio_notebook.html", request, app=dict(APP, id="research"), notebook=notebook,
+                  title=notebook["title"], done=request.query_params.get("done", ""))
+
+
 @router.get("/research")
 @router.get("/research/{track}")
 @router.get("/research/{track}/{recipe_id}")
 def research_workspace(request: Request):
-    admin(request)
+    _research_admin(request)
     from core.chat import lab_notebooks as books, routes as chat_routes
 
     # Only path segments select the page. Ignore query parameters on the shorter routes.
@@ -983,11 +1045,10 @@ def research_workspace(request: Request):
     owner = _user_id()
     store = chat_routes.lab_notebooks()
     families = [family] if family else list(books.TRACKS)
-    store.ensure_synced(owner, families=families)
     lab = chat_routes.lab_view(owner, monitor_only=True)
     tracks = []
     for key in families:
-        notebook = store.get(owner, books.project_id_for_family(key), books.notebook_slug(key))
+        notebook = store.current(owner, key, include_empty=True)
         tracks.append(books.track_view(key, notebook, lab["runs"], recipe_id))
     overview = tracks[0] if family else None
     test = books.build_test_detail(overview, recipe_id) if recipe_id else None

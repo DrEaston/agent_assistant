@@ -100,7 +100,8 @@ class SyncScript(unittest.TestCase):
         self.journal.parent.mkdir(parents=True)
         self.original = b"\xef\xbb\xbf# local\r\nPINNED = {'old': 'hash'}  # keep {}\r\nprint(PINNED)\r\n"
         self.launcher.write_bytes(self.original)
-        self.modules = ["core/chat/lab_recipes.py", "core/chat/lab_scoring.py", "scripts/research_probe.py"]
+        self.modules = ["core/chat/lab_recipes.py", "core/chat/lab_scoring.py", "core/chat/lab_crash.py",
+                        "core/chat/lab_trials.py", "scripts/lab_evidence.py", "scripts/lab_backup.py", "scripts/research_probe.py"]
         for package in PACKAGES:
             self.modules.extend(f"{package}/{name}" for name in ("run_bakeoff.py", "models.py"))
         for relative in self.modules:
@@ -146,6 +147,38 @@ class SyncScript(unittest.TestCase):
         output = self.sync("-OnlyIfChanged", success=False, CHANGED=self.modules[0])
         self.assertNotIn("PULL", output)
         self.assert_untouched(output)
+
+    def test_legacy_crash_hooks_only_once_even_if_old_sync_already_pulled_main(self):
+        runner = self.lab / "scripts/lab_runner.py"
+        current = (ROOT / "scripts/lab_runner.py").read_text(encoding="utf8")
+        current = current.replace("if not gpu_free(sample):", "if not custom_gpu_gate(sample):")
+        start = current.index('        if note == "crashed"')
+        end = current.index('        self._save({"event": event})', start)
+        legacy = (current[:start] + current[end:]).replace('        run["exit_code"] = code\n', '')
+        runner.write_bytes(legacy.replace("\n", "\r\n").encode())
+        self.assertIn("TASK START", self.sync("-OnlyIfChanged"))
+        self.assertEqual(current.replace("\n", "\r\n").encode(), runner.read_bytes())
+        self.assertIn("No Lab changes", self.sync("-OnlyIfChanged"))
+        self.assertEqual("upstream", (self.lab / "core/chat/lab_crash.py").read_text())
+        backup, = self.root.glob("backup-before-sync-*")
+        self.assertEqual(legacy, (backup / "lab-v2/scripts/lab_runner.py").read_text())
+
+    def test_upgrade_evidence_keeps_custom_gate_and_records_verified_revision(self):
+        runner = self.lab / "scripts/lab_runner.py"
+        current = (ROOT / "scripts/lab_runner.py").read_text(encoding="utf8").replace("gpu_free(sample)", "custom_gate(sample)")
+        legacy = current.replace(" or lab_evidence.outgoing(self)", "")
+        legacy = "".join(line for line in legacy.splitlines(True) if "lab_evidence" not in line)
+        runner.write_bytes(legacy.encode())
+        self.assertIn("TASK START", self.sync("-OnlyIfChanged"))
+        self.assertEqual(current, runner.read_text(encoding="utf8"))
+        self.assertEqual("b" * 40, (self.lab / "lab-revision.txt").read_text())
+        self.assertIn("No Lab changes", self.sync("-OnlyIfChanged"))
+
+    def test_unrecognized_runner_stays_untouched(self):
+        runner = self.lab / "scripts/lab_runner.py"
+        runner.write_text("# local")
+        self.assert_untouched(self.sync(success=False))
+        self.assertEqual("# local", runner.read_text())
 
     def test_auto_updates_only_lab_files_and_retries_failed_validation(self):
         change = "scripts/calcium_bakeoff/models.py"

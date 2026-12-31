@@ -141,7 +141,8 @@ if (-not $NoPull) {
 
 # P24 imports the display probe from lab-v2/scripts. Keep the local GPU gate separate.
 $packages = @('scripts/ask_deeter_bakeoff', 'scripts/calcium_bakeoff')
-$modules = @('core/chat/lab_recipes.py', 'core/chat/lab_scoring.py')
+$modules = @('core/chat/lab_recipes.py', 'core/chat/lab_scoring.py', 'core/chat/lab_crash.py',
+             'core/chat/lab_trials.py', 'scripts/lab_evidence.py', 'scripts/lab_backup.py')
 if (-not $OnlyIfChanged) { $modules += 'scripts/research_probe.py' }
 $protected = @('p24.py', 'bertha_gpu.py', 'bertha_lab.py', 'lab_runner.py', 'manifest.json')
 foreach ($package in $packages) {
@@ -153,6 +154,52 @@ foreach ($package in $packages) {
         if ($name -cmatch '^[A-Za-z_]\w*\.py$' -and $name -notin $protected -and $name -notmatch $privateName) {
             $modules += "$package/$name"
         }
+    }
+}
+# Older P24 installations have a customized runner. Add only the two crash
+# hooks to the known event and poll sites. Never replace the local GPU gate.
+$runner = Join-Path $lab 'scripts/lab_runner.py'
+$upgrade = $null
+if (Test-Path -LiteralPath $runner) {
+    Assert-RegularPath (Get-Item -LiteralPath $runner)
+    $originalRunner = $utf8.GetString([IO.File]::ReadAllBytes($runner))
+    if (!$originalRunner.Contains('from core.chat.lab_crash import read_crash')) {
+        $save = '(?m)^        self\._save\(\{"event": event\}\)(?=\r?\n        self.run = None\r?$)'
+        $finish = '(?m)^        self\._finish\("failed", "crashed"\)(?=\r?\n\r?\n    def step\(self, directive\):)'
+        if ([regex]::Matches($originalRunner, $save).Count -ne 1 -or
+            [regex]::Matches($originalRunner, $finish).Count -ne 1 -or
+            !$originalRunner.Contains('def _terminal(self, run_id, state, note="", scorecard=None, version=""):') -or
+            !$originalRunner.Contains('if code == 0:')) {
+            throw 'Unknown local Lab runner. Cannot safely add crash reporting.'
+        }
+        $newline = if ($originalRunner.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $hook = @('        if note == "crashed" and self.run:',
+                  '            from core.chat.lab_crash import read_crash',
+                  '            event["crash"] = read_crash(self.run["log"], self.run.get("exit_code"))',
+                  '$0') -join $newline
+        $upgrade = [regex]::Replace($originalRunner, $save, $hook)
+        $upgrade = [regex]::Replace($upgrade, $finish, '        run["exit_code"] = code' + $newline + '$0')
+    }
+    # Add only the three evidence calls to a recognized local runner.
+    $candidate = if ($upgrade) { $upgrade } else { $originalRunner }
+    if (!$candidate.Contains('lab_evidence.save(self, data)')) {
+        $newline = if ($candidate.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $hooks = [ordered]@{
+            '    def _save(self, data):' = @('    def _save(self, data):',
+                '        from scripts import lab_evidence', '        lab_evidence.save(self, data)')
+            '        return self.events[:]' = @('        from scripts import lab_evidence',
+                '        return self.events[:] or lab_evidence.outgoing(self)')
+            '        directive = directive or {}' = @('        directive = directive or {}',
+                '        from scripts import lab_evidence', '        lab_evidence.acknowledge(self, directive)')
+        }
+        foreach ($key in $hooks.Keys) {
+            $pattern = '(?m)^' + [regex]::Escape($key) + '(?=\r?$)'
+            if ([regex]::Matches($candidate, $pattern).Count -ne 1) {
+                throw 'Unknown Lab runner. Cannot safely install evidence sync.'
+            }
+            $candidate = [regex]::Replace($candidate, $pattern, ($hooks[$key] -join $newline))
+        }
+        $upgrade = $candidate
     }
 }
 if ($OnlyIfChanged) {
@@ -167,7 +214,7 @@ if ($OnlyIfChanged) {
     }
     $changes = @(git -C $repo diff --name-only --no-renames $before $head -- $modules)
     if ($LASTEXITCODE -ne 0) { throw 'Could not check Lab changes.' }
-    if (-not $changes.Count) {
+    if (-not $changes.Count -and !$upgrade) {
         Write-Host 'No Lab changes.'
         return
     }
@@ -212,6 +259,16 @@ try {
         Install-LabModule (Join-Path $repo $relative) (Join-Path $lab $relative)
         $changed += "lab-v2/$relative"
     }
+    if ($upgrade) {
+        if (!$originalRunner.Equals($utf8.GetString([IO.File]::ReadAllBytes($runner)))) {
+            throw 'Lab runner changed during sync. Retry with a stable runner.'
+        }
+        Install-LabModule $null $runner $upgrade
+        $changed += 'lab-v2/scripts/lab_runner.py'
+    }
+    $revision = if (!$NoPull -and $head -cmatch '^[a-f0-9]{40}$') { $head } else { '' }
+    Install-LabModule $null (Join-Path $lab 'lab-revision.txt') $revision
+    $changed += 'lab-v2/lab-revision.txt'
     # JSON string pairs are also a Python dictionary literal. Generate both
     # from the same installed bytes, including local-only Python modules.
     $hashes = [ordered]@{}

@@ -704,8 +704,7 @@ def lab_notebooks_tool(args):
         raise ToolError("Optional family must be one of: " + ", ".join(RULES))
     store = lab_notebooks()
     owner = get_current_user_id()
-    store.ensure_synced(owner, families=[family] if family else None)
-    items = [nb for nb in store.list_for_user(owner) if not family or nb["family"] == family]
+    items = store.current_books(owner, [family] if family else None)
     return {"notebooks": [
         {
             "project_id": nb["project_id"],

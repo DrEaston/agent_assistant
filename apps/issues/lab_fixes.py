@@ -38,7 +38,7 @@ class LabFixes:
             return None
         key = f"Lab failure ({recipe}, {cause})"
         evidence = f"{key} in campaign {run['campaign_id']}, step {run['step_number']}, run {run['id']}."
-        diagnosis = _diagnose_failure(recipe, cause)
+        diagnosis = run.get("pending_crash") or _diagnose_failure(recipe, cause)
         previous = None
         if run["retry_of"]:
             previous = conn.execute(
@@ -98,18 +98,24 @@ class LabFixes:
         row = self._eligible(owner, run_id)
         return bool(row and row["fix_live_sha"] == row["github_merge_sha"])
 
-    def refresh(self, owner):
-        """Use Studio's existing hourly GitHub refresh. No network calls during companion check-in."""
+    def waiting_runs(self):
+        """One active campaign per owner. Skip databases where Lab hasn't run yet."""
         conn = self.db.connect()
         if "fix_live_sha" not in {r[1] for r in conn.execute("PRAGMA table_info(lab_runs)")}:
+            return {}
+        return dict(conn.execute("""
+            SELECT c.user_id, r.id FROM lab_campaigns c
+            JOIN lab_runs r ON r.id=c.active_run_id AND r.campaign_id=c.id AND r.user_id=c.user_id
+            JOIN users u ON u.id=c.user_id AND u.role='admin' AND u.status='active'
+            WHERE c.state IN ('running','paused') AND r.state='failed'
+              AND r.retry_of IS NULL AND r.fix_report_id IS NOT NULL"""))
+
+    def refresh(self, owner):
+        """Recheck the reservation after GitHub sync. No network calls during companion check-in."""
+        run_id = self.waiting_runs().get(owner)
+        if not run_id:
             return
-        waiting = conn.execute(
-            "SELECT r.id FROM lab_campaigns c JOIN lab_runs r ON r.id=c.active_run_id AND r.user_id=c.user_id "
-            "WHERE c.user_id=? AND c.state IN ('running','paused') AND r.state='failed' "
-            "AND r.fix_report_id IS NOT NULL", (owner,)).fetchone()
-        if not waiting:
-            return
-        row = self._eligible(owner, waiting["id"])
+        row = self._eligible(owner, run_id)
         if not row or row["fix_live_sha"] == row["github_merge_sha"]:
             return
         sha = row["github_merge_sha"]
@@ -122,6 +128,7 @@ class LabFixes:
                 return
         if merges.github_evidence("deploy", row["finished_at"], merge_sha=sha):
             with self.db._write_lock:
+                conn = self.db.connect()
                 conn.execute("UPDATE lab_runs SET fix_live_sha=? WHERE id=? AND user_id=?",
-                             (sha, waiting["id"], owner))
+                             (sha, run_id, owner))
                 self.db._commit()
