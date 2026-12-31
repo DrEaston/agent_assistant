@@ -38,7 +38,7 @@ class LabFixes:
             return None
         key = f"Lab failure ({recipe}, {cause})"
         evidence = f"{key} in campaign {run['campaign_id']}, step {run['step_number']}, run {run['id']}."
-        diagnosis = _diagnose_failure(recipe, cause)
+        diagnosis = run.get("pending_crash") or _diagnose_failure(recipe, cause)
         previous = None
         if run["retry_of"]:
             previous = conn.execute(

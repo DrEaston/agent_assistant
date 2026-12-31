@@ -38,7 +38,7 @@ foreach ($name in @("ask_deeter_bakeoff", "calcium_bakeoff")) {
   New-Item -ItemType Directory -Force $destination | Out-Null
   Copy-Item (Join-Path $PSScriptRoot "$name\*.py") $destination -Force
 }
-foreach ($file in @("lab_recipes.py", "lab_scoring.py", "__init__.py")) {
+foreach ($file in @("lab_recipes.py", "lab_scoring.py", "lab_crash.py", "__init__.py")) {
   Copy-Item (Join-Path $PSScriptRoot "..\core\chat\$file") $chat -Force
 }
 Copy-Item (Join-Path $PSScriptRoot "..\core\__init__.py") (Join-Path $runtime "core") -Force

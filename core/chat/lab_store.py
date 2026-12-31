@@ -14,6 +14,7 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
+from .lab_crash import describe_crash
 from .lab_recipes import CAMPAIGNS, FAMILIES, RECIPES, RULES, recipe, recipe_version
 from .lab_scoring import CALIBRATION, champion, clean_scorecard, summary, with_calibration_counts
 
@@ -77,7 +78,7 @@ class LabStore:
                                    ("retry_at", "REAL DEFAULT 0"), ("pending_note", "TEXT"),
                                    ("step_number", "INTEGER"), ("retry_of", "TEXT"),
                                    ("failure_reason", "TEXT"), ("fix_report_id", "INTEGER"),
-                                   ("fix_live_sha", "TEXT")):
+                                   ("fix_live_sha", "TEXT"), ("pending_crash", "TEXT")):
                     if name not in columns:
                         conn.execute(f"ALTER TABLE lab_runs ADD COLUMN {name} {kind}")
                 conn.execute(CAMPAIGN_SCHEMA)
@@ -128,6 +129,7 @@ class LabStore:
             except ValueError:
                 card = {}
         row.pop("pending_note", None)
+        row.pop("pending_crash", None)
         row.pop("fix_live_sha", None)
         if not STAGE.fullmatch(row["stage"] or ""):
             row["stage"] = ""
@@ -250,7 +252,7 @@ class LabStore:
                     continue
                 if report:
                     with self._write() as conn:
-                        conn.execute("UPDATE lab_runs SET fix_report_id=? WHERE user_id=? AND id=?",
+                        conn.execute("UPDATE lab_runs SET fix_report_id=?,pending_crash=NULL WHERE user_id=? AND id=?",
                                      (report, owner, run["id"]))
         if self.note_callback:
             for run in self._rows("SELECT * FROM lab_runs WHERE user_id=? AND pending_note IS NOT NULL LIMIT 8", (owner,)):
@@ -410,8 +412,9 @@ class LabStore:
                     # Keep the terminal run as the step's reservation until Studio confirms the fix.
                     repeated = bool(run["retry_of"])
                     message = ("Stopped after one retry." if repeated else "Waiting for a Studio fix.")
-                    conn.execute("UPDATE lab_runs SET failure_reason=?,pending_note=? WHERE id=?",
-                                 (reason, f"{run['recipe']}. {note} {message}", run["id"]))
+                    crash = describe_crash(event.get("crash")) if reason == "crashed" else None
+                    conn.execute("UPDATE lab_runs SET failure_reason=?,pending_note=?,pending_crash=? WHERE id=?",
+                                 (reason, f"{run['recipe']}. {note} {message}", crash, run["id"]))
                     conn.execute("UPDATE lab_campaigns SET state=?,note=?,updated_at=?,next_eligible_at=?,"
                                  "pending_notebook=1 WHERE id=? AND user_id=?",
                                  ("stopped" if repeated else c["state"], message, now, now + c["cooldown_seconds"],
