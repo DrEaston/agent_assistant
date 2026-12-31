@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextvars import copy_context
 from datetime import datetime, timedelta, timezone
+from threading import Barrier
 from unittest.mock import patch
 
 from apps.assistant.time_tracking import TimeStore
@@ -34,21 +35,29 @@ class AssistantTimeTrackingTests(unittest.TestCase):
         os.remove(self.path)
 
     def test_project_reads_leave_overlapping_note_writes_to_the_writer(self):
-        args = {"project_id": self.project}
-        connector.get_project(args)  # Initialize lazy tables before the writer starts.
-        self.store.set_estimate(self.project, self.first, 2)
-        self.store.log(self.project, 1.25, self.first)
+        start = Barrier(4)
+
+        def lookup():
+            start.wait(timeout=10)
+            return connector.get_project({"project_id": self.project})
+
+        def read_together():
+            pending = [readers.submit(copy_context().run, lookup) for _ in range(start.parties)]
+            return [future.result(timeout=15) for future in pending]
+
         conn = self.db.connect()
-        with ThreadPoolExecutor(max_workers=2) as readers:
+        with ThreadPoolExecutor(max_workers=start.parties) as readers:
+            # The first requests also have to initialize the lazy tables.
+            for result in read_together():
+                self.assertEqual(0, result["time"]["logged_total"])
+            self.store.set_estimate(self.project, self.first, 2)
+            self.store.log(self.project, 1.25, self.first)
             for i in range(5):
                 self.store.log(self.project, .25, self.second)
                 # Pause between INSERT and commit so every lookup overlaps a write.
                 conn.execute("INSERT INTO notes (project_id, content) VALUES (?, ?)",
                              (self.project, f"note {i}"))
-                pending = [readers.submit(copy_context().run, connector.get_project, args)
-                           for _ in range(2)]
-                for future in pending:
-                    result = future.result(timeout=10)
+                for result in read_together():
                     actions = {a["id"]: a for a in result["actions"]}
                     self.assertEqual(2, actions[self.first]["estimated_hours"])
                     self.assertEqual(1.25, actions[self.first]["logged_hours"])
