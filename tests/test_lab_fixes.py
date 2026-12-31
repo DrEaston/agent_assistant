@@ -1,8 +1,10 @@
 """Studio #447. Real Lab, Studio and build tables, no network or local experiments."""
 
+import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from apps.issues import merges, routes as studio_routes
@@ -12,6 +14,7 @@ from core.chat.builds import Builds
 from core.chat.lab_store import LabStore
 from core.notify import routes as notify_routes
 from database import Database
+from scripts.lab_runner import LabRunner
 
 
 SHA = "a" * 40
@@ -52,6 +55,56 @@ class LabFixTests(unittest.TestCase):
         with patch.object(merges, "github_evidence", return_value=live) as evidence:
             self.fixes.refresh(1)
             return evidence
+
+    def test_crash_log_survives_both_restarts_without_sending_local_data(self):
+        job = self.lab.directive(1)["start"]
+        with tempfile.TemporaryDirectory() as root:
+            runner = LabRunner(state_dir=root, popen=Mock())
+            runner.cases = ""
+            runner.step({"start": job})
+            folder = Path(root) / runner.saved["checkpoint"]
+            log = (r'''private-example
+Traceback (most recent call last):
+  File "C:\private-user\ask_deeter_bakeoff\train_qlora_router.py", line 42, in train
+    load("private-weights")
+''' + ''.join(f'  File "/private-home/lib/model.py", line {i}, in load\n' for i in range(1, 8))
+                   + '''  File "/private-home/lib/_versions.py", line 19, in resolve
+    raise ValueError(private_value)
+ValueError: kernels-community/rotary v2 missing offline in /private-home/cache
+private-example
+''')
+            (folder / "epochs.log").write_text(log, encoding="utf8")
+            (folder / "exit.json").write_text("1")
+            recovered = LabRunner(state_dir=root)
+            recovered.step({"recover": job})
+            events = LabRunner(state_dir=root).take()
+            self.assertEqual(events, recovered.take())
+        self.assertNotIn("private", str(events))
+        self.assertEqual(5, len(events[0]["crash"]["frames"]))
+        with patch.object(self.fixes, "record", side_effect=OSError):
+            self.assertTrue(self.lab.report(1, events[0]))
+        self.assertNotIn("pending_crash", self.lab.recent(1)[0])
+        restarted = LabStore(self.db, lambda: self.now, fixes=LabFixes(self.db))
+        restarted.directive(1)
+        report = self.studio.report(restarted.recent(1)[0]["fix_report_id"])
+        for part in ("Exit code 1", "ValueError: kernels-community/rotary v2 unavailable offline",
+                     "train_qlora_router.py:42", "_versions.py:19"):
+            self.assertIn(part, report["raw_feedback"])
+        self.assertNotIn("private", report["raw_feedback"].split("Fix this recipe")[0])
+        self.assertIsNone(self.conn.execute("SELECT pending_crash FROM lab_runs").fetchone()[0])
+
+    def test_retry_filters_untrusted_diagnostics_before_adding_to_existing_report(self):
+        report = self.fail("crashed")["fix_report_id"]
+        self.merged(report)
+        self.refresh()
+        crash = {"exit": 7, "exception": "RuntimeError", "message": "secret training example",
+                 "frames": [{"file": "secret/data.py", "line": 8}, {"file": "test.py", "line": 9,
+                                                                    "source": "secret"}]}
+        event = dict(self.lab.directive(1)["start"], state="failed", note="crashed", crash=crash)
+        self.assertTrue(self.lab.report(1, event))
+        history = str(self.studio.report(report)["history"])
+        self.assertIn("Exit code 7. RuntimeError: [message redacted]. Traceback: test.py:9", history)
+        self.assertNotIn("secret", history)
 
     def test_clock_without_push_retries_failed_build_after_late_merge_and_deploy(self):
         from api import notify_store
