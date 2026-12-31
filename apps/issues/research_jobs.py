@@ -127,9 +127,9 @@ class ProcessEvidence:
     exited: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Checkout:
-    """Local fixture snapshot of the fixed entry point and preparation input."""
+    """Local snapshot of the fixed entry point and preparation input."""
     revision: str
     clean: bool
     stage: str

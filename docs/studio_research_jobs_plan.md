@@ -253,3 +253,27 @@ This is an opt-in local check with no dispatcher. The running companion
 still sends only advisory readings. Live execution still requires verified
 coverage, authenticated clearance, a trusted checkout, and process and
 output verification as described above.
+
+### Verifying a small local recipe tree
+
+For a Windows simulation, pass `scripts.research_inputs.LocalInputs` as
+the journal's `inspect_checkout` callback. Trusted local configuration pins
+one build, an allowlisted repository slug and its fixed root, a revision,
+three recipe names in stage order and the preparation input name. Names are
+relative to the root with forward slashes. No event can supply a path.
+
+Reservation and launch each inspect a fresh tree. The adapter compares the
+Git index and current revision before and after reading the tracked files.
+Windows holds the files against writes and deletion through the final
+checks. The journal verifies the approved SHA-256 digests on the captured
+bytes. The simulated launcher consumes only those bytes, even after restart.
+
+This is for disposable, trusted Git fixtures with a real .git directory.
+The conservative test limits are 256 regular files, one MiB per file,
+16 MiB total and five seconds per inspection. Links, untracked or ignored
+extras, line-ending conversions and incomplete checks block admission.
+The deadline cannot interrupt a stalled file read. Git metadata is trusted
+and the directory scan is not an atomic filesystem snapshot. Never run
+from this directory or load imports from it. Production bindings, large
+inputs, authenticated clearance and live process control remain separate
+work. This adapter neither starts work nor changes the companion's polling.
