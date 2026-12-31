@@ -1,6 +1,6 @@
 """Keep ready pull requests mergeable as main moves (Studio #492).
 
-Run by .github/workflows/refresh-prs.yml when main moves, when ci finishes, and on a schedule.
+Run by .github/workflows/refresh-prs.yml when main moves, after ci or automerge, and on a schedule.
 
 - Conflicted (DIRTY) pull requests get the `needs-refresh` label and one note, as before.
 - A pull request that is ready to merge except that it is behind main gets main merged in: not a draft, not
@@ -18,6 +18,7 @@ differ, goes back to draft so it is reviewed again. Never modifies a fork's pull
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -35,8 +36,8 @@ CONFLICT_NOTE = (
 )
 SAME_NOTE = ("Brought up to date with main automatically. This pull request's own changes are identical before "
              "and after (only main's commits came in), so the earlier review of `{old}` still applies to `{new}`.")
-CHANGED_NOTE = ("Brought up to date with main automatically, but this pull request's own changes now differ from "
-                "the reviewed head `{old}`. Moved back to draft: review `{new}` again before marking it ready.")
+CHANGED_NOTE = ("Could not verify a main-only update from `{old}` to `{new}`. Left in draft. "
+                "Review the latest commit again before marking it ready.")
 
 
 def gh(*args):
@@ -82,24 +83,32 @@ def plan(pull):
     return "clear" if LABEL in labels else "skip"
 
 
-def own_changes(number, run=gh):
-    """{path: change} for the pull request's own diff against main, or None when GitHub can't say.
+def main_only(old, new, repo="."):
+    """Verify the actual merge, never a partial file list or a moving pull request diff."""
+    if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (old, new)):
+        return False
 
-    A text file is its patch. GitHub gives no patch for a binary file (or one too big to show), so that file is
-    its content's blob sha, which differs whenever its bytes do.
-    """
-    code, out = run("api", f"repos/{{owner}}/{{repo}}/pulls/{number}/files", "--paginate",
-                    "--jq", ".[] | {filename, status, patch, sha, previous_filename}")
-    if code != 0:
-        return None
-    files = {}
-    for line in (out or "").splitlines():
-        if line.strip():
-            item = json.loads(line)
-            patch = item.get("patch")
-            files[item["filename"]] = (item.get("status"), item.get("previous_filename"),
-                                       patch if patch is not None else "blob:" + str(item.get("sha")))
-    return files
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo)
+
+    def changes(base, head):
+        return git("diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv",
+                   f"{base}...{head}", "--")
+
+    try:
+        # Only reviewed PRs need history. Fetch objects without checking out or executing PR code.
+        depth = ["--unshallow"] if git("rev-parse", "--is-shallow-repository").strip() == b"true" else []
+        git("fetch", "--no-tags", *depth, "origin", "refs/heads/main", old, new)
+        parents = git("rev-list", "--parents", "-1", new).decode().split()
+        if len(parents) != 3 or parents[1] != old:
+            return False
+        # Main can advance again during the update. Pin both diffs to the main commit actually merged.
+        base = parents[2]
+        git("merge-base", "--is-ancestor", base, "FETCH_HEAD")
+        before = changes(base, old)
+        return bool(before) and before == changes(base, new)
+    except (OSError, subprocess.CalledProcessError):
+        return False
 
 
 def _wait_for_head(number, old_head, run=gh, pause=time.sleep, attempts=30):
@@ -118,25 +127,33 @@ def update(pull, run=gh, can_run_ci=False, pause=time.sleep):
     """Bring one ready pull request up to date. Returns what happened."""
     number = str(pull["number"])
     old_head = pull.get("headRefOid") or ""
-    before = own_changes(number, run)
+    reviewed = REVIEW_MARKER in (pull.get("body") or "").lower()
+    # Block automerge until we have proved that the review still applies, even if the job stops mid-update.
+    if reviewed and run("pr", "ready", number, "--undo")[0]:
+        return "draft-failed"
     code, _ = run("api", "-X", "PUT", f"repos/{{owner}}/{{repo}}/pulls/{number}/update-branch",
                   "-f", f"expected_head_sha={old_head}")
     if code != 0:
+        if reviewed:
+            run("pr", "comment", number, "--body", "Update failed. Check the latest commit before leaving draft.")
         return "update-failed"
     new_head = _wait_for_head(number, old_head, run, pause)
     if not new_head:
+        if reviewed:
+            run("pr", "comment", number, "--body", "Update still pending. Review the new commit before leaving draft.")
         return "update-pending"
+    if reviewed:
+        if not main_only(old_head, new_head) or _wait_for_head(number, old_head, run, attempts=1) != new_head:
+            run("pr", "comment", number, "--body", CHANGED_NOTE.format(old=old_head, new=new_head))
+            return "updated-needs-review"
+        if run("pr", "comment", number, "--body", SAME_NOTE.format(old=old_head, new=new_head))[0]:
+            return "review-note-failed"
+        if run("pr", "ready", number)[0]:
+            return "ready-failed"
     if not can_run_ci:
         # This workflow's own token doesn't start ci on the new head; a dispatched run does.
-        run("workflow", "run", "ci.yml", "--ref", pull.get("headRefName") or "")
-    if REVIEW_MARKER in (pull.get("body") or "").lower():
-        after = own_changes(number, run)
-        if before is not None and before == after:
-            run("pr", "comment", number, "--body", SAME_NOTE.format(old=old_head[:7], new=new_head[:7]))
-            return "updated"
-        run("pr", "ready", number, "--undo")
-        run("pr", "comment", number, "--body", CHANGED_NOTE.format(old=old_head[:7], new=new_head[:7]))
-        return "updated-needs-review"
+        if run("workflow", "run", "ci.yml", "--ref", pull.get("headRefName") or "")[0]:
+            return "ci-dispatch-failed"
     return "updated"
 
 
@@ -199,6 +216,8 @@ def main():
         print(f"#{number}: {action}")
     if not done:
         print("Nothing to refresh.")
+    if any(action.endswith("-failed") or action == "update-pending" for action in done.values()):
+        raise SystemExit("Some pull requests could not be refreshed. Check the actions above.")
 
 
 if __name__ == "__main__":

@@ -2,9 +2,12 @@
 
 import importlib.util
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / ".github" / "scripts"
 
@@ -35,15 +38,13 @@ def _ready(number, **overrides):
 
 
 class _FakeGh:
-    """Stands in for gh: update-branch, the PR's head before and after, and its own file changes."""
+    """Stands in for gh: update-branch and the PR's head before and after."""
 
-    def __init__(self, new_head, update_code=0, files_before=None, files_after=None):
+    def __init__(self, new_head, update_code=0):
         self.calls = []
         self.new_head = new_head
         self.update_code = update_code
         self.updated = False
-        self.files_before = files_before or {}
-        self.files_after = files_after or {}
 
     def __call__(self, *args):
         self.calls.append(args)
@@ -52,12 +53,61 @@ class _FakeGh:
             return self.update_code, ""
         if args[:2] == ("pr", "view"):
             return 0, self.new_head if self.updated else "aaaaaaa1111"
-        if args[0] == "api" and args[1].endswith("/files"):
-            files = self.files_after if self.updated else self.files_before
-            lines = [json.dumps({"filename": k, "status": v[0], "patch": v[1], "sha": v[2] if len(v) > 2 else "s"})
-                     for k, v in files.items()]
-            return 0, "\n".join(lines)
         return 0, ""
+
+
+class MainOnlyTests(unittest.TestCase):
+    """Exercise the same shallow main checkout and Git objects as the refresh workflow."""
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                        "-c", "commit.gpgsign=false", *args], cwd=self.root).decode().strip()
+
+    def commit(self, filename, data):
+        (self.root / filename).write_bytes(data)
+        self.git("add", filename)
+        self.git("commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.checkout = self.root / "checkout"
+        self.git("init", "-q", "-b", "main")
+        self.commit("base", b"common\n")
+        self.git("switch", "-qc", "topic")
+        self.commit("text", b"reviewed\n")
+        self.old = self.commit("image", b"\x00original")
+        self.git("switch", "-q", "main")
+        self.commit("unrelated", b"main\n")
+        self.git("clone", "-q", "--no-local", "--depth=1", ".", str(self.checkout))
+        self.git("switch", "-q", "topic")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.new = self.git("rev-parse", "HEAD")
+
+    def test_genuine_merge_of_main_preserves_text_and_binary_diff(self):
+        self.assertTrue(refresh_prs.main_only(self.old, self.new, self.checkout))
+
+    def test_extra_push_even_with_identical_contents_is_not_the_update(self):
+        self.git("commit", "--allow-empty", "-qm", "extra push")
+        self.assertFalse(refresh_prs.main_only(self.old, self.git("rev-parse", "HEAD"), self.checkout))
+
+    def test_second_parent_must_be_from_main(self):
+        self.git("switch", "-qc", "other", "main")
+        other = self.commit("other", b"not main\n")
+        # Same tree as the real merge, but a different second parent.
+        wrong = self.git("commit-tree", self.new + "^{tree}", "-p", self.old, "-p", other, "-m", "wrong")
+        self.assertFalse(refresh_prs.main_only(self.old, wrong, self.checkout))
+
+    def test_changed_binary_or_text_in_merge_invalidates_review(self):
+        for filename, data in (("image", b"\x00changed"), ("text", b"changed\n")):
+            with self.subTest(filename=filename):
+                (self.root / filename).write_bytes(data)
+                self.git("add", filename)
+                head = self.git("commit-tree", self.git("write-tree"), "-p", self.old, "-p", "main", "-m", "edit")
+                self.assertFalse(refresh_prs.main_only(self.old, head, self.checkout))
+                self.git("restore", "--source=HEAD", "--staged", "--worktree", filename)
 
 
 class LeanRefreshPrsTests(unittest.TestCase):
@@ -107,35 +157,46 @@ class LeanRefreshPrsTests(unittest.TestCase):
         self.assertFalse(any(call[:2] in (("workflow", "run"), ("pr", "comment")) for call in fake.calls))
 
     def test_reviewed_pr_with_same_own_changes_keeps_its_review(self):
-        files = {"apps/x.py": ("modified", "@@ -1 +1 @@\n-a\n+b")}
-        fake = _FakeGh(new_head="bbbbbbb2222", files_before=files, files_after=files)
+        fake = _FakeGh(new_head="bbbbbbb2222")
         pull = _ready(624, body="Needs independent review before merge.")
-        done = refresh_prs.refresh([pull], run=fake, can_run_ci=True, pause=lambda _s: None)
+        with patch.object(refresh_prs, "main_only", return_value=True) as check:
+            done = refresh_prs.refresh([pull], run=fake, can_run_ci=True, pause=lambda _s: None)
+        check.assert_called_once_with(pull["headRefOid"], fake.new_head)
         self.assertEqual(done, {"624": "updated"})
         comments = [call for call in fake.calls if call[:2] == ("pr", "comment")]
         self.assertEqual(len(comments), 1)
         self.assertIn("still applies", comments[0][-1])
-        self.assertNotIn(("pr", "ready", "624", "--undo"), fake.calls)
+        self.assertEqual(fake.calls[0], ("pr", "ready", "624", "--undo"))
+        self.assertEqual(fake.calls[-1], ("pr", "ready", "624"))
 
     def test_reviewed_pr_whose_own_changes_differ_goes_back_to_draft(self):
-        fake = _FakeGh(new_head="bbbbbbb2222",
-                       files_before={"apps/x.py": ("modified", "@@ -1 +1 @@\n-a\n+b")},
-                       files_after={"apps/x.py": ("modified", "@@ -1 +1 @@\n-a\n+c")})
+        fake = _FakeGh(new_head="bbbbbbb2222")
         pull = _ready(625, body="Needs independent review before merge.")
-        done = refresh_prs.refresh([pull], run=fake, can_run_ci=True, pause=lambda _s: None)
+        with patch.object(refresh_prs, "main_only", return_value=False):
+            done = refresh_prs.refresh([pull], run=fake, can_run_ci=True, pause=lambda _s: None)
         self.assertEqual(done, {"625": "updated-needs-review"})
         self.assertIn(("pr", "ready", "625", "--undo"), fake.calls)
-        self.assertIn("review", [c for c in fake.calls if c[:2] == ("pr", "comment")][0][-1])
+        self.assertNotIn(("pr", "ready", "625"), fake.calls)
+        self.assertIn("Review the latest commit", fake.calls[-1][-1])
 
-    def test_reviewed_pr_whose_binary_file_changed_goes_back_to_draft(self):
-        # GitHub sends no patch for a binary file, so its blob sha decides.
-        fake = _FakeGh(new_head="bbbbbbb2222",
-                       files_before={"media/logo.png": ("modified", None, "1111")},
-                       files_after={"media/logo.png": ("modified", None, "2222")})
+    def test_push_during_comparison_stays_in_draft(self):
+        fake = _FakeGh(new_head="bbbbbbb2222")
         pull = _ready(627, body="Needs independent review before merge.")
-        done = refresh_prs.refresh([pull], run=fake, can_run_ci=True, pause=lambda _s: None)
+        def compare(*args):
+            fake.new_head = "ccccccc3333"
+            return True
+        with patch.object(refresh_prs, "main_only", side_effect=compare):
+            done = refresh_prs.refresh([pull], run=fake, can_run_ci=True, pause=lambda _s: None)
         self.assertEqual(done, {"627": "updated-needs-review"})
-        self.assertIn(("pr", "ready", "627", "--undo"), fake.calls)
+        self.assertNotIn(("pr", "ready", "627"), fake.calls)
+        self.assertNotIn("still applies", fake.calls[-1][-1])
+
+    def test_failed_draft_prevents_update(self):
+        calls = []
+        result = refresh_prs.update(_ready(628, body="Independent review"),
+                                    run=lambda *args: (calls.append(args) or 1, ""))
+        self.assertEqual(result, "draft-failed")
+        self.assertEqual(calls, [("pr", "ready", "628", "--undo")])
 
     def test_flagged_pr_that_resolved_its_conflict_is_cleared_then_updated(self):
         fake = _FakeGh(new_head="bbbbbbb2222")
@@ -147,7 +208,7 @@ class LeanRefreshPrsTests(unittest.TestCase):
     def test_workflow_runs_after_ci_and_updates_with_refresh_token(self):
         text = (SCRIPTS.parent / "workflows" / "refresh-prs.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_run:", text)
-        self.assertIn("workflows: [ci]", text)
+        self.assertIn("workflows: [ci, automerge]", text)
         self.assertIn("secrets.REFRESH_TOKEN || secrets.GITHUB_TOKEN", text)
         self.assertIn("REFRESH_CAN_RUN_CI: ${{ secrets.REFRESH_TOKEN != '' }}", text)
 
