@@ -2,6 +2,7 @@
 (apps/kitchen/recipe_changes.py): propose, review card, save, history, restore."""
 
 import os
+import re
 import secrets
 import tempfile
 import unittest
@@ -288,6 +289,22 @@ class MainSiteChatTests(unittest.TestCase):
         self.assertEqual(data["model"], "claude")
         self.assertFalse(data.get("changed_fields"))
         self.assertNotIn("Which project should I edit", data["assistant_message"])
+
+    def test_every_page_with_ask_uses_the_chat(self):
+        # Studio #490: Lab, Apps, Members and the Thanksgiving archive fell through to the old planner. Any page
+        # route the site serves gets the chat unless it is one of the old planner's own addresses.
+        skip = ("/api", "/internal", "/oauth", "/mcp", "/.well-known", "/health", "/healthz", "/operator/health",
+                "/login", "/register", "/registration-pending", "/forgot-password", "/reset-password", "/join",
+                "/uploads", "/sw.js", "/manifest", "/privacy")
+        pages = sorted({route.path for route in self.api.app.routes
+                        if "GET" in (getattr(route, "methods", None) or set())
+                        and not route.path.startswith(skip)})
+        pages += ["/lab", "/lab/compare/calcium", "/apps", "/admin/members", "/thanksgiving/menu/3", "/site"]
+        with mock.patch.object(self.api.claude_agent, "available", return_value=True):
+            for path in pages:
+                page = re.sub(r"\{[^}]+\}", "1", path)
+                handled = self.api.dieter_chat_handles(self.api.DieterActionMessage(content="hi", page_url=page))
+                self.assertEqual(handled, not page.startswith(self.api.OLD_PLANNER_PATHS), page)
 
     def test_old_planner_reads_whole_words_only(self):
         from agent_service import AgentService

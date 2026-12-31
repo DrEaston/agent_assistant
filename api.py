@@ -952,6 +952,9 @@ DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/tra
                      # ("reanalyze the complete dataset") as edits and reloaded the page (Studio #487).
                      "/research", "/now", "/questions", "/reports", "/reviews", "/history", "/kitchen", "/recipes",
                      "/trainer", "/coach", "/strava")
+# The old project planner's own addresses (they now redirect to /apps/assistant/planner); Ask keeps the old planner
+# only here (Studio #490).
+OLD_PLANNER_PATHS = ("/apps/planner", "/dashboard")
 app.include_router(connector_auth.router())
 
 
@@ -5241,9 +5244,11 @@ def dieter_chat_handles(message):
     if not claude_agent.available() or (message.previous_action_plan or "").strip() or message.confirmation_token:
         return False
     path = (message.page_url or "").split("#")[0].split("?")[0]
-    if path.startswith(DIETER_CHAT_PATHS):
+    if path.startswith(DIETER_CHAT_PATHS) or path in ("", "/"):
         return True
-    return path in ("", "/")
+    # Every other page gets the chat too, so a page added later can't fall through to the old project planner
+    # (Studio #490). Only the old planner's own addresses keep it.
+    return not path.startswith(OLD_PLANNER_PATHS)
 
 
 _dieter_chat_primed = {"at": 0.0}
