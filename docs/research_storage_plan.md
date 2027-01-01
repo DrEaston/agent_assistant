@@ -206,6 +206,14 @@ packages are needed. The path stays in local `drive.json`. **Verified** means
 Lab restored from the mounted folder. Check Drive for Desktop separately
 for completed cloud sync and check sharing in Drive.
 
+The companion reopens each new file before and after publishing it, allowing
+up to 3.5 seconds of retry delays at each step for a mounted drive to catch up.
+It never replaces a conflicting copy. The read-only `check` command also shows
+the last recorded result and step for each run checked by this version.
+These details stay on the workstation. A failed check leaves the original
+in place for the next reconciliation. Only a successful sample restore can
+produce the first Verified receipt.
+
 ### Connect Google Drive on Bertha with OAuth
 
 This option needs an existing desktop OAuth client with the Drive API available and
