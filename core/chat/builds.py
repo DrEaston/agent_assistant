@@ -1816,6 +1816,7 @@ class Builds:
             evidence = sanitize_failure_evidence({"stderr_excerpt": row["failure_evidence_excerpt"]})
             recent.append(dict(row, failure_evidence_excerpt=evidence["stderr_excerpt"]))
         return {"active_builds": builds, "recent_failures": recent,
+                "antigravity_idle": self.antigravity_idle_status(user_id),
                 "deepseek_trial": self.deepseek_usage(user_id, "trial"),
                 "pauses": {runner: self.runner_pause_status(user_id, runner)
                            for runner in ("claude", "codex", "antigravity", "deepseek")},
@@ -1862,6 +1863,20 @@ class Builds:
 
     def antigravity_paused_until(self, user_id):
         return self.provider_paused_until(user_id, lanes.ANTIGRAVITY)
+
+    def antigravity_idle(self, reason):
+        """Withdraw the single slot from scheduling without touching leases or pauses."""
+        status = json.dumps({"reason": reason, "seen_at": time.time()})
+        for user_id in self._runner_users():
+            self._write_setting(user_id, "antigravity_seen", 0)
+            self._write_setting(user_id, "antigravity_idle", status)
+        self.db._commit()
+
+    def antigravity_idle_status(self, user_id):
+        status = json.loads(self.setting(user_id, "antigravity_idle", "null"))
+        if status and status["seen_at"] > time.time() - CODEX_ALIVE:
+            return status
+        return None
 
     def antigravity_alive(self, user_id):
         try:
@@ -2487,6 +2502,12 @@ class Builds:
             result["attempt"] = build["lease_token"]  # this attempt's token: send it on every call for this build
         return result
 
+    def _runner_users(self):
+        users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
+        users.add(get_current_user_id())
+        users.discard(None)
+        return users
+
     def runner_work(self, provider_key, capabilities=None):
         """Token-authenticated claim adapter used by polling workers; selection still lives in runner methods."""
         provider_key = str(provider_key or "")
@@ -2500,13 +2521,11 @@ class Builds:
             model = str(reported.get("model") or "")[:100]
             clean_caps = (dict(self.CLAUDE_CAPABILITIES) if provider_key == lanes.DEEPSEEK
                           else self._clean_capabilities(reported))
-            users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
-            users.add(get_current_user_id())
-            users.discard(None)
-            for user_id in users:
+            for user_id in self._runner_users():
                 token = set_current_user_id(user_id)
                 try:
                     if provider_key != lanes.DEEPSEEK:
+                        self._write_setting(user_id, "antigravity_idle", "null")
                         self.set_setting(user_id, "antigravity_seen", time.time())
                         self.set_setting(user_id, "antigravity_capabilities", json.dumps(clean_caps, sort_keys=True))
                         self.drain(user_id)
