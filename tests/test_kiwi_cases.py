@@ -150,6 +150,8 @@ class PrivateCases(unittest.TestCase):
         read = dict(tool="media_list", args={})
         message("remove that picture", [], reply="Which photo should I remove?")
         message("show that table", [], reply="Which table do you mean?")
+        message("delete it please", [], reply="Which project do you mean?")
+        message("delete that picture", [], reply="Which table do you mean?")
         message("Open report 77", [read, read])
         message("Open report 78", [dict(tool="studio_get_report", args={"report_id": True})])
         message("Open report 79", [dict(tool="save_change", args={})])
@@ -176,7 +178,8 @@ class PrivateCases(unittest.TestCase):
         candidates = []
         result = pc.extend(self.edition, pc.questions(db, 1), candidates)
         local = {r["prompt"]: (s, r) for s, rows in result.items() for r in rows if r.get("local")}
-        self.assertEqual(len(local), len(reads) + 5)
+        self.assertEqual(len(local), len(reads) + 6)
+        self.assertEqual(local["delete it please"][1]["app"], "assistant")
         for prompt, tool, args in reads:
             split, row = local[prompt]
             self.assertEqual((row["expected"], row["args"]), (tool, args))
@@ -188,7 +191,7 @@ class PrivateCases(unittest.TestCase):
         self.assertIn("other thread", local)
         self.assertEqual({r["prompt"] for r in candidates}, {
             "old question", "unanswered", "one or the other", "delete the report", "weather forecast",
-            "show that project", *(f"Open report {i}" for i in range(77, 83))})
+            "show that project", "delete that picture", *(f"Open report {i}" for i in range(77, 83))})
         self.assertNotIn("never export", json.dumps(candidates))
         self.assertEqual(result["train"], self.edition["train"])
         self.assertFalse(result.data["archive"])
@@ -205,6 +208,9 @@ class PrivateCases(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 pc.import_labeled(self.edition, path)
         path.write_text(json.dumps([row, row]))
+        with self.assertRaises(ValueError):
+            pc.import_labeled(self.edition, path)
+        path.write_text('[{"app":"kitchen","app":"studio","prompt":"erase it","expected":"clarify","args":{}}]')
         with self.assertRaises(ValueError):
             pc.import_labeled(self.edition, path)
         with self.assertRaises(ValueError):

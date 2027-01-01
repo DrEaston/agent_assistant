@@ -24,7 +24,7 @@ FIELDS = {
 READS = tuple(FIELDS)
 _SENSITIVE = re.compile(
     r"password|passphrase|passwd|secret|token|authorization|bearer|api[ _-]?key|credential|"
-    r"private[ _-]?key|cookie|(?:^|\W)(?:sk-|gh[pousr]_|github_pat_|dtr_|AIza|AKIA)|"
+    r"private[ _-]?key|cookie|passcode|(?:^|\W)(?:sk-|gh[pousr]_|github_pat_|dtr_|AIza|AKIA|eyJ|xox[baprs]-)|"
     r"[\w-]{25,}|(?:\d[ -]?){13}", re.I)
 
 
@@ -34,7 +34,7 @@ def safe_args(tool, args):
     if not args.keys() <= FIELDS[tool]:
         return False
     for key, value in args.items():
-        if type(value) is int and abs(value) < 2**53 or type(value) is bool:
+        if type(value) is bool or (type(value) is int and abs(value) < 10**12):
             continue
         if (not isinstance(value, str) or not value.strip() or len(value) > 120
                 or _SENSITIVE.search(value) or not re.fullmatch(r"[\w .,'’&()/-]+", value)):

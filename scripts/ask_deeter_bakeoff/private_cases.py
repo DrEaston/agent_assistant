@@ -169,12 +169,20 @@ class Turn(NamedTuple):
     prompt: str
     calls: object = _HISTORICAL
     follow_up: bool = False
+    follow_up_app: str = ""
+
+
+def _unique_keys(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Repeated field in private label")
+    return data
 
 
 def _turn(prompt, raw, reply, *, thread=False):
     # Missing on old messages, null for unsafe/incomplete provenance, [] for no calls.
     try:
-        value = json.loads(raw) if raw is not None else _HISTORICAL
+        value = json.loads(raw, object_pairs_hook=_unique_keys) if raw is not None else _HISTORICAL
         if thread and value is not _HISTORICAL:
             value = (value.get("tool_calls", _HISTORICAL)
                      if isinstance(value, dict) and value.get("status", "ready") == "ready" else None)
@@ -184,7 +192,7 @@ def _turn(prompt, raw, reply, *, thread=False):
         r"\s*(?:which\b|what (?:do you mean|should I|would you like|is the name)|"
         r"(?:can|could) you (?:clarify|specify|tell me which)|do you mean\b)[^?!]{0,240}\?\s*",
         reply, re.I))
-    return Turn(prompt, value, follow_up)
+    return Turn(prompt, value, follow_up, _app_hint(reply) if follow_up else "")
 
 
 def questions(database, owner):
@@ -257,19 +265,25 @@ APP_WORDS = {
 }
 
 
+def _app_hint(text):
+    matches = [app for app, words in APP_WORDS.items() if re.search(rf"\b(?:{words})\b", text, re.I)]
+    return matches[0] if len(matches) == 1 else ("multiple" if matches else "")
+
+
 def _automatic(turn, rules, catalog):
-    text, calls, follow_up = turn
+    text, calls = turn.prompt, turn.calls
     if calls is _HISTORICAL:
         matches = {(tool, key, int(m[1])) for pattern, tool, key in rules if (m := pattern.fullmatch(text))}
         if len(matches) != 1:
             return None
         tool, key, value = matches.pop()
         args = {key: value}
-    elif calls == [] and follow_up and (models.WRITE.search(text) or models.AMBIGUOUS.search(text)
-                                        or re.fullmatch(r"(?:show|find|open|read) (?:me )?the \w+[.?]?", text, re.I)):
-        apps = [app for app, words in APP_WORDS.items() if re.search(rf"\b(?:{words})\b", text, re.I)]
-        if len(apps) == 1:
-            return "clarify", {}, apps[0]
+    elif calls == [] and turn.follow_up:
+        app = _app_hint(text) or turn.follow_up_app
+        ambiguous = (re.search(r"\b(or|this|that|it|those|them|which one)\b", text, re.I)
+                     or re.fullmatch(r"(?:show|find|open|read) (?:me )?the \w+[.?]?", text, re.I))
+        if app in APP_WORDS and turn.follow_up_app in ("", app) and (models.WRITE.search(text) or ambiguous):
+            return "clarify", {}, app
         return None
     elif (isinstance(calls, list) and len(calls) == 1 and isinstance(calls[0], dict)
           and calls[0].keys() == {"tool", "args"}):
@@ -341,7 +355,7 @@ def extend(edition, texts, candidates=None):
 
 
 def import_labeled(edition, path):
-    rows = json.loads(private_path(path).read_text(encoding="utf-8-sig"))
+    rows = json.loads(private_path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_keys)
     if not isinstance(rows, list) or not rows:
         raise ValueError("Expected a nonempty list of reviewed labels")
     return _merge(edition, rows)
