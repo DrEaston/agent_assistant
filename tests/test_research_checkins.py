@@ -1,4 +1,4 @@
-"""Studio #405: measurements are advisory, isolated and short lived."""
+"""Studio #405 & #513: measurements are advisory, isolated, short lived, and distinguish desktop GPU clients."""
 
 import sys
 import unittest
@@ -7,6 +7,36 @@ from unittest.mock import patch
 
 from core.chat.research import ResearchMonitor
 from scripts.research_probe import gpu_sample
+
+TARGET = "luid_0x00000000_0x00010ec4_phys_0"
+OTHER = "luid_0x00000000_0x00012460_phys_0"
+MIB = 1024 * 1024
+
+
+def gpu_xml(*, free=23280, total=24576, temp=34, util=15, mem_util=4, dm="WDDM",
+            pci="220410DE", procs=(("101", "C+G", "N/A"), ("102", "C+G", "N/A")), raw_procs=None):
+    if raw_procs is None:
+        inner = "".join(
+            f"<process_info><pid>{pid}</pid><type>{role}</type><used_memory>{mem}</used_memory></process_info>"
+            for pid, role, mem in procs
+        )
+    else:
+        inner = raw_procs
+    return (
+        "<nvidia_smi_log><gpu>"
+        f"<pci><pci_device_id>{pci}</pci_device_id></pci>"
+        f"<driver_model><current_dm>{dm}</current_dm></driver_model>"
+        f"<fb_memory_usage><total>{total} MiB</total><free>{free} MiB</free></fb_memory_usage>"
+        f"<utilization><gpu_util>{util} %</gpu_util><memory_util>{mem_util} %</memory_util></utilization>"
+        f"<temperature><gpu_temp>{temp} C</gpu_temp></temperature>"
+        f"<processes>{inner}</processes>"
+        "</gpu></nvidia_smi_log>"
+    )
+
+
+def counter_row(pid, size_bytes, adapter=TARGET, status=0, at=100):
+    ticks = (11644473600 + at) * 10_000_000
+    return f"pid_{pid}_{adapter},{size_bytes},{status},{ticks}\n"
 
 
 class ResearchCheckins(unittest.TestCase):
@@ -70,56 +100,149 @@ class ResearchCheckins(unittest.TestCase):
         self.assertEqual("Unknown", self.view(1, "a")["cpu"])
         self.assertIn("Blocked", self.view(1, "a")["gpu"])
 
-    def test_incomplete_gpu_visibility(self):
-        for rows in ("34, 100\n36, [N/A]", "permission denied", None):
-            sample = gpu_sample(lambda q: "512" if q.startswith("gpu=") else rows, lambda: "")
-            self.assertEqual({"gpu": "unknown"}, sample)
-        busy = gpu_sample(lambda q: "512" if q.startswith("gpu=") else "34, 100")
-        self.assertEqual({"gpu": "busy", "vram": 512}, busy)
-        self.assertEqual("unknown", gpu_sample(lambda q: "10\n20")["gpu"])
-
-    def test_empty_compute_list_shows_memory_without_clearing_gpu(self):
-        event = gpu_sample(lambda q: "512" if q.startswith("gpu=") else "")
-        self.assertEqual({"gpu": "unknown", "vram": 512}, event)
+    @patch("scripts.research_probe.time.time", return_value=100)
+    def test_normal_windows_desktop_clients_report_clear_with_metrics(self, _clock):
+        rows = (
+            counter_row(101, 200 * MIB)
+            + counter_row(102, 0)
+            + counter_row(102, 0, adapter=OTHER)
+            + counter_row(4, 4 * MIB)
+            + counter_row(1740, 26 * MIB)
+        )
+        event = gpu_sample(lambda: gpu_xml(), lambda: rows, lambda _pci: TARGET)
+        self.assertEqual({
+            "gpu": "clear", "reason": "ready",
+            "vram": 23280, "vram_total": 24576,
+            "gpu_util": 15, "memory_util": 4, "temp_c": 34,
+            "desktop_clients": 2, "competing": 0,
+        }, event)
         self.exchange(1, "a", "a", dict(event, lease=self.lease))
-        self.assertEqual("Blocked until GPU use can be verified (512 MiB VRAM free)",
-                         self.view(1, "a")["gpu"])
-        for free in ("", "0", "-1", "N/A", "10\n20"):
-            self.assertEqual({"gpu": "unknown"}, gpu_sample(lambda q: free if q.startswith("gpu=") else ""))
+        self.assertEqual("Ready · 15% GPU util, 23280 MiB VRAM free, 34 °C", self.view(1, "a")["gpu"])
+        for leaked in ("101", "102", "1740", TARGET):
+            self.assertNotIn(leaked, str(self.view(1, "a")))
 
     @patch("scripts.research_probe.time.time", return_value=100)
-    def test_windows_confirms_only_activity(self, clock):
-        def counter(pid, adapter=1, size=100, status=0, at=100):
-            ticks = (11644473600 + at) * 10_000_000
-            return f"pid_{pid}_luid_0x00000000_0x0000000{adapter}_phys_0,{size},{status},{ticks}\n"
+    def test_safety_limits_and_block_reasons(self, _clock):
+        desktop = counter_row(101, 100 * MIB) + counter_row(102, 50 * MIB)
 
-        def probe(rows, apps="34, [N/A]\n36, N/A"):
-            return gpu_sample(lambda q: "512" if q.startswith("gpu=") else apps, lambda: rows)
+        # 1. Pure compute ("C") process always blocks regardless of VRAM size.
+        compute = gpu_sample(
+            lambda: gpu_xml(procs=(("101", "C+G", "N/A"), ("200", "C", "N/A"))),
+            lambda: counter_row(101, 100 * MIB) + counter_row(200, 10 * MIB),
+            lambda _pci: TARGET,
+        )
+        self.assertEqual(("busy", "clients", 1), (compute["gpu"], compute["reason"], compute["competing"]))
+        self.exchange(1, "a", "a", dict(compute, lease=self.lease))
+        self.assertEqual(
+            "Blocked: 1 competing GPU workload (15% GPU util, 23280 MiB VRAM free, 34 °C)",
+            self.view(1, "a")["gpu"],
+        )
 
-        first, second = counter(34), counter(36)
-        valid = first + second + counter(37) + counter(34, 2, size=0)
-        event = probe(valid)
-        self.assertEqual({"gpu": "busy", "vram": 512}, event)
-        self.exchange(1, "a", "a", dict(event, lease=self.lease))
-        self.assertIn("Blocked by GPU activity", self.view(1, "a")["gpu"])
-        self.now += 25
-        self.assertIn("until", self.view(1, "a")["gpu"])
+        # 2. Mixed C+G process exceeding 1536 MiB counts as competing.
+        heavy = gpu_sample(
+            lambda: gpu_xml(),
+            lambda: counter_row(101, 1537 * MIB) + counter_row(102, 50 * MIB),
+            lambda _pci: TARGET,
+        )
+        self.assertEqual(("busy", "clients", 1), (heavy["gpu"], heavy["reason"], heavy["competing"]))
 
-        for rows in ("", first, first + counter(36, size=0), first + counter(36, status=1),
-                     first + counter(36, at=99), first + counter(36, at=101),
-                     valid + first, valid + counter(36, 2), first + counter(36, 2), valid + "bad"):
-            with self.subTest(rows=rows):
-                self.assertEqual({"gpu": "unknown"}, probe(rows))
-        for apps in ("34, 0", "34, [N/A]\n34, [N/A]", "0, N/A"):
-            self.assertEqual({"gpu": "unknown"}, probe(valid, apps))
-        clock.side_effect = [94, 100]
-        self.assertEqual({"gpu": "unknown"}, probe(valid))
+        # 3. Temperature > 82 C blocks as hot.
+        hot = gpu_sample(lambda: gpu_xml(temp=83), lambda: desktop, lambda _pci: TARGET)
+        self.assertEqual(("busy", "hot"), (hot["gpu"], hot["reason"]))
+        self.now += 10
+        lease = self.exchange(1, "a", "a", {})["research_probe"]
+        self.exchange(1, "a", "a", dict(hot, lease=lease))
+        self.assertEqual(
+            "Blocked: GPU temperature above 82 °C (15% GPU util, 23280 MiB VRAM free, 83 °C)",
+            self.view(1, "a")["gpu"],
+        )
 
-    def test_windows_counter_failure_stays_blocked(self):
+        # 4. Free VRAM < 20480 MiB blocks as memory.
+        low_mem = gpu_sample(lambda: gpu_xml(free=20479), lambda: desktop, lambda _pci: TARGET)
+        self.assertEqual(("busy", "memory"), (low_mem["gpu"], low_mem["reason"]))
+        self.now += 10
+        lease = self.exchange(1, "a", "a", {})["research_probe"]
+        self.exchange(1, "a", "a", dict(low_mem, lease=lease))
+        self.assertEqual(
+            "Blocked: low free VRAM (15% GPU util, 20479 MiB VRAM free, 34 °C)",
+            self.view(1, "a")["gpu"],
+        )
+
+        # 5. GPU or memory utilization > 25% blocks as activity.
+        for util, mem_util in ((26, 4), (10, 26)):
+            active = gpu_sample(
+                lambda u=util, m=mem_util: gpu_xml(util=u, mem_util=m),
+                lambda: desktop,
+                lambda _pci: TARGET,
+            )
+            self.assertEqual(("busy", "activity"), (active["gpu"], active["reason"]))
+        self.now += 10
+        lease = self.exchange(1, "a", "a", {})["research_probe"]
+        self.exchange(1, "a", "a", dict(active, lease=lease))
+        self.assertEqual(
+            "Blocked: high GPU utilization (10% GPU util, 26% mem util, 23280 MiB VRAM free, 34 °C)",
+            self.view(1, "a")["gpu"],
+        )
+
+    @patch("scripts.research_probe.time.time", return_value=100)
+    def test_counter_and_xml_failures_fail_closed(self, clock):
+        # Malformed / missing XML fails closed.
+        for bad_xml in ("", "<bad", "<nvidia_smi_log/>", gpu_xml(raw_procs="Not Supported"),
+                        gpu_xml(procs=(("101", "C+G", "N/A"), ("101", "C+G", "N/A"))),
+                        gpu_xml(temp=0), gpu_xml(free=0)):
+            with self.subTest(bad_xml=bad_xml[:40]):
+                self.assertEqual("unknown", gpu_sample(lambda x=bad_xml: x, lambda: "", lambda _pci: TARGET)["gpu"])
+
+        # Counter errors fail closed on desktop clients while preserving telemetry metrics.
+        valid = counter_row(101, 100 * MIB) + counter_row(102, 50 * MIB)
+        for bad_rows in (
+            "",
+            counter_row(101, 100 * MIB, status=1),
+            counter_row(101, 100 * MIB, at=98),
+            counter_row(101, 100 * MIB, at=102),
+            valid + counter_row(101, 100 * MIB),
+            valid + counter_row(999, 65 * MIB),  # unmatched non-OS allocation > 64 MiB
+            valid + "bad",
+            counter_row(101, 100 * MIB, adapter=OTHER),  # target adapter missing
+        ):
+            with self.subTest(bad_rows=bad_rows):
+                sample = gpu_sample(lambda: gpu_xml(), lambda r=bad_rows: r, lambda _pci: TARGET)
+                self.assertEqual(("unknown", "unknown", 23280), (sample["gpu"], sample["reason"], sample["vram"]))
+
         def missing():
-            raise OSError
-        self.assertEqual({"gpu": "unknown"}, gpu_sample(
-            lambda q: "512" if q.startswith("gpu=") else "34, [N/A]", missing))
+            raise OSError("counter error")
+
+        failed = gpu_sample(lambda: gpu_xml(), missing, lambda _pci: TARGET)
+        self.assertEqual(("unknown", "unknown", 23280), (failed["gpu"], failed["reason"], failed["vram"]))
+        self.exchange(1, "a", "a", dict(failed, lease=self.lease))
+        self.assertEqual(
+            "Blocked until GPU use can be verified (15% GPU util, 23280 MiB VRAM free, 34 °C)",
+            self.view(1, "a")["gpu"],
+        )
+
+        # Even if counters fail, an explicit pure compute app or high temp still reports busy.
+        compute_no_counters = gpu_sample(
+            lambda: gpu_xml(procs=(("200", "C", "N/A"),)), missing, lambda _pci: TARGET
+        )
+        self.assertEqual(("busy", "clients", 1),
+                         (compute_no_counters["gpu"], compute_no_counters["reason"], compute_no_counters["competing"]))
+
+        # Stale probe duration (> 10s) fails closed.
+        clock.side_effect = [89, 100]
+        self.assertEqual("unknown", gpu_sample(lambda: gpu_xml(), lambda: valid, lambda _pci: TARGET)["gpu"])
+
+    def test_non_wddm_numeric_xml_memory_without_windows_counters(self):
+        # On TCC/Linux with numeric MiB in XML, Windows PDH counters are not called.
+        def should_not_run():
+            raise AssertionError("Windows counters should not be called")
+
+        event = gpu_sample(
+            lambda: gpu_xml(dm="TCC", procs=(("101", "C+G", "256 MiB"),)),
+            should_not_run,
+            lambda _pci: None,
+        )
+        self.assertEqual(("clear", "ready", 1, 0),
+                         (event["gpu"], event["reason"], event["desktop_clients"], event["competing"]))
 
     def test_idle_wait_round_trip(self):
         with patch.object(sys, "path", [str(Path("scripts").resolve()), *sys.path]):

@@ -60,13 +60,45 @@ def _summary(event):
     cpu = reading("cpu", 100)
     ram = reading("ram", 2**30)
     vram = reading("vram", 2**30)
+    gpu_util = reading("gpu_util", 100)
+    memory_util = reading("memory_util", 100)
+    temp_c = reading("temp_c", 130)
+    competing = reading("competing", 1000)
     gpu = event.get("gpu")
+    reason = event.get("reason")
+
+    metrics = []
+    if gpu_util is not None:
+        metrics.append(f"{gpu_util}% GPU util")
+    if reason == "activity" and memory_util is not None and memory_util > 25:
+        metrics.append(f"{memory_util}% mem util")
+    if vram:
+        metrics.append(f"{vram} MiB VRAM free")
+    if temp_c:
+        metrics.append(f"{temp_c} °C")
+    details = ", ".join(metrics)
+
     if gpu == "clear" and vram:
-        gpu_status = f"No compute processes reported, {vram} MiB VRAM free"
+        gpu_status = f"Ready · {details}"
+    elif gpu == "busy":
+        if reason == "hot":
+            lead = "Blocked: GPU temperature above 82 °C"
+        elif reason == "memory":
+            lead = "Blocked: low free VRAM"
+        elif reason == "clients":
+            if competing and competing > 0:
+                noun = "workload" if competing == 1 else "workloads"
+                lead = f"Blocked: {competing} competing GPU {noun}"
+            else:
+                lead = "Blocked: competing GPU workload"
+        elif reason == "activity":
+            lead = "Blocked: high GPU utilization"
+        else:
+            lead = "Blocked by GPU activity"
+        gpu_status = f"{lead} ({details})" if details else lead
     else:
-        gpu_status = "Blocked by GPU activity" if gpu == "busy" else "Blocked until GPU use can be verified"
-        if vram:
-            gpu_status += f" ({vram} MiB VRAM free)"
+        lead = "Blocked until GPU use can be verified"
+        gpu_status = f"{lead} ({details})" if details else lead
     return {
         "cpu": f"{cpu}% free, {ram} MiB RAM available" if None not in (cpu, ram) else "Unknown",
         "gpu": gpu_status,
