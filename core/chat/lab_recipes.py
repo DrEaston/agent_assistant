@@ -13,6 +13,7 @@ from pathlib import Path
 PLACEHOLDERS = ("{PY}", "{OUT}", "{P4_MOVIE}", "{HELDOUT_DIR}", "{CASES}", "{BASE}")
 HELDOUT = "calcium_heldout_k8"
 HELDOUT_ADAPT = "calcium_heldout_adapt"
+UNSEEN_GUARD = "ask_unseen_guard"
 MAX_VRAM_GB = "20"
 
 FAMILIES = (
@@ -79,6 +80,13 @@ RECIPES = {
         "models": (), "family": "ask", "label": "Run Hybrid + QLoRA", "gpu": True, "timeout": 3600,
         "argv": ("{PY}", "-E", "-s", "-B", "-m", "scripts.ask_deeter_bakeoff.kiwi_cascade",
                  "--cases", "{CASES}", "--base", "{BASE}", "--out", "{OUT}"),
+    },
+    UNSEEN_GUARD: {
+        "models": tuple(f"{arm} {split}" for split in ("dev", "blind", "unseen")
+                        for arm in ("Cascade", "Guard", "Masked")),
+        "family": "ask", "label": "Run Kiwi Unseen Guard", "gpu": True, "timeout": 43200,
+        "argv": ("{PY}", "-E", "-s", "-B", "-m", "scripts.ask_deeter_bakeoff.kiwi_unseen_guard",
+                 "--cases", "{CASES}", "--base", "{BASE}", "--out", "{OUT}", "--masked-training"),
     },
     "ask_architecture_ablation": {
         "models": ("text_tfidf", "text_bm25_char", "trained_fast_router", "cascade_10", "cascade_20"),

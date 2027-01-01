@@ -24,7 +24,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from . import lab_sources, lab_trials
-from .lab_recipes import CALCIUM, CAMPAIGNS, FAMILIES, HELDOUT, HELDOUT_ADAPT, KIWI, RECIPES, RULES, recipe
+from .lab_recipes import CALCIUM, CAMPAIGNS, FAMILIES, HELDOUT, HELDOUT_ADAPT, KIWI, RECIPES, RULES, UNSEEN_GUARD, recipe
 from .lab_scoring import HELDOUT_GROUPS, KIWI_SPLIT_RECIPES, champion, clean_scorecard
 
 LOCK = threading.RLock()
@@ -142,6 +142,11 @@ RECIPE_META = {
     "ask_kiwi_cascade": _meta(
         "Hybrid + QLoRA", "Can the fast matcher handle easy requests and send only uncertain ones to the trained adapter?",
         ROUTER_GOAL, "Compare blind accuracy, handoff rate and response times with the Hybrid and QLoRA sweeps."),
+    UNSEEN_GUARD: _meta(
+        "Kiwi Unseen Guard", "Does asking for clarification prevent unwanted reads when Kiwi sees a new app?",
+        "Aim for fewer than 5% unwanted reads on unseen requests while preserving correct calls and permission pairs.",
+        "Compare the original cascade, the guard and the guard trained with one app hidden at a time. "
+        "Only development cases set thresholds. This test cannot replace the campaign champion."),
     "ask_architecture_ablation": _meta(
         "Architecture", "Compare text matching, a trained router and combinations of routing stages.",
         "Find the simplest design that preserves accurate, safe tool choices.",
@@ -191,6 +196,8 @@ def _attempt(row, card):
     rid = row["recipe"]
     metric = RULES[family_for_recipe(rid)]["metric"]
     candidates = ("dev",) if rid in KIWI_SPLIT_RECIPES else card
+    if rid == UNSEEN_GUARD:
+        candidates = ("Guard dev",)
     if rid in HELDOUT_GROUPS:
         candidates = ()  # No single best score across recordings.
     score = max((dict(model=name, value=card[name][metric], metric=metric)
@@ -308,7 +315,7 @@ def _diagnose_failure(rid: str, note: str) -> str:
             "Check the installed local model and server (default 127.0.0.1:11434/v1, qwen3:8b). "
             "The hybrid router can share this model when the specialist is offline."
         )
-    if rid == "ask_kiwi_cascade":
+    if rid in ("ask_kiwi_cascade", UNSEEN_GUARD):
         return "Check for a completed local QLoRA Sweep with the same base model and cases, then check the Lab log."
     if rid in ("ask_hybrid_sweep", "ask_qlora_sweep") and ("set up" in low or "missing" in low):
         base = "QLoRA requires a local model folder in DIETER_KIWI_BASE. " if rid == "ask_qlora_sweep" else ""
@@ -461,6 +468,8 @@ def _headline(family, champions, comparisons):
         rid = comp["recipe"]
         metric = RULES[family]["metric"]
         candidates = [r for r in comp["rows"] if metric in r["metrics"]]
+        if rid == UNSEEN_GUARD:
+            candidates = [r for r in candidates if r["model"] == "Guard dev"]
         if rid in KIWI_SPLIT_RECIPES:
             candidates = sorted(candidates, key=lambda r: ("dev", "blind", "unseen").index(r["model"]))[:1]
         if candidates:
@@ -491,6 +500,12 @@ def _interpret_and_recommend(family, comparisons, failed_runs):
             if values:
                 lines.append(f"{RECIPE_META[rid]['short_title']} exact tool and input matches · " + ", ".join(values) + ".")
         hybrid, adapter, cascade = KIWI_SPLIT_RECIPES
+        guard = cards.get(UNSEEN_GUARD, {})
+        reads = [f"{arm} {guard[arm]['unwanted_read_rate']:.1%}"
+                 for arm in ("Cascade unseen", "Guard unseen", "Masked unseen")
+                 if "unwanted_read_rate" in guard.get(arm, {})]
+        if reads:
+            lines.append("Unwanted reads on the unfamiliar app · " + " vs ".join(reads) + ".")
         # Fixed labels only. Never accept arbitrary writer, path or prompt strings.
         writers = {1: "Codex", 2: "Qwen3-8B"}
         for rid, scores in cards.items():
@@ -936,6 +951,12 @@ class LabNotebookStore:
                         "silent_regions", "shifted_rate", "radius", "clarify_precision"):
                 if key in present_keys and not any(col["key"] == key for col in cols):
                     cols.append({"key": key, "label": key.replace("_", " ").capitalize()})
+            if rid == UNSEEN_GUARD:
+                cols = [dict(key=k, label=label) for k, label in (
+                    ("unwanted_read_rate", "Unwanted reads"), ("unwanted_write_rate", "Unwanted writes"),
+                    ("invalid", "Invalid"), ("args", "Exact inputs"), ("pair_accuracy", "Pair accuracy"),
+                    ("escalation_rate", "Handoff rate"), ("p50_ms", "Median ms"), ("cases", "Cases"))
+                        if k in present_keys]
             if not cols:
                 extra_order = ("first", "args", "clarify_precision", "clarify_recall", "unwanted_write_rate", "p50_ms")
                 cols = [{"key": k, "label": k.replace("_", " ")} for k in extra_order if k in present_keys]
@@ -1056,6 +1077,12 @@ class LabNotebookStore:
         })
         charts = _build_charts(family, chart_cards)
         methodology = list(meta["methodology"])
+        if UNSEEN_GUARD in latest_by_recipe:
+            methodology.append("Kiwi Unseen Guard compares raw cascade proposals with the calls left after checking "
+                               "permission, argument types and how closely the request matches the tool. Rejected "
+                               "proposals count as clarifications. Masked adds training requests with the target "
+                               "app removed from the catalog. Thresholds use development cases only. Check exact "
+                               "matches and permission pairs alongside unwanted reads to spot excessive clarification.")
         if HELDOUT in latest_by_recipe:
             methodology.append("Held-out check uses the P4 context sweep fit at k=8 and a 16-frame gap. "
                                "Each unseen movie supplies regions from the first 70% and scores from the last 30%. "
