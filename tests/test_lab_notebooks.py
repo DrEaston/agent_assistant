@@ -169,6 +169,39 @@ class LabNotebookTests(unittest.TestCase):
             self.assertIn("lower spike correlation", output)
             self.assertIn("no clear SNR gain over both, larger peak shift, more silent false activity", output)
 
+    def test_adaptation_verdict_by_arm_and_recording(self):
+        from pathlib import Path
+        from core import ui
+        from core.chat.lab_scoring import ADAPT_ROWS
+
+        run = self.store.request_run(1, lab_recipes.HELDOUT_ADAPT)
+        card = {name: dict(dff_snr_gain=.9, abs_peak_shift=1, spike_correlation=.6, false_activity_rate=.05)
+                for name in ADAPT_ROWS[:10]}
+        for i in (1, 2):
+            card[f"R{i}-Mean4"]["dff_snr_gain"] = .6
+            card[f"R{i}-Median4"]["dff_snr_gain"] = .7
+        card["R1-ZeroShotAnscombe"]["spike_correlation"] = .5
+        card["R2-ZeroShotAnscombe"]["false_activity_rate"] = .1
+        card["R2-SelfSupTarget"].update(dff_snr_gain=.7, abs_peak_shift=2)
+        self.store.report(1, dict(run=run, state="completed", scorecard=card))
+        self.notebooks.ensure_synced(1)
+        notebook = self.notebooks.get(1, 18, notebook_slug("calcium"))
+        payload = notebook["payload"]
+        self.assertFalse(payload["champions"])
+        self.assertIsNone(payload["attempts"][0]["score"])
+        comp = payload["comparisons"][0]
+        self.assertEqual([r["outcome"] for r in comp["recordings"]], [
+            "Fail — lower spike correlation", "Pass", "Pass", "Fail — more silent false activity",
+            "Fail — no clear SNR gain over both, larger peak shift", "Pass"])
+        templates = ui.templates(Path(__file__).resolve().parents[1] / "apps/issues/templates")
+        html = templates.get_template("studio_notebook.html").render(notebook=notebook)
+        for output in (html, notebook["content_markdown"]):
+            self.assertIn("ZeroShotAnscombe 0 of 2, SelfSupTarget 1 of 2, P4Finetune 2 of 2", output)
+            self.assertIn("Recording 2 · P4Finetune", output)
+            self.assertIn("0.9 / 0.6 / 0.7", output)
+            self.assertIn("Fail — lower spike correlation", output)
+            self.assertIn("16-frame gap", output)
+
     def test_auto_generates_calcium_notebook_on_campaign_completion(self):
         cid, run_ids = self._run_calcium_campaign()
         nb = self.notebooks.get(1, 18, notebook_slug("calcium"))

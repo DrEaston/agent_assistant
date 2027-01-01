@@ -186,6 +186,23 @@ def training_scale(frames, train):
     return float(np.percentile(sample, 99.5)) or 1.0
 
 
+def normalized_batch(samples, scale):
+    import numpy as np
+    arr = np.stack(samples).astype("float32", copy=False)
+    arr /= scale
+    return arr
+
+
+def predict_counts(movie, test, k, scale, forward):
+    """Use one training-derived scale for both sides of inference, without clipping peaks."""
+    result = {}
+    for t in test:
+        idx = models.window_indices(t, k, len(movie))
+        window = normalized_batch([movie[i] for i in idx], scale)
+        result[t] = forward(window) * scale
+    return result
+
+
 def fit(kind, frames, train, k, args, out, identity, *, scale=None, pretrained=None):
     import numpy as np
     import torch
@@ -218,15 +235,12 @@ def fit(kind, frames, train, k, args, out, identity, *, scale=None, pretrained=N
         scheduler.load_state_dict(saved["scheduler"])
         start = saved["epoch"]
         del saved
-
     elif pretrained is not None:
         # Fresh optimizer and schedule for each target. Never update the P4 checkpoint.
         net.load_state_dict(torch.load(pretrained, map_location="cpu", weights_only=True)["model"])
 
-    def batch(samples, divisor=scale):
-        arr = np.stack(samples).astype("float32", copy=False)
-        arr /= divisor
-        return torch.from_numpy(arr)[:, None].to(device)
+    def batch(samples):
+        return torch.from_numpy(normalized_batch(samples, scale))[:, None].to(device)
 
     for epoch in range(start, args.epochs):
         torch.manual_seed(args.seed + epoch)
@@ -261,15 +275,14 @@ def fit(kind, frames, train, k, args, out, identity, *, scale=None, pretrained=N
     net.eval()
 
     @torch.no_grad()
+    def forward(window):
+        h, w = window.shape[1:]
+        x = torch.from_numpy(window)[None, None].to(device)
+        padded = torch.nn.functional.pad(x, (0, w % 2, 0, h % 2))
+        return net(padded)[0, 0, :h, :w].cpu().numpy()
+
     def predict(movie, test, *, movie_scale=scale):
-        result = {}
-        h, w = movie.shape[1:]
-        for t in test:
-            idx = models.window_indices(t, k, len(movie))
-            x = batch([movie[i] for i in idx], movie_scale).reshape(1, 1, 2 * k, h, w)
-            padded = torch.nn.functional.pad(x, (0, w % 2, 0, h % 2))
-            result[t] = net(padded)[0, 0, :h, :w].cpu().numpy() * movie_scale
-        return result
+        return predict_counts(movie, test, k, movie_scale, forward)
     return predict
 
 
