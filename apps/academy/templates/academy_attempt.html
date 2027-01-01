@@ -8,6 +8,21 @@
     <p>{{ evidence.reason }}</p>
     {% if latest and can_revise %}
       <p>Address the gaps in the checks below. Your revision will be graded as a new attempt.</p>
+      <div class="stack" data-discussion="{{ review_url }}/discuss" hidden>
+        <button type="button" class="quiet">Discuss / demonstrate understanding</button>
+        <div class="stack" aria-live="polite"></div>
+        <form class="stack" hidden>
+          <label>Your reply<textarea rows="3" maxlength="3000" required></textarea></label>
+          <button>Send reply</button>
+        </form>
+        <p role="status"></p>
+        <form class="stack" method="post" action="{{ review_url }}/assess" data-academy-submit hidden>
+          <p>Save your original answer and your replies as a new attempt. The independent grader sees your words only.</p>
+          <input type="hidden" name="answer">
+          <button>Assess my understanding</button>
+          <p role="status" tabindex="-1"></p>
+        </form>
+      </div>
       <details class="confirm">
         <summary class="button">Revise &amp; resubmit</summary>
         <form class="stack" method="post" action="/academy/{{ campaign_id }}/chapter/{{ skill.id }}/evidence" data-academy-submit>
