@@ -55,7 +55,9 @@ def work_once(base, token, model, evidence, codex_path="", *, warm=None, researc
         response = post(base, "/ask/api/companion/wait", token, body, timeout=15)
         if (clearance is not None and "job" in response and response["job"] is None
                 and ("lab" not in response or response["lab"] == {"version": 2})):
-            accepted = response.get("research_registered" if "register" in check else "research_accepted")
+            reply_key = ("research_recorded" if "outcome" in check else
+                         "research_registered" if "register" in check else "research_accepted")
+            accepted = response.get(reply_key)
     finally:
         if clearance is not None:
             clearance.receive(accepted)

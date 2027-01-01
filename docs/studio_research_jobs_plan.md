@@ -352,3 +352,31 @@ If the local claim disappears after registration, leave the server record
 blocked for reconciliation. Shared storage across instances, authoritative
 decisions and stage transitions, reconciliation, GPU coverage and live
 dispatch remain unconnected.
+
+### Sharing a simulated sequence and reconciling exits
+
+Another app can supply its approved directive and current stage decision
+lookup to `SharedSequence` through Studio's existing research check. The
+simulation uses a disposable stand-in for a Cloud Storage bucket. One
+pre-existing object per owner and build holds the directive fingerprint,
+revocation flag and at most three reservation references with their states.
+Only the current object generation can commit a launch or change a stage.
+Missing state, conflicts and uncertain writes grant no permission. Never
+recreate a lost record or restore an earlier generation over a commitment.
+Revocation must update the same object. An error leaves it unconfirmed.
+
+The local journal binds the reservation reference to one launch attempt,
+then saves its verified outcome in the same transaction as the local stage
+change. Pass `StageReceipt(journal, spec, stage)` on the paired check-in.
+Studio checks the outcome fingerprint against the committed reservation
+and current authority. The same receipt can be acknowledged after restart
+without another write. Only completion allows the following stage to seek
+its own clearance. Failed, cancelled, checkpointed and uncertain launches
+remain fenced. The journal keeps process identities, tokens and files local.
+
+No bucket, real approval source, dispatcher or process control is connected.
+Before live use, test storage and access isolation, prevent record rollback,
+coordinate approval and dependency changes with the same generation, and
+keep storage latency outside the ordinary build reservation lock. Recovery
+for checkpoints and uncertain launches, signed-in status and result links,
+and the existing GPU coverage and rollout checks are still required.

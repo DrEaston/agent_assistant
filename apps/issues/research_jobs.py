@@ -16,6 +16,15 @@ STAGES = (("prepare", "cpu", "synthetic", "dataset"),
 FRESH_SECONDS = 15
 MAX_FIXTURE_BYTES = 1024 * 1024
 LAUNCHED = ("starting", "running", "unknown")
+OUTCOMES = ("completed", "failed", "cancelled", "checkpointed")
+
+
+def reservation_ref(token):
+    if token == "":
+        return ""
+    if type(token) is not str or not re.fullmatch("[0-9a-f]{48}", token):
+        raise ValueError("Invalid local reservation")
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
 
 
 def _digest(content):
@@ -192,6 +201,11 @@ class Journal:
             PRIMARY KEY(build, stage))""")
         self.db.execute("""CREATE TABLE IF NOT EXISTS research_cancellations (
             build INTEGER NOT NULL, attempt TEXT NOT NULL, PRIMARY KEY(build, attempt))""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS research_receipts (
+            id INTEGER PRIMARY KEY,
+            build INTEGER NOT NULL, stage INTEGER NOT NULL, attempt TEXT NOT NULL,
+            reference TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT '',
+            UNIQUE(build, attempt), UNIQUE(build, reference))""")
         # Serialize experiments until simultaneous headroom can be established.
         # Use a new index name so older journals also protect reservations.
         self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_reservation ON research ((1))
@@ -355,6 +369,9 @@ class Journal:
                                    WHERE build=?""", (reason, spec.build))
                 return None
             attempt = secrets.token_hex(24)
+            self.db.execute("""INSERT INTO research_receipts(build,stage,attempt,reference)
+                               VALUES (?,?,?,?)""",
+                            (spec.build, pending["stage"], attempt, reservation_ref(reservation)))
             self.db.execute("UPDATE research SET state='starting',attempt=? WHERE build=?",
                             (attempt, spec.build))
             return Launch(attempt, inputs)
@@ -440,6 +457,7 @@ class Journal:
             if not evidence or type(process) is not str or evidence.identity != process:
                 return False
             stage = row["stage"]
+            outcome = state
             identity = row["process"]
             resume = row["resume"]
             if state == "running":
@@ -466,7 +484,7 @@ class Journal:
                 # A stop that won the lock fences continuation, even when the
                 # process produced a valid output before noticing the request.
                 if row["stop_requested"]:
-                    state = "cancelled"
+                    state = outcome = "cancelled"
                     resume = ""
                 elif state == "checkpointed":
                     resume = attempt
@@ -478,9 +496,27 @@ class Journal:
                     resume = ""
             elif state not in ("failed", "cancelled"):
                 return False
+            if outcome in OUTCOMES:
+                # Record the verified exit alongside the transition, even when
+                # the local row now points at the next stage. Never infer an
+                # outcome for an older launch that lacks a reservation binding.
+                self.db.execute("""UPDATE research_receipts SET outcome=?
+                                   WHERE build=? AND stage=? AND attempt=? AND outcome=''""",
+                                (outcome, build, row["stage"], attempt))
             self.db.execute("""UPDATE research SET state=?,stage=?,process=?,progress=?,resume=?
                                WHERE build=?""", (state, stage, identity, progress, resume, build))
             return True
+
+    def receipt(self, spec, stage):
+        """Only the paired journal can report its last verified exit for this stage."""
+        if not self._matching(spec, spec.worker, spec.revision) or not self._bound(spec.owner, spec.device):
+            return None
+        index = next((i for i, item in enumerate(STAGES) if item[0] == stage), None)
+        row = self.db.execute("""SELECT reference, outcome FROM research_receipts
+                                 WHERE build=? AND stage=? ORDER BY id DESC LIMIT 1""",
+                              (spec.build, index)).fetchone()
+        if row and row["outcome"] in OUTCOMES and self._bound(spec.owner, spec.device):
+            return row["reference"], row["outcome"]
 
     def summary(self, build):
         row = self._row(build)
