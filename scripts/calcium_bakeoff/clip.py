@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from core.chat.lab_recipes import RULES
-from core.chat.lab_scoring import ADAPT_ARMS, TRAINED
+from core.chat.lab_scoring import ADAPT_ARMS, HYBRID_ARMS, TRAINED
 from scripts.calcium_bakeoff.metrics import percentile
 from scripts.research_artifacts import outside_git
 
@@ -65,7 +65,7 @@ class Comparison:
         metric = RULES["calcium"]["metric"]
         # Flat traces can have undefined gain. Prefer any measured gain over a fallback.
         scores = {}
-        for name in (*TRAINED, *ADAPT_ARMS):
+        for name in (*TRAINED, *ADAPT_ARMS, *HYBRID_ARMS):
             row = card.get(name, {})
             if metric in row:
                 scores[name] = (True, row[metric])

@@ -4,15 +4,15 @@ import json
 import math
 import re
 
-from .lab_recipes import HELDOUT_ADAPT, RECIPES
-from .lab_scoring import ADAPT_ARMS, METRICS, BASELINES, TRAINED, RADII, sections
+from .lab_recipes import HELDOUT_HYBRID, RECIPES
+from .lab_scoring import ADAPT_ARMS, HELDOUT_GROUPS, HYBRID_ARMS, METRICS, BASELINES, TRAINED, RADII, sections
 
 BATCH = 8
 MAX_ROWS = 4096
-METHODS = BASELINES + TRAINED + ADAPT_ARMS  # Append only, preserving stored method indices.
+METHODS = BASELINES + TRAINED + ADAPT_ARMS + HYBRID_ARMS  # Append only, preserving stored method indices.
 CLIP_RECIPES = {rid for rid, spec in RECIPES.items() if spec["family"] == "calcium"
                 and spec["gpu"] and "{P4_MOVIE}" in spec["argv"]}
-LOSSES = ("default", "mse", "l1", "jump_l1", "anscombe_l1", "anscombe_mse", "charbonnier_jump")
+LOSSES = ("default", "mse", "l1", "jump_l1", "anscombe_l1", "anscombe_mse", "charbonnier_jump", "hybrid_l1")
 ARMS = ("independent", "paired")
 BACKENDS = ("tfidf", "embedding")
 SPLITS = ("dev", "blind", "unseen")
@@ -72,15 +72,16 @@ def valid_row(rid, row):
                 and set(settings) == {"backend", "cosine", "margin", "clarify"} and integer(settings["backend"], 1)
                 and all(settings[k] <= 1 for k in ("cosine", "margin", "clarify")))
     if RECIPES[rid]["family"] == "calcium":
-        methods = METHODS if rid == HELDOUT_ADAPT else BASELINES + TRAINED
-        if not integer(settings.get("method"), len(methods)-1):
+        methods = HELDOUT_GROUPS.get(rid, BASELINES + TRAINED)
+        if not integer(settings.get("method"), len(METHODS)-1) or METHODS[settings["method"]] not in methods:
             return False
         if rid == "calcium_eval_calibrate":
             return (group == "calibration" and set(settings) == {"radius", "method"}
                     and settings["radius"] in RADII and METHODS[settings["method"]] in BASELINES)
         return (group == "recording" and set(settings) == {"recording", "method", "window", "loss"}
                 and integer(settings["recording"], 999) and settings["window"] in (2, 3, 4, 8, 16)
-                and integer(settings["loss"], len(LOSSES)-1))
+                and integer(settings["loss"], len(LOSSES)-1)
+                and (rid == HELDOUT_HYBRID or LOSSES[settings["loss"]] != "hybrid_l1"))
     return not settings and group in sections(rid)
 
 

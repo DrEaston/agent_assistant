@@ -162,12 +162,19 @@ if TORCH_AVAILABLE:
         def average(values):
             return values.mean() if mask is None else (values * mask).sum() / mask.sum().clamp_min(1)
 
-        if name in ("anscombe_l1", "anscombe_mse"):
+        if name in ("anscombe_l1", "anscombe_mse", "hybrid_l1"):
             # Convert normalized intensities back to counts. Preserve a gradient below zero.
             def stabilize(x):
                 return 2 * (x.clamp_min(0) * scale + .375).sqrt()
             err = (stabilize(pred) - stabilize(target)).abs() + (-pred).relu()
-            if name == "anscombe_mse":
+            if name == "hybrid_l1":
+                # Match the stabilized slope to raw L1 at the training scale.
+                # Keep full raw supervision in quiet regions. Bound the boost
+                # on the stabilized half so a single noisy jump cannot dominate.
+                jump = _jump_weights(target, prev, weight).clamp(1, 3)
+                stabilized = err * ((scale + .375) ** .5 / scale)
+                err = .5 * ((pred - target).abs() + jump * stabilized)
+            elif name == "anscombe_mse":
                 # Match RMS gradient magnitudes over supervised pixels. Freeze the
                 # normalizers so the squared term still weights large errors more.
                 mse = (pred - target).square()
