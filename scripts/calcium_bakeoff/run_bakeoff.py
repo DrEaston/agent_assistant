@@ -8,6 +8,7 @@ Without torch only the two baselines run. Nothing here uploads or commits anythi
 """
 import argparse
 import csv
+from functools import partial
 from pathlib import Path
 import math
 import os
@@ -178,7 +179,14 @@ def load_movie(path):
     return tifffile.imread(path)
 
 
-def fit(kind, frames, train, k, args, out, identity):
+def training_scale(frames, train):
+    """Robust multiplicative normalization preserves zero and the Anscombe count scale."""
+    import numpy as np
+    sample = np.stack([frames[t] for t in train[::max(1, len(train) // 50)]])
+    return float(np.percentile(sample, 99.5)) or 1.0
+
+
+def fit(kind, frames, train, k, args, out, identity, *, scale=None, pretrained=None):
     import numpy as np
     import torch
     device = torch.device(args.device)
@@ -186,7 +194,8 @@ def fit(kind, frames, train, k, args, out, identity):
         total = torch.cuda.get_device_properties(device).total_memory / 1024 ** 3
         torch.cuda.set_per_process_memory_fraction(min(1.0, args.max_vram_gb / total))
     torch.manual_seed(args.seed)
-    scale = float(np.percentile(np.stack([frames[t] for t in train[::max(1, len(train) // 50)]]), 99.5)) or 1.0
+    if scale is None:
+        scale = training_scale(frames, train)
     net = {"SUPPORT": models.BlindSpot3DUNet, "ConvAttn": models.ConvAttnDenoiser,
            "DenoiseUNet": models.DenoiseUNet}[kind](k).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr)
@@ -210,9 +219,13 @@ def fit(kind, frames, train, k, args, out, identity):
         start = saved["epoch"]
         del saved
 
-    def batch(samples):
+    elif pretrained is not None:
+        # Fresh optimizer and schedule for each target. Never update the P4 checkpoint.
+        net.load_state_dict(torch.load(pretrained, map_location="cpu", weights_only=True)["model"])
+
+    def batch(samples, divisor=scale):
         arr = np.stack(samples).astype("float32", copy=False)
-        arr /= scale
+        arr /= divisor
         return torch.from_numpy(arr)[:, None].to(device)
 
     for epoch in range(start, args.epochs):
@@ -248,16 +261,33 @@ def fit(kind, frames, train, k, args, out, identity):
     net.eval()
 
     @torch.no_grad()
-    def predict(movie, test):
+    def predict(movie, test, *, movie_scale=scale):
         result = {}
         h, w = movie.shape[1:]
         for t in test:
             idx = models.window_indices(t, k, len(movie))
-            x = batch([movie[i] for i in idx]).reshape(1, 1, 2 * k, h, w)
+            x = batch([movie[i] for i in idx], movie_scale).reshape(1, 1, 2 * k, h, w)
             padded = torch.nn.functional.pad(x, (0, w % 2, 0, h % 2))
-            result[t] = net(padded)[0, 0, :h, :w].cpu().numpy() * scale
+            result[t] = net(padded)[0, 0, :h, :w].cpu().numpy() * movie_scale
         return result
     return predict
+
+
+def adapted_models(p4, target, train, path, args, folder, p4_identity):
+    """Use only the training block for scale and fits, including the k=8 input windows."""
+    scale = training_scale(target, train)
+    nets = {"ZeroShotAnscombe": partial(p4, movie_scale=scale)}
+    stat = path.stat()
+    tune = argparse.Namespace(**{**vars(args), "epochs": 3, "lr": args.lr / 10})
+    for name, settings, initial in (("SelfSupTarget", args, None),
+                                    ("P4Finetune", tune, folder.parent / "SUPPORT.pt")):
+        dest = folder / name
+        dest.mkdir(parents=True, exist_ok=True)
+        identity = fingerprint([p4_identity, path, stat.st_size, stat.st_mtime_ns, name,
+                                settings.epochs, settings.lr])
+        nets[name] = fit("SUPPORT", target, train, 8, settings, dest, identity,
+                         scale=scale, pretrained=initial)
+    return nets
 
 
 LOSS_SWEEP = ("mse", "l1", "jump_l1", "anscombe_l1")
@@ -320,7 +350,7 @@ def main(argv=None, *, calibration=False):
     p.add_argument("--out", default=Path.home() / "bakeoff_out")
     p.add_argument("--methods", help="comma list or empty for baselines only")
     p.add_argument("--preset", choices=("single", "context_sweep", "loss_sweep", "support_deep_sweep",
-                                        "v2_bakeoff"), default="single")
+                                        "v2_bakeoff", "heldout_adapt"), default="single")
     p.add_argument("--iteration", type=int)
     p.add_argument("--loss", choices=LOSSES)
     p.add_argument("--resume", action="store_true")
@@ -350,11 +380,13 @@ def main(argv=None, *, calibration=False):
         wanted = [name for name in args.methods.split(",") if name]
     if set(wanted) - set(METHODS):
         p.error("Unknown method")
-    if args.heldout_dir:
-        if (not args.movie or args.movies_dir or calibration or args.preset != "context_sweep"
-                or args.iteration != 3 or configs[2] != (8, None) or wanted != ["SUPPORT"]
-                or not models.TORCH_AVAILABLE):
-            p.error("Held-out scoring requires a training movie and the default k8 SUPPORT context fit")
+    adapt = args.preset == "heldout_adapt"
+    if args.heldout_dir or adapt:
+        transfer = args.preset == "context_sweep" and args.iteration == 3 and configs[2] == (8, None)
+        if (not args.movie or not args.heldout_dir or args.movies_dir or calibration
+                or wanted != ["SUPPORT"] or not models.TORCH_AVAILABLE
+                or not (transfer or (adapt and configs == [(8, "anscombe_l1")]))):
+            p.error("Held-out scoring requires the fixed k8 SUPPORT transfer or adaptation recipe")
     if wanted and not models.TORCH_AVAILABLE:
         print("torch not found: running the baselines only", file=sys.stderr)
         wanted = []
@@ -384,7 +416,7 @@ def main(argv=None, *, calibration=False):
         frames = load_movie(path)
         source = (path, path.stat().st_size, path.stat().st_mtime_ns)
     out = outside_git(args.out)
-    gap = max(2, max(k for k, _ in configs))
+    gap = 16 if adapt else max(2, max(k for k, _ in configs))
     train, test = split_blocks(len(frames), gap)
     if args.heldout_dir:
         from scripts.calcium_bakeoff.heldout import recordings
@@ -412,17 +444,22 @@ def main(argv=None, *, calibration=False):
         for i, other in enumerate(extra, 1):
             movie = load_movie(other)
             before, after = split_blocks(len(movie), gap)
-            cards.append(evaluate(movie, after, nets, tile_rois(movie, before), None,
-                                  folder / f"recording-{i}", args))
-            del movie
+            recording = folder / f"recording-{i}"
+            predictors = nets
+            if adapt:
+                predictors = adapted_models(nets["SUPPORT"], movie[:after[0] - gap], before,
+                                            other, args, recording, identity)
+            cards.append(evaluate(movie, after, predictors, tile_rois(movie, before), None, recording, args))
+            del predictors, movie
         del nets
         if args.heldout_dir:
-            from core.chat.lab_recipes import HELDOUT
-            from core.chat.lab_scoring import HELDOUT_METHODS, HELDOUT_FIELDS, clean_scorecard
+            from core.chat.lab_recipes import HELDOUT, HELDOUT_ADAPT
+            from core.chat.lab_scoring import HELDOUT_GROUPS, HELDOUT_FIELDS, clean_scorecard
+            rid = HELDOUT_ADAPT if adapt else HELDOUT
             summary = clean_scorecard({
                 f"R{i}-{name}": {field: card[name].get(field) for field in HELDOUT_FIELDS}
-                for i, card in enumerate(cards, 1) for name in HELDOUT_METHODS
-            }, HELDOUT)
+                for i, card in enumerate(cards, 1) for name in HELDOUT_GROUPS[rid]
+            }, rid)
             if not summary:
                 raise ValueError("Incomplete held-out measurements")
             break
@@ -433,7 +470,9 @@ def main(argv=None, *, calibration=False):
             summary[f"{label}-{name}"] = {
                 key: metrics.mean_of([c[name].get(key) for c in cards])
                 for key in cards[0][name]}
-    summary = clean_card(summary)
+    # Complete, allowlisted held-out cards can have 15 rows for three recordings.
+    if not args.heldout_dir:
+        summary = clean_card(summary)
     write_json(out / "scorecard.json", summary)
     args.comparison.save(out)
     return summary

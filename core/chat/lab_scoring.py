@@ -1,10 +1,13 @@
 """Numeric Lab exports and conservative comparisons within a campaign."""
 import math
 
-from .lab_recipes import HELDOUT, RECIPES, RULES
+from .lab_recipes import HELDOUT, HELDOUT_ADAPT, RECIPES, RULES
 
 HELDOUT_METHODS = ("SUPPORT", "Mean4", "Median4")
+ADAPT_ARMS = ("ZeroShotAnscombe", "SelfSupTarget", "P4Finetune")
+HELDOUT_GROUPS = {HELDOUT: HELDOUT_METHODS, HELDOUT_ADAPT: (*ADAPT_ARMS, "Mean4", "Median4")}
 HELDOUT_ROWS = tuple(f"R{i}-{method}" for i in (1, 2, 3) for method in HELDOUT_METHODS)
+ADAPT_ROWS = tuple(f"R{i}-{method}" for i in (1, 2, 3) for method in HELDOUT_GROUPS[HELDOUT_ADAPT])
 HELDOUT_FIELDS = ("dff_snr_gain", "abs_peak_shift", "spike_correlation", "false_activity_rate")
 
 TRAINED = ("SUPPORT", "ConvAttn", "DenoiseUNet")
@@ -20,7 +23,7 @@ SUPPORT_DEEP = tuple(f"k{k}-{loss}-SUPPORT" for k in (2, 3) for loss in ("anscom
 ABLATION = ("text_tfidf", "text_bm25_char", "trained_fast_router", "cascade_10", "cascade_20", "kiwi_only", "kiwi_topk")
 SECTIONS = {"baseline", "a", "b", "dev", "blind", "unseen", "Raw", "Mean4", "Median4",
             *CALIBRATION_ROWS, *TRAINED, *CONTEXT, *LOSS, *SUPPORT_DEEP, *ABLATION, *HELDOUT_ROWS,
-            *RECIPES["ask_semantic_router"]["models"]}
+            *ADAPT_ROWS, *RECIPES["ask_semantic_router"]["models"]}
 METRICS = set("""first top3 args ask-P ask-R escalate invalid p50-ms p95-ms clarify_precision clarify_recall
     unwanted_write_rate unwanted_read_rate escalation_rate cases server_calls pair_accuracy p50_ms p95_ms
     server_p50_ms server_p95_ms mse psnr dff_snr_gain quiet_snr_gain abs_peak_shift amplitude_ratio trace_correlation
@@ -29,6 +32,8 @@ METRICS = set("""first top3 args ask-P ask-R escalate invalid p50-ms p95-ms clar
 
 
 def sections(rid):
+    if rid == HELDOUT_ADAPT:
+        return ADAPT_ROWS
     if rid == HELDOUT:
         return HELDOUT_ROWS
     if rid in KIWI_SPLIT_RECIPES:
@@ -59,8 +64,9 @@ def clean_scorecard(card, rid=None):
                    if key in METRICS and type(v) in (int, float) and abs(v) < 1e100 and math.isfinite(v)}
             if row:
                 result[name] = row
-    if rid == HELDOUT:
-        if set(result) not in (set(HELDOUT_ROWS[:6]), set(HELDOUT_ROWS)):
+    if rid in HELDOUT_GROUPS:
+        width = len(HELDOUT_GROUPS[rid])
+        if set(result) not in (set(allowed[:2 * width]), set(allowed)):
             return {}
         for row in result.values():
             if not (row.keys() >= set(HELDOUT_FIELDS) and -1 <= row["spike_correlation"] <= 1
