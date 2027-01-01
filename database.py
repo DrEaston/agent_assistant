@@ -1718,6 +1718,7 @@ class Database:
                 SELECT DISTINCT projects.*
                 FROM projects
                 LEFT JOIN project_shares ON project_shares.project_id = projects.id
+                    AND project_shares.permission IN ('view', 'edit')
                 WHERE projects.status = 'active'
                   AND (projects.user_id = ? OR project_shares.shared_with_user_id = ?)
                 ORDER BY projects.priority_score DESC, projects.updated_at DESC
@@ -1739,6 +1740,7 @@ class Database:
         if user_id:
             cursor.execute(f"""SELECT DISTINCT projects.* FROM projects
                 LEFT JOIN project_shares ON project_shares.project_id = projects.id
+                    AND project_shares.permission IN ('view', 'edit')
                 WHERE (projects.user_id = ? OR project_shares.shared_with_user_id = ?) {status_clause}
                 ORDER BY projects.priority_score DESC, projects.updated_at DESC""", (user_id, user_id))
         else:
@@ -1850,7 +1852,8 @@ class Database:
         )
         cursor.execute(
             "INSERT OR IGNORE INTO project_shares (project_id, owner_user_id, shared_with_user_id, permission) "
-            "SELECT ?, owner_user_id, shared_with_user_id, permission FROM project_shares WHERE project_id = ?",
+            "SELECT ?, owner_user_id, shared_with_user_id, permission FROM project_shares WHERE project_id = ? "
+            "AND permission IN ('view', 'edit')",
             (destination_project_id, source_project_id),
         )
         cursor.execute("DELETE FROM project_shares WHERE project_id = ?", (source_project_id,))
@@ -1880,6 +1883,7 @@ class Database:
                 SELECT DISTINCT projects.*
                 FROM projects
                 LEFT JOIN project_shares ON project_shares.project_id = projects.id
+                    AND project_shares.permission IN ('view', 'edit')
                 WHERE projects.id = ?
                   AND (projects.user_id = ? OR project_shares.shared_with_user_id = ?)
                 """,
@@ -1902,6 +1906,7 @@ class Database:
                 SELECT DISTINCT projects.*
                 FROM projects
                 LEFT JOIN project_shares ON project_shares.project_id = projects.id
+                    AND project_shares.permission IN ('view', 'edit')
                 WHERE projects.name = ?
                   AND (projects.user_id = ? OR project_shares.shared_with_user_id = ?)
                 """,

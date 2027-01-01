@@ -1288,7 +1288,7 @@ async def load_authenticated_user(request: Request, call_next):
         # Another Dieter service (e.g. Thanksgiving) calling back as a user: signed header instead of a cookie.
         signed = core_internal.verify(request.headers.get(core_internal.HEADER))
         row = db.get_user_by_id(signed["id"]) if signed else None
-        if not row or row["status"] != "active":
+        if not row or row["status"] != "active" or row["role"] == named_invitations.PARTNER:
             return JSONResponse({"detail": "Not allowed."}, status_code=401)
         request.state.current_user = dict(row)
         user_token = set_current_user_id(row["id"])
@@ -1314,7 +1314,8 @@ async def load_authenticated_user(request: Request, call_next):
     # athlete from there), or everywhere when it's the only sign-in in this browser. Your own sign-in stays yours.
     coach_cookie = request.cookies.get(COACH_COOKIE_NAME, "")
     coach_user = db.get_session_user(hash_session_token(coach_cookie), datetime.utcnow().isoformat()) if coach_cookie else None
-    if coach_user and is_passcode_coach(coach_user) and (not user or passcode_coach_allowed(request)):
+    if (coach_user and is_passcode_coach(coach_user)
+            and (not user or (user["role"] != named_invitations.PARTNER and passcode_coach_allowed(request)))):
         user = coach_user
     request.state.coach_signed_in = bool(coach_user and is_passcode_coach(coach_user))
     request.state.current_user = dict(user) if user else None
@@ -1354,10 +1355,17 @@ async def load_authenticated_user(request: Request, call_next):
             return RedirectResponse(url="/apps/trainer", status_code=303)
         memberships = named_invitations.Invitations(db) if user else None
         pilot_apps = memberships.apps_for_user(user["id"]) if memberships and memberships.is_pilot_user(user["id"]) else None
-        if pilot_apps is not None:
+        if user and user["role"] == named_invitations.PARTNER:
+            home = named_invitations.PARTNER_HOME
+            if path == "/":
+                return RedirectResponse(url=home, status_code=303)
+            if not (path in ("/logout", "/login", home) or path.startswith(("/static/ui/", "/join/", home + "/"))):
+                return JSONResponse({"detail": "Shared Studio projects only."}, status_code=403)
+            nav_token = core_ui.set_visible_apps(set())
+        elif pilot_apps is not None:
             nav_token = core_ui.set_visible_apps(pilot_apps)
             allowed = path.startswith(PILOT_COMMON_PATHS) or any(
-                path.startswith(prefix) for app_name in pilot_apps for prefix in PILOT_APP_PATHS[app_name]
+                path.startswith(prefix) for app_name in pilot_apps for prefix in PILOT_APP_PATHS.get(app_name, ())
             )
             if not allowed and not shared_recipe:
                 landing = "/apps/recipes" if "kitchen" in pilot_apps else "/apps/trainer"
@@ -1372,6 +1380,10 @@ async def load_authenticated_user(request: Request, call_next):
                 if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                     return JSONResponse({"detail": "Accept Kitchen privacy and beta terms first."}, status_code=403)
                 return RedirectResponse(url="/apps/recipes/welcome", status_code=303)
+        # Legacy child routes (including notes and actions) don't all load the parent themselves.
+        project_path = re.match(r"^/(?:api/)?projects/([0-9]+)(?:/|$)", path)
+        if user and project_path and not db.get_project_by_id(int(project_path[1])):
+            return JSONResponse({"detail": "Project not found."}, status_code=404)
         response = await call_next(request)
         if ("x-robots-tag" not in response.headers and not published_path
                 and path not in {"/robots.txt", "/sitemap.xml", "/favicon.ico", "/manifest.webmanifest"}
@@ -5812,6 +5824,8 @@ def share_project_with_email(project_id, email, permission, request):
     target_user = dict_from_row(db.get_user_by_email(email))
     if not target_user:
         raise HTTPException(status_code=404, detail="No user with that email exists.")
+    if target_user["role"] == named_invitations.PARTNER:
+        raise HTTPException(status_code=400, detail="Preview partner sharing on the project page.")
     permission = permission if permission in {"view", "edit"} else "view"
     db.share_project(project_id, target_user["id"], permission)
     return target_user
@@ -6143,14 +6157,17 @@ def join_form(request: Request, token: str, name: str = Form(""), email: str = F
         if problem:
             return trainer_routes.join_page(token, named, error=problem, name=name, email=email,
                                             app=named["app"], named=True)
+        role = named_invitations.PARTNER if named["app"] == named_invitations.PARTNER else "user"
         user_id = existing["id"] if existing else db.create_user(
-            email, name[:80], hash_password(password), "user", "active", "athlete")
+            email, name[:80], hash_password(password), role, "active", "athlete")
         try:
             accepted = named_store.accept(token, email, user_id)
         except named_invitations.InvalidInvite as exc:
             if not existing:
                 db.update_user_status(user_id, "disabled")
             return trainer_routes.join_page(token, None, error=str(exc), app=named["app"], named=True)
+        if accepted["app"] == named_invitations.PARTNER:
+            return create_login_response(user_id, named_invitations.PARTNER_HOME)
         if accepted["app"] == "trainer":
             # The named invitation is the audit source for Trainer consent.  Creating
             # the account is not consent and does not connect either provider.
@@ -6496,7 +6513,10 @@ def admin_delete_member(request: Request, user_id: int, confirm_email: str = For
 def admin_create_invitation(request: Request, app_name: str = Form(...), name: str = Form(...),
                             email: str = Form(...)):
     admin = require_admin(request)
-    made = named_invitations.Invitations(db).create(app_name, email, name, admin["id"])
+    try:
+        made = named_invitations.Invitations(db).create(app_name, email, name, admin["id"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     link = f"{public_base_url()}/join/{made['token']}"
     template = jinja_env.get_template("admin_members.html")
     return HTMLResponse(template.render(_members_template_context(request, link)))
@@ -6614,6 +6634,9 @@ def admin_update_member_role(request: Request, user_id: int, role: str = Form(..
     """Promote or demote a member account."""
     current_user = require_admin(request)
     safe_role = role if role in {"admin", "user"} else "user"
+    target = db.get_user_by_id(user_id)
+    if target and target["role"] == named_invitations.PARTNER:
+        raise HTTPException(status_code=400, detail="Remove partner access through Members.")
     if current_user and current_user.get("id") == user_id and safe_role != "admin":
         raise HTTPException(status_code=400, detail="You cannot remove your own admin role.")
     db.update_user_role(user_id, safe_role)

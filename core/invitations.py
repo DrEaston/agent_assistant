@@ -10,6 +10,9 @@ from datetime import datetime, timedelta
 
 
 APPS = {"kitchen", "trainer"}
+# Members only. Keep this out of the app choices offered to AI invitation tools.
+PARTNER = "development_partner"
+PARTNER_HOME = "/apps/issues/partners"
 FAILED_LIMIT = 8
 FAILED_WINDOW_MINUTES = 15
 
@@ -64,8 +67,8 @@ class Invitations:
     @staticmethod
     def _clean_app(app):
         app = str(app or "").strip().lower()
-        if app not in APPS:
-            raise ValueError("App must be Kitchen or Trainer.")
+        if app not in APPS and app != PARTNER:
+            raise ValueError("Choose Kitchen, Trainer or Development Partner.")
         return app
 
     @staticmethod
@@ -93,6 +96,12 @@ class Invitations:
         current = _now(now)
         token = secrets.token_urlsafe(32)
         conn = self._conn()
+        if app == PARTNER:
+            if not self._owner(conn, inviter_user_id):
+                raise InvalidInvite("Only the owner can invite a Development Partner.")
+            existing = self.db.get_user_by_email(email)
+            if existing and existing["role"] != PARTNER:
+                raise InvalidInvite("Use a separate email for the partner account.")
         conn.execute(
             "UPDATE named_invitations SET revoked_at = ? WHERE app = ? AND normalized_email = ? "
             "AND accepted_at = '' AND revoked_at = ''",
@@ -107,6 +116,11 @@ class Invitations:
         )
         self.db._commit()
         return {"id": cursor.lastrowid, "token": token, "app": app, "email": email, "display_name": name}
+
+    @staticmethod
+    def _owner(conn, user_id):
+        return conn.execute("SELECT 1 FROM users WHERE id=? AND role='admin' AND status='active'",
+                            (user_id,)).fetchone() is not None
 
     def inspect(self, token, now=None):
         row = self._conn().execute(
@@ -168,6 +182,11 @@ class Invitations:
                              (row["id"], _stamp(current)))
                 conn.commit()
                 raise InvalidInvite("Use the email address named on this invitation.")
+            partner = row["app"] == PARTNER
+            if partner != (account["role"] == PARTNER):
+                raise InvalidInvite("Use a separate account for Development Partner access.")
+            if partner and (account["status"] != "active" or not self._owner(conn, row["inviter_user_id"])):
+                raise InvalidInvite("This invitation is no longer available.")
             existing = conn.execute(
                 "SELECT * FROM app_memberships WHERE app = ? AND normalized_email = ?",
                 (row["app"], email),
@@ -222,6 +241,11 @@ class Invitations:
                 "DELETE FROM recipe_shares WHERE owner_user_id = ? OR shared_with_user_id = ?",
                 (row["user_id"], row["user_id"]),
             )
+        if row["app"] == PARTNER:
+            conn.execute("DELETE FROM project_shares WHERE shared_with_user_id=? AND permission=?",
+                         (row["user_id"], PARTNER))
+            conn.execute("UPDATE named_invitations SET revoked_at=? WHERE app=? AND normalized_email=? "
+                         "AND accepted_at='' AND revoked_at=''", (_stamp(_now(now)), PARTNER, row["normalized_email"]))
         conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (row["user_id"],))
         self.db._commit()
         return dict(row)
