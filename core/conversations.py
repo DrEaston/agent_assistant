@@ -22,7 +22,8 @@ SCHEMA = """
         actions_json TEXT DEFAULT '[]',
         error TEXT DEFAULT '',
         latency_ms INTEGER,
-        model_id TEXT DEFAULT ''
+        model_id TEXT DEFAULT '',
+        tool_calls_json TEXT
     )
 """
 MAX_TEXT = 4000  # a long reply is cut here; enough to see what went wrong
@@ -36,22 +37,25 @@ def _conn(db):
         conn.execute("ALTER TABLE dieter_conversations ADD COLUMN latency_ms INTEGER")
     if "model_id" not in columns:
         conn.execute("ALTER TABLE dieter_conversations ADD COLUMN model_id TEXT DEFAULT ''")
+    if "tool_calls_json" not in columns:
+        conn.execute("ALTER TABLE dieter_conversations ADD COLUMN tool_calls_json TEXT")
     return conn
 
 
 def add(db, *, user_id, said, reply="", answered_by="", page_url="", page_title="", actions=(), error="",
-        latency_ms=None, model_id=""):
+        latency_ms=None, model_id="", tool_calls=None):
     """Save one exchange. Never raises: logging must not break Ask Dieter."""
     try:
         conn = _conn(db)
         elapsed = max(0, int(latency_ms)) if latency_ms is not None else None
         conn.execute(
             "INSERT INTO dieter_conversations (user_id, at, page_url, page_title, said, reply, answered_by, "
-            "actions_json, error, latency_ms, model_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "actions_json, error, latency_ms, model_id, tool_calls_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (user_id, datetime.utcnow().isoformat(timespec="seconds"), (page_url or "")[:300],
              (page_title or "")[:200], (said or "")[:MAX_TEXT], (reply or "")[:MAX_TEXT], (answered_by or "")[:60],
-             json.dumps(list(actions or []))[:MAX_TEXT], (error or "")[:500], elapsed, (model_id or "")[:80]))
-        conn.commit()
+             json.dumps(list(actions or []))[:MAX_TEXT], (error or "")[:500], elapsed, (model_id or "")[:80],
+             json.dumps(tool_calls) if reply and not error else None))
+        db._commit()
     except Exception as exc:  # noqa: BLE001
         print(f"Warning: couldn't save an Ask Dieter conversation: {exc!r}")
 

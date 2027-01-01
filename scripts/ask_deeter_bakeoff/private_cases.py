@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from typing import NamedTuple
 
 from scripts.research_artifacts import fingerprint, outside_git
-from . import cases
+from . import cases, models
 
 SPLITS = ("train", "dev", "blind", "unseen")
 WRITERS = {"Codex": 1, "Qwen3-8B": 2}
@@ -161,28 +162,79 @@ def generate(source, catalog, archive=False):
                          writers={s: source[s]["writer"] for s in SPLITS}))
 
 
+_HISTORICAL = object()
+
+
+class Turn(NamedTuple):
+    prompt: str
+    calls: object = _HISTORICAL
+    follow_up: bool = False
+    follow_up_app: str = ""
+
+
+def _unique_keys(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Repeated field in private label")
+    return data
+
+
+def _turn(prompt, raw, reply, *, thread=False):
+    # Missing on old messages, null for unsafe/incomplete provenance, [] for no calls.
+    try:
+        value = json.loads(raw, object_pairs_hook=_unique_keys) if raw is not None else _HISTORICAL
+        if thread and value is not _HISTORICAL:
+            value = (value.get("tool_calls", _HISTORICAL)
+                     if isinstance(value, dict) and value.get("status", "ready") == "ready" else None)
+    except (ValueError, TypeError, RecursionError):
+        value = None
+    follow_up = bool(isinstance(reply, str) and re.fullmatch(
+        r"\s*(?:which\b|what (?:do you mean|should I|would you like|is the name)|"
+        r"(?:can|could) you (?:clarify|specify|tell me which)|do you mean\b)[^?!]{0,240}\?\s*",
+        reply, re.I))
+    return Turn(prompt, value, follow_up, _app_hint(reply) if follow_up else "")
+
+
 def questions(database, owner):
-    """Only the specified person's user turns, from a local read-only snapshot."""
+    """Pair adjacent messages within one owner's active threads. Never export replies."""
+    if type(owner) is not int or owner <= 0:
+        raise ValueError("Choose an owner")
     db = sqlite3.connect(private_path(database).as_uri() + "?mode=ro", uri=True)
     try:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        for table, sql in (
-            ("dieter_conversations", "SELECT said FROM dieter_conversations WHERE user_id=? AND error=''"),
-            ("ask_thread_messages", "SELECT text FROM ask_thread_messages WHERE user_id=? AND role='user'"),
-        ):
-            if table in tables:
-                for (text,) in db.execute(sql, (owner,)):
-                    if text and len(text) <= 220:
-                        yield text.strip()
+        if "dieter_conversations" in tables:
+            cols = {r[1] for r in db.execute("PRAGMA table_info(dieter_conversations)")}
+            label = "tool_calls_json" if "tool_calls_json" in cols else "NULL"
+            reply = "reply" if "reply" in cols else "NULL"
+            for row in db.execute(f"SELECT said,{label},{reply} FROM dieter_conversations "
+                                  "WHERE user_id=? AND error=''", (owner,)):
+                yield _turn(*row)
+        if "ask_thread_messages" not in tables:
+            return
+        cols = {r[1] for r in db.execute("PRAGMA table_info(ask_thread_messages)")}
+        if not {"thread_id", "metadata"} <= cols:
+            for (text,) in db.execute("SELECT text FROM ask_thread_messages WHERE user_id=? AND role='user'", (owner,)):
+                yield Turn(text)
+            return
+        active = ("AND EXISTS (SELECT 1 FROM ask_threads t WHERE t.id=m.thread_id AND t.user_id=m.user_id "
+                  "AND t.deleted=0)" if "ask_threads" in tables else "")
+        pending = None
+        for tid, role, text, meta in db.execute(
+                "SELECT thread_id,role,text,metadata FROM ask_thread_messages m WHERE user_id=? "
+                f"{active} ORDER BY thread_id, m.rowid", (owner,)):
+            if pending:
+                if tid == pending[0] and role == "assistant":
+                    yield _turn(pending[1], meta, text, thread=True)
+                else:
+                    yield Turn(pending[1], None)
+            pending = (tid, text) if role == "user" else None
+        if pending:
+            yield Turn(pending[1], None)
     finally:
         db.close()
 
 
-def extend(edition, texts):
-    """Use only development wording and explicit ID lookups. Skip uncertain turns."""
-    data = copy.deepcopy(edition.data)
-    data["archive"] = False
-    seen = {cases.prompt_hash(r["prompt"]) for rows in edition.values() for r in rows}
+def _historical_rules(edition):
     number = r"([1-9][0-9]{0,8})"
     patterns = {
         (r"(?:show|open|read|pull up)(?: me)?(?: the)? " + noun + r" #?" + number + r"[.?]?", tool, key)
@@ -200,42 +252,147 @@ def extend(edition, texts):
         if type(value) is int and row["prompt"].count(str(value)) == 1:
             left, right = row["prompt"].split(str(value))
             patterns.add((re.escape(left) + number + re.escape(right), row["expected"], key))
-    rules = [(re.compile(p, re.I), tool, key) for p, tool, key in patterns]
-    for text in texts:
-        h = cases.prompt_hash(text)
-        if h in seen:
-            continue
+    return [(re.compile(p, re.I), tool, key) for p, tool, key in patterns]
+
+
+APP_WORDS = {
+    "kitchen": r"kitchen|recipes?|shopping lists?|groceries|meals?",
+    "assistant": r"assistant|projects?|notes?|tasks?",
+    "trainer": r"trainer|workouts?|runs?|rides?|training|aerobic|stimulus",
+    "studio": r"studio|reports?|errors?|builds?",
+    "media": r"media|pictures?|photos?|images?",
+    "logbook": r"logbook|tables?|rows?",
+}
+
+
+def _app_hint(text):
+    matches = [app for app, words in APP_WORDS.items() if re.search(rf"\b(?:{words})\b", text, re.I)]
+    return matches[0] if len(matches) == 1 else ("multiple" if matches else "")
+
+
+def _automatic(turn, rules, catalog):
+    text, calls = turn.prompt, turn.calls
+    if calls is _HISTORICAL:
         matches = {(tool, key, int(m[1])) for pattern, tool, key in rules if (m := pattern.fullmatch(text))}
         if len(matches) != 1:
-            continue
+            return None
         tool, key, value = matches.pop()
         args = {key: value}
-        app = data["catalog"][tool][0]
-        split = "dev" if int(h[0], 16) < 8 else "blind"
-        if cases.valid(tool, args, edition.catalog(split)):
-            data["splits"][split].append(dict(prompt=text, app=app, expected=tool, args=args, local=True))
-            seen.add(h)
+    elif calls == [] and turn.follow_up:
+        app = _app_hint(text) or turn.follow_up_app
+        ambiguous = (re.search(r"\b(or|this|that|it|those|them|which one)\b", text, re.I)
+                     or re.fullmatch(r"(?:show|find|open|read) (?:me )?the \w+[.?]?", text, re.I))
+        if app in APP_WORDS and turn.follow_up_app in ("", app) and (models.WRITE.search(text) or ambiguous):
+            return "clarify", {}, app
+        return None
+    elif (isinstance(calls, list) and len(calls) == 1 and isinstance(calls[0], dict)
+          and calls[0].keys() == {"tool", "args"}):
+        tool, args = calls[0]["tool"], calls[0]["args"]
+    else:
+        return None
+    if cases.valid(tool, args, catalog):
+        return tool, args, catalog[tool][0]
+
+
+def _prompt(text):
+    return (isinstance(text, str) and 0 < len(text.strip()) <= 12_000
+            and not text.strip().casefold().startswith("(private:"))
+
+
+def _known(edition):
+    return {cases.prompt_hash(text) for rows in edition.values() for row in rows
+            for text in (row["prompt"], cases.request(row))}
+
+
+def _merge(edition, rows):
+    # Only the preparation checkout needs the site's sanitizer. Lab reads frozen files.
+    from core.ask_labels import safe_args
+
+    data = copy.deepcopy(edition.data)
+    data["archive"] = False
+    seen = _known(edition)
+    for i, row in enumerate(rows, 1):
+        if (not isinstance(row, dict) or row.keys() != {"prompt", "expected", "args", "app"}
+                or not _prompt(row["prompt"])):
+            raise ValueError(f"Invalid private label at row {i}")
+        text, app, tool, args = row["prompt"].strip(), row["app"], row["expected"], row["args"]
+        h = cases.prompt_hash(text)
+        split = "unseen" if app == "logbook" else ("dev" if int(h[0], 16) < 8 else "blind")
+        catalog = edition.catalog(split)
+        if (h in seen or not isinstance(app, str) or app not in APP_WORDS
+                or not cases.valid(tool, args, catalog)
+                or (tool != "clarify" and (catalog[tool][0] != app or not safe_args(tool, args)))):
+            raise ValueError(f"Invalid or duplicate private label at row {i}")
+        data["splits"][split].append(dict(prompt=text, app=app, expected=tool, args=args, local=True))
+        seen.add(h)
     return validate(data)
 
 
-def main():
+def extend(edition, texts, candidates=None):
+    """Prefer observed calls over historical ID rules. Leave conflicts for offline review."""
+    from core.ask_labels import safe_args
+
+    rules, seen = _historical_rules(edition), _known(edition)
+    grouped = {}
+    for item in texts:
+        turn = Turn(item) if isinstance(item, str) else Turn(*item)
+        if _prompt(turn.prompt):
+            h = cases.prompt_hash(turn.prompt)
+            if h not in seen:
+                grouped.setdefault(h, []).append(turn._replace(prompt=turn.prompt.strip()))
+    rows = []
+    for turns in grouped.values():
+        observed = [t for t in turns if t.calls is not _HISTORICAL]
+        labels = [_automatic(t, rules, edition.data["catalog"]) for t in observed or turns]
+        text = (observed or turns)[0].prompt
+        label = labels[0]
+        if (label and all(other == label for other in labels)
+                and (label[0] == "clarify" or safe_args(label[0], label[1]))):
+            rows.append(dict(prompt=text, expected=label[0], args=label[1], app=label[2]))
+        elif candidates is not None:
+            candidates.append(dict(prompt=text, expected="", args={}, app=""))
+    return _merge(edition, rows)
+
+
+def import_labeled(edition, path):
+    rows = json.loads(private_path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_keys)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Expected a nonempty list of reviewed labels")
+    return _merge(edition, rows)
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--archive-synthetic", action="store_true")
-    parser.add_argument("--database", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--archive-synthetic", action="store_true")
+    mode.add_argument("--database", type=Path)
+    mode.add_argument("--import-labeled", type=Path)
+    parser.add_argument("--export-candidates", type=Path)
     parser.add_argument("--owner", type=int)
-    opts = parser.parse_args()
+    opts = parser.parse_args(argv)
+    if (opts.export_candidates or opts.owner is not None) and not opts.database:
+        parser.error("--export-candidates and --owner require --database")
+    candidates = []
     if opts.database:
-        if not opts.owner or opts.archive_synthetic:
-            parser.error("Local additions require an owner and cannot be archived")
-        edition = extend(read(opts.source), questions(opts.database, opts.owner))
+        if not opts.owner or opts.owner < 1:
+            parser.error("Local additions require an owner")
+        edition = extend(read(opts.source), questions(opts.database, opts.owner), candidates)
+    elif opts.import_labeled:
+        edition = import_labeled(read(opts.source), opts.import_labeled)
     else:
         source = json.loads(private_path(opts.source).read_text(encoding="utf8"))
         edition = generate(source, connector_catalog(), opts.archive_synthetic)
     for split, rows in edition.items():
         if len({cases.prompt_hash(r["prompt"]) for r in rows}) < (300 if split == "train" else 100):
             raise ValueError("Not enough distinct requests in " + split)
+    if opts.export_candidates:
+        path = private_path(opts.export_candidates)
+        if path.suffix != ".json":
+            parser.error("Use a fresh private .json file for candidates")
+        with path.open("x", encoding="utf8") as stream:
+            json.dump(candidates, stream, indent=2, ensure_ascii=False)
     write(opts.output, edition)
     print({s: len(rows) for s, rows in edition.items()})
 

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 import re
 from typing import Callable
 
-from core import persona
+from core import ask_labels, persona
 from core.model_markdown import sanitize
 
 from . import agent
@@ -159,6 +159,7 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
     keep, each, reply_chars = (30, 8000, 12000) if room else (8, 2000, 1200)
     text = str(text or "").strip()[:4000 if room else 1000]
     state = {"do": [], "mutated": False}
+    calls = []
 
     def opened(url, page):
         state["do"] = [a for a in state["do"] if a.get("type") != "navigate"]
@@ -180,6 +181,9 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
     opened_question = bool(kept and kept[0]["role"] == "assistant" and kept[0].get("opened"))
 
     def call_tool(name, args):
+        # Count every attempt, including failed reads, writes and UI actions.
+        # Only successful connector reads can replace their placeholder.
+        calls.append(None)
         if name in (extra.get("call") or {}):
             out = extra["call"][name](args)
             state["mutated"] = True
@@ -214,6 +218,8 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
         toolset = next(t for t in setup.toolsets if t.owns(name))
         tool = toolset.tools.get(name)
         out = toolset.call(name, args)
+        if getattr(tool, "read_only", False) and not tool.destructive:
+            calls[-1] = {"tool": name, "args": args}
         if not getattr(tool, "read_only", False):
             state["mutated"] = True
         if is_card(out):
@@ -256,4 +262,5 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
                           model=chosen_model, feature_key=chosen_feature)
     finally:
         REQUEST.reset(token)
-    return {"reply": sanitize(reply or "Done.")[:reply_chars], "do": state["do"], "mutated": state["mutated"]}
+    return {"reply": sanitize(reply or "Done.")[:reply_chars], "do": state["do"], "mutated": state["mutated"],
+            "tool_calls": ask_labels.sanitize(calls, setup.toolsets)}

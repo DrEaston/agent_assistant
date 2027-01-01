@@ -295,6 +295,30 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertNotIn('id="ask-open"', page)
         self.assertNotIn('id="ask-sheet"', page)
 
+    def test_thread_labels_are_validated_and_never_replayed(self):
+        client = self.browser()
+        thread = self.new_thread(client)
+        self.choose_fake(client, thread)
+        url = f"/ask/api/threads/{thread}"
+        read = {"tool": "assistant_search_projects", "args": {"query": "green tea", "include_archived": False}}
+        for calls, expected in (
+                ([dict(read, output="unused", token="unused")], [read]), ([], []),
+                ([read, read], [read, read]), ([read, {"tool": "save_change", "args": {}}], None),
+                ([dict(read, args={"query": "Bearer fake"})], None),
+                ([dict(read, args={"query": "x" * 121})], None),
+                ([dict(read, args={"query": "tea", "token": "unused"})], None),
+                ([dict(read, args={"query": ["tea"]})], None),
+                ([{"tool": "studio_get_report", "args": {"report_id": True}}], None),
+                ([{"tool": "trainer_aerobic_history", "args": {"weeks": 53}}], None)):
+            result = dict(text="Which project?", provider="fake", model="fake-1", tool_calls=calls)
+            with mock.patch.object(routes, "_ask_answer", return_value=result) as adapter:
+                sent = client.post(url + "/send", json={"text": "Which?", "tool_calls": [read]})
+            self.assertEqual(sent.status_code, 200)
+            self.assertNotIn("tool_calls", sent.json()["metadata"])
+            self.assertTrue(all(set(m) == {"role", "text"} for m in adapter.call_args.args[1]))
+            saved = client.get(url).json()["messages"][-1]["metadata"]
+            self.assertEqual(saved["tool_calls"], expected)
+
     def test_send_is_the_only_provider_operation_and_records_actual_route(self):
         client = self.browser()
         thread = self.new_thread(client)

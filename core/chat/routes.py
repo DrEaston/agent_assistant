@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, Body, Header, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from core import ui
+from core import ask_labels, ui
 from database import get_current_user_id
 
 from . import builds as chat_builds
@@ -93,11 +93,11 @@ def addressed_to_claude(text):
     return bool(_TO_CLAUDE.search(text or ""))
 
 
-def configure(db, answer, allowed=None, private=None, after=None, post_ready=None, dispatch=None):
+def configure(db, answer, allowed=None, private=None, after=None, post_ready=None, dispatch=None, toolsets=()):
     """answer(text, history, page_url, unlock) -> {"reply", "do"}; allowed(request) -> bool (household only);
-    private(unlock) -> bool (restricted memories unlocked); after(said, reply, page_url, private) logs the exchange
+    private(unlock) -> bool (restricted memories unlocked); after(said, reply, page_url, private, tool_calls) logs the exchange
     for the memory pass."""
-    _setup.update(db=db, answer=answer, post_ready=post_ready, dispatch=dispatch)
+    _setup.update(db=db, answer=answer, post_ready=post_ready, dispatch=dispatch, toolsets=toolsets)
     if allowed:
         _setup["allowed"] = allowed
     if private:
@@ -470,7 +470,7 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
             if deterministic:
                 threads.add(thread_id, "user", text)
                 metadata = {"provider": "Deeter", "model": "Studio status", "route": "local", "status": "ready"}
-                threads.add(thread_id, "assistant", deterministic, metadata)
+                threads.add(thread_id, "assistant", deterministic, {**metadata, "tool_calls": []})
                 turn_id = finish("answered", result={**metadata, "model": "Studio status", "route": "local"})
                 return {"text": deterministic, "metadata": {**metadata, "turn_id": turn_id}}
         if not selected or not selected["available"] or not thread["model"]:
@@ -481,7 +481,8 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         threads.add(thread_id, "user", text)
         threads.set_status(thread_id, "pending")
         before = threads.get(thread_id)["version"]
-        history = threads.messages(thread_id)
+        history = [{"role": m["role"], "text": m["text"]} for m in threads.messages(thread_id)]
+        calls = []  # Included and companion transports are text-only.
         if thread["provider"] == "included" and _ask_included is not None:
             page = str(body.get("page") or thread["source_path"] or "")[:500]
             context = _included_page_context(request, thread, page)
@@ -493,6 +494,7 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
             result = _ask_included.answer(get_current_user_id(), thread, history)
         elif _ask_answer is not None:
             result = _ask_answer(thread, history, text)
+            calls = ask_labels.sanitize(result.get("tool_calls"), _setup["toolsets"])
         elif _ask_companion is not None:
             page = str(body.get("page") or thread["source_path"] or "")[:500]
             context = _ask_page_context(request, page) if _ask_page_context else ""
@@ -532,7 +534,7 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
                     "route": route, "status": "ready"}
         elapsed = max(0, round((time.monotonic() - started) * 1000))
         turn_id = threads.finalize_answer(
-            thread, answer, metadata, route=route, actual_model=actual_model,
+            thread, answer, {**metadata, "tool_calls": calls}, route=route, actual_model=actual_model,
             companion_reachable=companion_reachable, first_token_ms=result.get("first_token_ms"),
             total_ms=elapsed, stage_ms=result.get("stage_ms"),
         )
@@ -1053,7 +1055,7 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
     chats.add(chat_id, "assistant", reply, private=private, actions=kept)
     if _setup["after"]:
         try:
-            _setup["after"](text, reply, page_url, private)
+            _setup["after"](text, reply, page_url, private, None if private else result.get("tool_calls"))
         except Exception as exc:
             _log("/chat (log)", exc)
     return {"reply": reply, "do": do, "building": bool(started)}
