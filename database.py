@@ -8,6 +8,7 @@ import re
 import sqlite3
 import threading
 import contextvars
+from contextlib import closing
 from datetime import datetime
 
 _current_user_id = contextvars.ContextVar("current_user_id", default=None)
@@ -61,6 +62,9 @@ class Database:
         with self._write_lock:
             if self.conn is not None and self.conn.in_transaction:
                 self.conn.commit()
+        self._notify_commit()
+
+    def _notify_commit(self):
         if self.after_commit:
             try:
                 self.after_commit()
@@ -5201,18 +5205,35 @@ class Database:
 
     def append_app_feedback_report_action(self, report_id, action, summary="", details=None):
         """Append a compact human-readable event to an issue's action chain."""
-        self.connect()
-        cursor = self.conn.cursor()
+        # The app connection can already be in another thread's transaction.
+        # Reserve the writer before reading so concurrent appends see the last commit.
+        if str(self.db_path) in ("", ":memory:"):
+            # Private temporary databases cannot be reopened on another connection.
+            with self._write_lock:
+                found, changed = self._append_report_action(self.connect(), report_id, action, summary, details)
+                if changed:
+                    self._commit()
+                return found
+        with closing(sqlite3.connect(self.db_path, timeout=30)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            found, changed = self._append_report_action(conn, report_id, action, summary, details)
+        if changed:
+            self._notify_commit()
+        return found
+
+    @staticmethod
+    def _append_report_action(conn, report_id, action, summary, details):
+        """Return (report found, history changed) so retries skip persistence hooks."""
+        cursor = conn.cursor()
         cursor.execute(
             "SELECT audit_action_history_json FROM app_feedback_reports WHERE id = ?",
             (report_id,),
         )
         row = cursor.fetchone()
         if not row:
-            self.close()
-            return False
+            return False, False
         try:
-            history = json.loads(row["audit_action_history_json"] or "[]")
+            history = json.loads(row[0] or "[]")
         except json.JSONDecodeError:
             history = []
         if not isinstance(history, list):
@@ -5231,6 +5252,13 @@ class Database:
         }
         if clean_details:
             entry["details"] = clean_details
+        build_id = clean_details.get("build_id")
+        if entry["action"] == "claude_started" and build_id:
+            for event in history:
+                if isinstance(event, dict) and event.get("action") == "claude_started":
+                    prior = event.get("details")
+                    if isinstance(prior, dict) and str(prior.get("build_id")) == build_id:
+                        return True, False
         history.append(entry)
         history = history[-40:]
         cursor.execute(
@@ -5242,9 +5270,7 @@ class Database:
             """,
             (json.dumps(history, ensure_ascii=False), report_id),
         )
-        self._commit()
-        self.close()
-        return True
+        return True, True
 
     def delete_app_feedback_report(self, report_id):
         """Soft-delete a feedback report opened in error, preserving its history."""

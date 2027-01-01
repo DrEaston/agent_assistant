@@ -1,6 +1,9 @@
 """Start now waits its turn, and a merged step starts the next one (docs/answer_restarts_plan.md, step 5)."""
 
+import json
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,6 +37,29 @@ class ChainingTests(unittest.TestCase):
     def report_build(self, report_id, area="", rank=1, chained=False):
         chat = self.chats.create(f"Report {report_id}")["id"]
         return self.builds.start(chat, "work", report_id=report_id, area=area, rank=rank, chained=chained)
+
+    def test_overlapping_start_retries_and_notes_keep_one_start_per_build(self):
+        rid = self.db.add_app_feedback_report("Test", "Studio", "", "", "", "", "Test")
+        ready = threading.Barrier(6, timeout=10)
+
+        def append(i):
+            ready.wait()
+            if i < 3:
+                return self.db.append_app_feedback_report_action(rid, "note", str(i))
+            return self.db.append_app_feedback_report_action(
+                rid, "claude_started", "Started", {"chat_id": 7, "build_id": 10 if i < 5 else 11})
+
+        # A different request has opened a transaction on the app connection.
+        self.db.conn.execute("BEGIN")
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            self.assertTrue(all(pool.map(append, range(6))))
+        self.assertTrue(self.db.conn.in_transaction)
+        self.db.conn.rollback()
+        history = json.loads(self.db.conn.execute(
+            "SELECT audit_action_history_json FROM app_feedback_reports WHERE id=?", (rid,)).fetchone()[0])
+        self.assertCountEqual([e["summary"] for e in history if e["action"] == "note"], ["0", "1", "2"])
+        self.assertCountEqual([e["details"]["build_id"] for e in history if e["action"] == "claude_started"],
+                              ["10", "11"])
 
     def test_fourth_report_build_waits_then_starts_when_one_ends(self):
         first = [self.report_build(n, area=f"A{n}") for n in (1, 2, 3)]
