@@ -661,7 +661,7 @@ def research_view(owner):
     return monitor.view(owner, pinned)
 
 
-def _research_exchange(identity, body):
+def _research_exchange(identity, body, *, available=True):
     if not _ask_companion_lanes:
         return {}
     owner = identity["user_id"]
@@ -670,16 +670,39 @@ def _research_exchange(identity, body):
     if body.get("research_version") == 1:
         from .research import monitor
         result = monitor.exchange(owner, device, _ask_companion_lanes("bertha", owner), body.get("research"))
-    if _research_decision and "research_check" in body:
+    if available and _research_decision and "research_check" in body:
         from apps.issues.research_clearance import answer
+        from apps.issues.research_reservations import Reservations
+
+        def pinned():
+            return _ask_companion_lanes("bertha", owner)
+
         try:
-            with chat_builds.Builds._reservation_lock:
-                result.update(answer(owner, device, lambda: _ask_companion_lanes("bertha", owner),
-                                     _research_decision, body["research_check"]))
+            source = _research_decision
+            if isinstance(source, Reservations):
+                result.update(source.exchange(owner, device, pinned, body["research_check"]))
+            else:
+                with chat_builds.Builds._reservation_lock:
+                    result.update(answer(owner, device, pinned, source, body["research_check"]))
         except Exception:
             # A failed lookup must withhold permission without losing a chat or Lab check-in.
             return result
     return result
+
+
+def _companion_response(identity, body, *, waiting):
+    # Keep ordinary probes in their original order. A competing directive
+    # must win before the server consumes a one-shot launch.
+    checking = _research_decision is not None and "research_check" in body
+    research = {} if checking else _research_exchange(identity, body)
+    lab = _lab_exchange(identity, body)
+    reply = {"ok": True}
+    if waiting:
+        reply = {"job": _ask_companion.claim(identity["user_id"], identity["worker_id"], wait_seconds=0)}
+    if checking:
+        available = reply.get("job") is None and ("lab" not in lab or lab["lab"] == {"version": 2})
+        research = _research_exchange(identity, body, available=available)
+    return {**reply, **research, **lab}
 
 
 _lab = {}
@@ -806,7 +829,7 @@ def ask_companion_heartbeat(body: dict = Body(default={}), authorization: str = 
     try:
         _ask_companion.heartbeat(identity["user_id"], identity["worker_id"], body.get("models") or (),
                                  str(body.get("evidence") or ""), provider="chatgpt")
-        return {"ok": True, **_research_exchange(identity, body), **_lab_exchange(identity, body)}
+        return _companion_response(identity, body, waiting=False)
     except CompanionError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
 
@@ -842,8 +865,7 @@ def ask_companion_wait(body: dict = Body(default={}), authorization: str = Heade
     try:
         _ask_companion.heartbeat(identity["user_id"], identity["worker_id"], body.get("models") or (),
                                  str(body.get("evidence") or ""), provider="chatgpt")
-        extra = {**_research_exchange(identity, body), **_lab_exchange(identity, body)}
-        return {"job": _ask_companion.claim(identity["user_id"], identity["worker_id"], wait_seconds=0), **extra}
+        return _companion_response(identity, body, waiting=True)
     except CompanionError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
 

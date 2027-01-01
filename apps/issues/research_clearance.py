@@ -69,6 +69,8 @@ def answer(owner, device, pinned, lookup, request):
 class ClearanceCheck:
     """Single-threaded companion. Only receive replies directly from the trusted wait call."""
 
+    response_key = "research_accepted"
+
     def __init__(self, spec, stage, reservation="", *, clock=time.monotonic):
         self._scope = _scope(spec, stage, reservation_ref(reservation))
         self._spec = spec
@@ -110,3 +112,27 @@ class ClearanceCheck:
             yield lookup
         finally:
             self._active = None
+
+
+class ReservationCheck:
+    """Bind a journal reservation after claim. An acknowledgement cannot grant admission."""
+
+    response_key = "research_reserved"
+
+    def __init__(self, spec, stage, reservation):
+        self._reference = reservation_ref(reservation)
+        if not self._reference:
+            raise ValueError("Missing reservation")
+        self._scope = _scope(spec, stage, self._reference)
+        self._build = spec.build
+        self._pending = None
+        self.bound = False
+
+    def request(self):
+        self.bound = False
+        self._pending = secrets.token_hex(24)
+        return {"build": self._build, "scope": self._scope, "nonce": self._pending, "bind": self._reference}
+
+    def receive(self, accepted):
+        pending, self._pending = self._pending, None
+        self.bound = pending is not None and type(accepted) is str and accepted == pending
