@@ -3,14 +3,21 @@
 {% block title %}Morning review{% endblock %}
 {% block content %}
 {% call ui.page_header("Morning review", crumbs=[("Deeter", "/"), ("Studio", "/apps/issues")],
-    sub="Check in on progress, what needs you, and what to learn next.",
-    tabs=[("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"),
-          ("Now", "/apps/issues/now"), ("Morning", "/apps/issues/morning"), ("Lab", "/lab"), ("Bertha", "/apps/issues/bertha")], current="/apps/issues/morning") %}
+    tabs=[("Today", "/"), ("Morning", "/morning")], current="/morning") %}
 {% endcall %}
 <main class="wrap stack">
   <div class="glance-strip num" aria-label="System pulse">
     {% for chip in morning.pulse %}<span class="glance-pill"><strong>{{ chip.value }}</strong> {{ chip.label }}</span>{% endfor %}
   </div>
+
+  <section aria-label="Day ahead">
+    <h2 class="section-title">Day ahead</h2>
+    <div class="glance-strip">
+      <a class="glance-pill" href="/apps/trainer"><strong>Trainer</strong> {{ day.training or "Open plan" }}</a>
+      <a class="glance-pill" href="{{ day.meal.url if day.meal and day.meal.url else '/apps/recipes' }}"><strong>Kitchen</strong> {{ day.meal.title if day.meal else "No meal planned" }}</a>
+      {% if day.shopping %}<a class="glance-pill" href="/apps/recipes/grocery-lists/{{ day.shopping.id }}">Shopping &middot; {{ day.shopping.left }} left</a>{% endif %}
+    </div>
+  </section>
 
   <details class="card" {% if morning.decisions %}open{% endif %}>
     <summary class="section-title">Needs you · {{ morning.decisions | length }}</summary>
@@ -19,18 +26,40 @@
     {% else %}{{ ui.empty("Nothing needs you right now.") }}{% endfor %}
   </details>
 
-  <details class="card" open>
-    <summary class="section-title">Progress in the last day · {{ morning["items"] | length }}</summary>
-    {% for group in morning.groups %}
-    <h3 class="kicker">{{ group.name }}</h3>
-    {% for item in group["items"] %}
+  <section class="card">
+    <h2 class="section-title">Lab &amp; Models</h2>
+    {% for run in morning.labs %}
+    <div class="list-row">
+      <div class="grow">
+        <a class="title" href="{{ run.url }}">{{ run.title }}</a>
+        <div>{{ run.headline }}</div>
+        <div class="small muted">{% if not run.recent %}Last result &middot; {% endif %}{{ run.when }} &middot; Backup &middot; {{ run.backup }}</div>
+      </div>
+      <a class="button" href="{{ run.notebook }}">Notebook</a>
+    </div>
+    {% else %}{{ ui.empty("No completed Lab runs yet.") }}{% endfor %}
+  </section>
+
+  {% macro build_card(item) %}
     <div class="list-row"><div class="grow"><a class="title" href="{{ item.url }}">{{ item.title }}</a> {{ ui.tag(item.state, item.tone) }}
       <div>{{ item.headline }}</div>
       {% if item.detail %}<div class="small muted">{{ item.detail }}</div>{% endif %}
       {% if item.runs %}<div class="small muted">{{ item.runs }}</div>{% endif %}</div>{% if item.live_url %}<a class="button" href="{{ item.live_url }}">Open</a>{% endif %}</div>
-    {% endfor %}
-    {% else %}{{ ui.empty("No coding work finished in the last day.") }}{% endfor %}
+  {% endmacro %}
+  <details class="card" open>
+    <summary class="section-title">Highlights ({{ morning.highlights | length }})</summary>
+    {% for group in morning.groups %}
+    <h3 class="kicker">{{ group.name }}</h3>
+    {% for item in group["items"] %}{{ build_card(item) }}{% endfor %}
+    {% else %}{{ ui.empty("No highlights in the last day.") }}{% endfor %}
   </details>
+
+  {% if morning.routine %}
+  <details class="card">
+    <summary class="section-title">Under the hood ({{ morning.routine | length }})</summary>
+    {% for item in morning.routine %}{{ build_card(item) }}{% endfor %}
+  </details>
+  {% endif %}
 
   <details class="card">
     <summary class="section-title">In flight · {{ morning.in_flight | length }}</summary>
@@ -39,10 +68,10 @@
     {% else %}{{ ui.empty("Nothing is building right now.") }}{% endfor %}
   </details>
 
-  <details class="card">
-    <summary class="section-title">Learn in Academy · {{ morning.learn | length }}</summary>
+  <details class="card" open>
+    <summary class="section-title">Next in Academy · {{ morning.learn | length }}</summary>
     {% for item in morning.learn %}
-    <a class="list-row" href="{{ item.url }}"><span class="grow"><span class="title">{{ item.title }}</span><span class="small muted">{{ item.detail }}</span></span><span class="chev" aria-hidden="true">›</span></a>
+    <a class="list-row" href="{{ item.url }}"><span class="grow"><span class="title">{% if item.ready %}Continue &middot; {% endif %}{{ item.title }}</span><span class="small muted">{{ item.detail }}</span></span><span class="chev" aria-hidden="true">›</span></a>
     {% else %}{{ ui.empty("Nothing to pick up in Academy right now.") }}{% endfor %}
     <a class="list-row" href="/academy"><span class="grow"><span class="title">Open Academy</span></span><span class="chev" aria-hidden="true">›</span></a>
   </details>

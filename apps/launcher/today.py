@@ -126,7 +126,7 @@ def render(*, user_name, now, thanksgiving=None, planned_meals=(), shopping=None
         "media": media,
         # Everything waiting on him, from every app (core/notify): replaces the separate prompts that were here.
         "for_you": list(for_you or []),
-        "morning": morning if morning and morning.get("ready") and morning.get("decisions") else None,
+        "morning": morning if studio is not None and morning and morning.get("ready") else None,
         "personal": personal or {"learning": [], "projects": []},
         # Trainer (apps/trainer/plan.py): today's planned sessions, if any.
         "training": training if training and (training.get("lines") or training.get("coach_new")) else None,

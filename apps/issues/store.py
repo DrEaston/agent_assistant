@@ -17,6 +17,7 @@ import re
 import time
 from datetime import datetime, timedelta
 
+from . import briefing
 from .project_access import ProjectWorkspace
 
 STATUSES = ("open", "in_progress", "needs_session", "waiting", "watching", "ready_for_review", "done")
@@ -381,7 +382,8 @@ class StudioStore:
 
     def morning_ready(self, user_id):
         morning = self.morning_review(user_id)
-        return {"ready": bool(morning["decisions"] or morning["items"]),
+        return {"ready": bool(morning["decisions"] or morning["items"] or morning["lab_count"]),
+                "lab_runs": morning["lab_count"],
                 "decisions": len(morning["decisions"]), "changes": len(morning["items"])}
 
     def morning_review(self, user_id, now=None):
@@ -406,14 +408,18 @@ class StudioStore:
         except Exception:
             rows = []
         items = self._morning_items(conn, [dict(row) for row in rows])
+        labs = briefing.lab_results(conn, user_id, now) if self._table(conn, "lab_runs") else []
+        lab_count = sum(run["recent"] for run in labs)
+        highlights = [item for item in items if item["highlight"]]
+        routine = [item for item in items if not item["highlight"]]
         order = ("Kitchen", "Trainer", "Academy", "Assistant", "Studio / Security")
-        groups = [{"name": name, "items": [item for item in items if item["group"] == name]}
-                  for name in order if any(item["group"] == name for item in items)]
+        groups = [{"name": name, "items": [item for item in highlights if item["group"] == name]}
+                  for name in order if any(item["group"] == name for item in highlights)]
         checked = {r["prompt_key"]: r["source_version"] for r in conn.execute(
             "SELECT prompt_key,source_version FROM studio_morning_checks WHERE user_id=?", (int(user_id),))}
         checkins = []
         seen = set()
-        for item in items:
+        for item in highlights:
             key = item["group"].lower().replace(" / ", "-").replace(" ", "-")
             if key in seen or checked.get(key) == item["version"]:
                 continue
@@ -424,8 +430,9 @@ class StudioStore:
         pulse = [{"value": "Clear" if not decisions else len(decisions), "label": "decisions"},
                  {"value": len(items), "label": "overnight"},
                  {"value": active_builds, "label": "build queue"},
-                 {"value": "Local", "label": "data pulse"}]
-        return {"decisions": decisions, "items": items, "groups": groups, "checkins": checkins, "pulse": pulse,
+                 {"value": lab_count, "label": "Lab runs (48h)"}]
+        return {"labs": labs, "lab_count": lab_count, "routine": routine, "highlights": highlights,
+                "decisions": decisions, "items": items, "groups": groups, "checkins": checkins, "pulse": pulse,
                 "in_flight": self._morning_in_flight(conn, user_id), "learn": self._morning_learn(conn, user_id)}
 
     def _morning_in_flight(self, conn, user_id):
@@ -524,7 +531,7 @@ class StudioStore:
                     text = reply
                     break
         if not text or text == "checked":
-            return "This run didn't finish." if row.get("status") == "failed" else "Finished without a written summary."
+            return "This run didn't finish." if row.get("status") == "failed" else ""
         return _plain_summary(text, limit=600)
 
     @staticmethod
@@ -533,8 +540,9 @@ class StudioStore:
         low = area.lower()
         group = "Kitchen" if "kitchen" in low or "recipe" in low else "Trainer" if "trainer" in low else "Academy" if "academy" in low else "Studio / Security" if any(x in low for x in ("studio", "build", "security", "connector")) else "Assistant"
         title = row.get("report_title") or row.get("project_name") or "Coding update"
-        summary = row.get("summary") or _plain_summary(row.get("outcome") or "", limit=600) or \
-            "Finished without a written summary."
+        summary = row.get("summary", _plain_summary(row.get("outcome") or "", limit=600))
+        if summary == "Finished without a written summary.":
+            summary = ""
         sentences = [x for x in re.split(r"(?<=[.!?])\s+", summary) if x]
         question = next((x for x in reversed(sentences) if x.endswith("?")), "")
         status, pr_state = row.get("status"), str(row.get("github_pr_state") or "")
@@ -542,7 +550,7 @@ class StudioStore:
             state, tone, rank = "Didn't finish", "warn", 1
         elif question or row.get("question"):
             state, tone, rank = "Needs your answer", "accent", 0
-        elif pr_state == "merged":
+        elif pr_state == "merged" or status == "merged":
             state, tone, rank = "Merged", "ok", 2
         elif row.get("pull_request") and pr_state != "closed":
             state, tone, rank = "Pull request open", "info", 3
@@ -558,7 +566,13 @@ class StudioStore:
         live = {"Kitchen": "/apps/recipes", "Trainer": "/apps/trainer", "Academy": "/academy", "Studio / Security": "/apps/issues/now", "Assistant": "/apps/assistant"}[group]
         if row.get("project_id") and not row.get("report_id"):
             live = f"/projects/{int(row['project_id'])}"
-        return {"group": group, "title": title, "state": state, "tone": tone, "rank": rank,
+        internal = re.search(r"\b(retry|retries|plumbing|internal|ci|refactor|maintenance|worker|queue|dependencies)\b",
+                             title, re.I)
+        milestone = re.search(r"\b(milestone|launched|released|phase \d+)\b", title + " " + summary, re.I)
+        highlight = (rank in (0, 3) or (pr and pr_state in ("open", "draft")) or
+                     (status != "failed" and bool(milestone or
+                      (summary and not internal and (group != "Studio / Security" or "can now" in summary)))))
+        return {"highlight": bool(highlight), "group": group, "title": title, "state": state, "tone": tone, "rank": rank,
                 "headline": headline, "detail": detail,
                 "runs": f"{runs} runs in the last day" if runs > 1 else "",
                 # A project run's pull request can be in the project's own repository, so link the project instead.
