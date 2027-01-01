@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS studio_research_decisions (
     owner INTEGER NOT NULL,
     build INTEGER NOT NULL,
     binding TEXT NOT NULL,
-    question_id INTEGER UNIQUE NOT NULL,
+    question_id INTEGER UNIQUE,
     dependencies TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'pending',
     PRIMARY KEY (owner, build)
@@ -42,7 +42,7 @@ class StudioAuthority:
         routes.admin(request)
         user = getattr(request.state, "current_user", None) or {}
         owner = routes._user_id()
-        if (not positive(owner) or not positive(user.get("id"))
+        if (request.method != "POST" or not positive(owner) or not positive(user.get("id"))
                 or owner != self.spec.owner or user["id"] != owner
                 or user.get("role") != "admin" or user.get("status") != "active"):
             raise PermissionError("Research decision requires the signed-in owner")
@@ -50,7 +50,8 @@ class StudioAuthority:
     def _report(self):
         spec = self.spec
         return self._conn().execute("""
-            SELECT r.status, o.after_json FROM app_feedback_reports r
+            SELECT r.status, CASE WHEN o.report_id IS NULL THEN '[]' ELSE o.after_json END AS after_json
+            FROM app_feedback_reports r
             JOIN projects p ON p.id = r.destination_project_id AND p.user_id = r.user_id
             JOIN users u ON u.id = r.user_id
             LEFT JOIN studio_report_order o ON o.report_id = r.id
@@ -74,20 +75,30 @@ class StudioAuthority:
         """Trusted provisioning only. Never infer permission from an existing question."""
         self.studio._conn()
         report = self._report()
-        if not report or report["status"] not in routes.STARTABLE or self._row():
+        if not report or report["status"] not in routes.STARTABLE:
             raise ValueError("Research job unavailable")
         dependencies = report["after_json"]
-        if dependencies is None:
-            dependencies = "[]"
+        if type(dependencies) is not str:
+            raise ValueError("Missing research prerequisites")
         after = json.loads(dependencies)
         if type(after) is not list or not all(positive(n) and n != self.spec.report for n in after):
             raise ValueError("Invalid research prerequisites")
+        _, approved, _, revoked = self.sequence.authority_snapshot(self.spec)
+        if approved or revoked:
+            raise ValueError("Research decision already made")
+        # Reserve the job before posting. An interrupted provision with no
+        # question ID needs reconciliation, never a second automatic question.
+        inserted = self._conn().execute("""
+            INSERT INTO studio_research_decisions(owner, build, binding, dependencies)
+            VALUES (?, ?, ?, ?) ON CONFLICT(owner, build) DO NOTHING
+        """, (self.spec.owner, self.spec.build, self.binding, dependencies)).rowcount
+        self.studio.db._commit()
+        if inserted != 1:
+            raise ValueError("Research job already reserved")
         question, context = self._prompt()
         saved = self.studio.ask(self.spec.report, question, [APPROVE, DECLINE], context=context)
-        self._conn().execute("""
-            INSERT INTO studio_research_decisions(owner, build, binding, question_id, dependencies)
-            VALUES (?, ?, ?, ?, ?)
-        """, (self.spec.owner, self.spec.build, self.binding, saved["id"], dependencies))
+        self._conn().execute("UPDATE studio_research_decisions SET question_id = ? WHERE binding = ?",
+                             (saved["id"], self.binding))
         self.studio.db._commit()
         return saved["id"]
 
@@ -130,7 +141,7 @@ class StudioAuthority:
                 or self._conn().execute("SELECT 1 FROM studio_questions WHERE report_id = ? AND answered_at IS NULL",
                                         (self.spec.report,)).fetchone()):
             return False
-        current = report["after_json"] if report["after_json"] is not None else "[]"
+        current = report["after_json"]
         if current != row["dependencies"]:
             return False
         return all(self._conn().execute("""
@@ -158,14 +169,18 @@ class StudioAuthority:
     def sync(self):
         """Re-evaluate after each generation read, including on recovery from a lost reply."""
         spec = self.spec
-        generation, approved, met, revoked = self.sequence.authority_snapshot(spec)
-        if revoked:
+        for _ in range(2):  # Approval and prerequisites are separate conditional writes.
+            generation, approved, met, revoked = self.sequence.authority_snapshot(spec)
+            if revoked:
+                return
+            decision = self.lookup(spec.owner, spec.device, spec.build, NAMES[0])
+            if decision and decision.revoked:
+                self.sequence.revoke(spec)
+                return
+            if decision and not approved:
+                self.sequence.record_approval(spec, generation)
+                continue
+            ready = decision is not None and decision.dependencies_met
+            if approved and met != ready:
+                self.sequence.record_dependencies(spec, generation, met=ready)
             return
-        decision = self.lookup(spec.owner, spec.device, spec.build, NAMES[0])
-        if decision and decision.revoked:
-            self.sequence.revoke(spec)
-        elif decision and not approved:
-            self.sequence.record_approval(spec, generation)
-            self.sync()
-        elif approved and met != bool(decision and decision.dependencies_met):
-            self.sequence.record_dependencies(spec, generation, met=not met)

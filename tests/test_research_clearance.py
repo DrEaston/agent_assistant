@@ -530,8 +530,10 @@ class ResearchClearance(unittest.TestCase):
         self.admin = Mock()
         self.enterContext(patch.dict(studio_routes._state, require_admin=self.admin))
         project = self.db.add_project("Fixture")
+
         def report():
             return self.db.add_app_feedback_report("Fixture", "Studio", "", "", "", "", "test", project)
+
         self.dependency = report()
         self.spec = replace(self.spec, project=project, report=report())
         self.studio = StudioStore(self.db)
@@ -569,6 +571,28 @@ class ResearchClearance(unittest.TestCase):
             self.authority.answer(self.request, self.question, APPROVE)
         self.authority.sync()
         self.assertEqual(self.bucket.generation, 1)
+        self.assertNotIn("research_accepted", self.send(self.new_check()))
+
+    def test_direct_answer_alone_and_duplicate_questions_cannot_grant_permission(self):
+        self.owner_fixture()
+        self.studio.answer(self.question, APPROVE, by="curtis")
+        with self.assertRaises(ValueError):
+            self.authority.ask()
+        self.assertEqual(len(self.studio.questions(self.spec.report)), 1)
+        self.authority.sync()
+        self.assertEqual(self.bucket.generation, 1)
+        self.assertNotIn("research_accepted", self.send(self.new_check()))
+
+    def test_other_approvals_and_deleted_dependencies_still_block_research(self):
+        self.owner_fixture()
+        self.authority.answer(self.request, self.question, APPROVE)
+        self.assertIn("research_accepted", self.send(self.new_check()))
+        self.studio.delete(self.dependency)
+        self.assertNotIn("research_accepted", self.send(self.new_check()))
+        self.studio.restore(self.dependency)
+        self.assertIn("research_accepted", self.send(self.new_check()))
+        gate = self.studio.require_approvals(self.spec.report, ["looks"])[0]
+        self.studio.answer(gate["question_id"], "No, keep the current appearance")
         self.assertNotIn("research_accepted", self.send(self.new_check()))
 
     def test_decline_cannot_be_overwritten_or_treated_as_a_build_start(self):
@@ -614,12 +638,14 @@ class ResearchClearance(unittest.TestCase):
         self.authority.answer(self.request, self.question, APPROVE)
         token = "a" * 48
         self.assertIn("research_registered", self.send(self.registration(token)))
+
         def withdraw():
             self.bucket.before_write = None
             self.bucket.lose_reply = True
             with self.assertRaises(TimeoutError):
                 self.authority.revoke(self.request)
             self.bucket.lose_reply = False
+
         self.bucket.before_write = withdraw
         self.assertNotIn("research_accepted", self.send(self.new_check(token)))
         self.assertIsNone(self.bucket.before_write)
