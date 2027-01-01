@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -83,6 +84,28 @@ class Studio249ProbeTests(unittest.TestCase):
         if self.db.conn:
             self.db.conn.close()
         self.tmp.cleanup()
+
+    def test_antigravity_idle_is_authenticated_expires_and_cannot_claim(self):
+        self.builds.set_setting(1, "antigravity_seen", time.time())
+        with mock.patch.object(chat_routes, "builds", return_value=self.builds), \
+                mock.patch.object(self.builds, "runner_claim", return_value=None) as claim, \
+                mock.patch.object(self.builds, "drain") as drain:
+            beat = chat_routes.antigravity_heartbeat
+            body = {"reason": "quota-low"}
+            self.assertEqual(401, beat(body, "wrong").status_code)
+            self.assertEqual(422, beat({"reason": "raw output"}, "secret").status_code)
+            self.assertTrue(self.builds.antigravity_alive(1))
+            self.assertEqual({"ok": True}, beat(body, "secret"))
+            self.assertFalse(self.builds.antigravity_alive(1))
+            status = self.builds.pipeline_status(1)["antigravity_idle"]
+            self.assertEqual(status["reason"], "quota-low")
+            with mock.patch("time.time", return_value=status["seen_at"] + 3600):
+                self.assertIsNone(self.builds.antigravity_idle_status(1))
+            claim.assert_not_called()
+            drain.assert_not_called()
+            self.builds.runner_work("antigravity", {})
+            self.assertTrue(self.builds.antigravity_alive(1))
+            self.assertIsNone(self.builds.antigravity_idle_status(1))
 
     def test_studio_249_runner_probe_answers_without_recording_or_handing_out_a_build(self):
         self.builds.set_codex_slots(1, 2)

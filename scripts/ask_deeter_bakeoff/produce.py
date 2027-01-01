@@ -107,7 +107,7 @@ def decide(row, role, local, stage):
     prompt = cases.request(row)
     try:
         if role == "hybrid":
-            route = sweep_hybrid.router(stage, local, CUTS, trace=trace)
+            route = sweep_hybrid.router(stage, local, CUTS, trace=trace, raw=True)
             result, model_ms = route(row)
             trace["path"] = "specialist" if result.escalated else "fast"
         elif role == "kiwi":

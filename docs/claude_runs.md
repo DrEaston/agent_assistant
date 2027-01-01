@@ -55,8 +55,9 @@ When Claude's plan is out, Codex (or any agent) can do a run by these same steps
    `"report_status"`: `done` (everything live: check the pull requests are merged and the last deploy succeeded; the
    `"status_note"` says what you checked and "reopen if ..."), `waiting` (with a `"question"`) or `in_progress`.
    If the next step needs his laptop's local repos (dieter-research, calcium-explorer, residency-study) or the Dieter
-   connector, keep the report `in_progress` and add `"execution_requirements"` (`pc_repo`, `dieter_connector`, or both):
-   the Codex worker on his PC picks it up, and it never lands on his list (Curtis, Dec 8). Don't use `needs_session`.
+   connector, keep the report `in_progress` and add `"execution_requirements"` with `pc_repo`, `needs_gpu` or `dieter_connector` as needed. Add one
+   `machine:<name>` for a specific known PC (lowercase worker hostname). Use `[]` to clear earlier requirements.
+   The Codex worker on his PC picks it up, and it never lands on his list (Curtis, Dec 8). Don't use `needs_session`.
    Only send him something he must judge, as a `"question"` with a clear action label and a link to a phone page
    (the shared Keep/Change review, `docs/laptop_work_routing_plan.md`).
    Never leave decisions only as a numbered list at the end of a plan doc:

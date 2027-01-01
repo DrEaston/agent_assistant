@@ -58,6 +58,35 @@ class CodexSlotTests(unittest.TestCase):
         self.assertIsNone(self.checkin("pc/slot-1"))
         self.assertIsNone(self.checkin("pc/slot-2"))
 
+    def test_machine_requirement_routes_by_slot_and_explains_skip(self):
+        self.two_slots_ready()
+        self.checkin("other/slot-1")
+        report = self.report(["pc_repo", "machine:pc"])
+        for bad in (["machine:unknown"], ["machine:pc", "machine:other"], ["machine:pc/slot-1"]):
+            with self.assertRaises(ValueError):
+                self.studio.set_execution_requirements(report, bad)
+        build = self.start(report)
+        self.assertFalse(self.builds.can_run(build, "claude"))
+        self.assertEqual(self.builds.preferred_provider(build, 1), "codex")
+        self.assertIsNone(self.builds.codex_checkin({"worker_id": "other/slot-1", "machine": "pc"}))
+        other = next(m for m in self.builds.codex_slots(1) if m["machine"] == "other")
+        self.assertIn("PC named pc", other["slots"][0]["idle_reason"])
+        self.assertEqual(self.checkin("pc/slot-2"), build["id"])
+        ordinary = self.start(self.report(["pc_repo"]))
+        self.assertEqual(self.checkin("other/slot-1"), ordinary["id"])
+
+    def test_backup_step_is_pinned_only_once(self):
+        self.studio.report(504)
+        self.db.connect().execute(
+            "INSERT INTO app_feedback_reports(id,title,raw_feedback,user_id,status) "
+            "VALUES(504,'Antigravity on Bertha','Synthetic',1,'in_progress')")
+        self.studio.set_execution_requirements(504, ["pc_repo"])
+        for expected in (["machine:bertha", "pc_repo"], ["pc_repo"]):
+            self.db._schema_ready.discard("dieter_chat_builds")  # simulate another startup
+            Builds(self.db, self.chats)._conn()
+            self.assertEqual(self.studio.report(504)["execution_requirements"], expected)
+            self.studio.set_execution_requirements(504, ["pc_repo"])
+
     def test_split_capabilities_warn_even_after_build_leaves_recent_five(self):
         gpu = {"worker_id": "compute", "gpu": True}
         tools = {"worker_id": "tools", "dieter_connector": True}

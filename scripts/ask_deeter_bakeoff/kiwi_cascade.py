@@ -51,8 +51,8 @@ def load_specialist(opts, folder):
     return qlora.Adapter(model.eval(), tokenizer)
 
 
-def cascade(stage, specialist, cuts, cache=None):
-    route = hybrid.router(stage, specialist, cuts, cache)
+def cascade(stage, specialist, cuts, cache=None, *, raw=False):
+    route = hybrid.router(stage, specialist, cuts, cache, raw=raw)
 
     def predict(row):
         # A policy clarification is final, even though FastStage scores it zero.
@@ -64,13 +64,13 @@ def cascade(stage, specialist, cuts, cache=None):
     return predict
 
 
-def calibrate(dev, specialist, catalog=cases.TOOLS):
+def calibrate(dev, specialist, catalog=cases.TOOLS, *, raw=False):
     stage = hybrid.FastStage(catalog)
     cache = {}
     grid = product((.45, .55, .65, .75), (.05, .10, .15, .20, .25), (.5, .7, .9))
 
     def quality(cuts):
-        return hybrid.quality(hybrid.evaluate(dev, cascade(stage, specialist, cuts, cache)))
+        return hybrid.quality(hybrid.evaluate(dev, cascade(stage, specialist, cuts, cache, raw=raw)))
 
     return max(grid, key=quality)
 
@@ -85,12 +85,13 @@ def main(argv=None):
     splits = cases.frozen_splits(opts.cases)
     folder = latest_adapter(out.parent.parent, opts.base, splits)
     specialist = load_specialist(opts, folder)
-    cuts = calibrate(splits["dev"], specialist, hybrid.catalog_for("dev", splits))
+    # Keep the original recipe's raw proposal metrics comparable with prior sweeps.
+    cuts = calibrate(splits["dev"], specialist, hybrid.catalog_for("dev", splits), raw=True)
     # No calibration cache on the timed pass, even for dev.
     card = {}
     for split in ("dev", "blind", "unseen"):
         stage = hybrid.FastStage(hybrid.catalog_for(split, splits))
-        card[split] = hybrid.evaluate(splits[split], cascade(stage, specialist, cuts))
+        card[split] = hybrid.evaluate(splits[split], cascade(stage, specialist, cuts, raw=True))
     write_json(out / "champion.json", dict(checkpoint=folder.name, sweep=folder.parent.parent.name,
                                            thresholds=cuts))
     hybrid.save_card(out, splits, card)

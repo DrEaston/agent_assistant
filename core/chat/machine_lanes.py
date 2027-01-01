@@ -9,6 +9,7 @@ are listed as unmapped and never counted. Ask and GPU Research check-ins are not
 
 import json
 import os
+import re
 import time
 
 PLANNED, DISABLED, OFFLINE, STANDBY, BLOCKED, READY, BUSY = (
@@ -40,6 +41,26 @@ def assignments(raw=None):
     if out["primary"] and out["primary"] == out["laptop"]:
         out["primary"] = out["laptop"] = ""  # a conflicting assignment is never trusted
     return out
+
+
+def validated_requirements(conn, requirements, invalid):
+    """A PC may be offline. Accept configured hosts and previously registered workers."""
+    tokens = sorted(set(requirements or ()))
+    extra = set(tokens) - {"pc_repo", "dieter_connector", "needs_gpu"}
+    if not extra:
+        return tokens
+    if len(extra) == 1:
+        match = re.fullmatch(r"machine:([a-z0-9_-][a-z0-9_.-]{0,99})", extra.pop())
+        if match and match[1] != "legacy":
+            host = match[1]
+            roles = assignments()
+            if host in (roles["primary"].lower(), roles["laptop"].lower()):
+                return tokens
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dieter_codex_workers'").fetchone():
+                if conn.execute("SELECT 1 FROM dieter_codex_workers WHERE lower(machine_id)=? LIMIT 1",
+                                (host,)).fetchone():
+                    return tokens
+    raise invalid("Use pc_repo, dieter_connector, needs_gpu and at most one machine:<known PC>.")
 
 
 def setting_permit(builds, user_id, now):

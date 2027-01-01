@@ -127,13 +127,26 @@ class FastStage:
         if (not row.get("allowed", True) or models.WRITE.search(prompt) or
                 models.AMBIGUOUS.search(prompt) or not cases.valid(top, args, self.catalog)):
             return models.ask(), 0., 0.
-        return models.Result(rank[:3], args), scores[top], scores[top]-scores[rank[1]]
+        second = scores[rank[1]] if len(rank) > 1 else 0.
+        return models.Result(rank[:3], args), scores[top], scores[top] - second
 
 
-def router(stage, local, cuts, cache=None, *, trace=None):
+def checked_result(result, row, catalog):
+    """Validate the final proposal, including cached and fast predictions, without labels."""
+    tool = result.ranked[0] if result.ranked else None
+    if (row.get("allowed", True) is not True or result.invalid or result.proposed
+            or not cases.valid(tool, result.args, catalog)
+            or models.WRITE.search(tool.replace("_", " "))):
+        # A rejected raw proposal isn't an emitted call. Retain its actual handoff cost.
+        return replace(models.ask(), escalated=result.escalated)
+    return result
+
+
+def router(stage, local, cuts, cache=None, *, trace=None, raw=False):
+    """Raw measurements are reserved for the original benchmarks and proposal replay."""
     cosine, margin, clarify = cuts
 
-    def route(row):
+    def predict(row):
         key = cases.request(row)
         if cache is not None and ("fast", key) in cache:
             fast = cache["fast", key]
@@ -159,10 +172,19 @@ def router(stage, local, cuts, cache=None, *, trace=None):
                 cache[key] = result, confidence, elapsed
         if trace is not None:
             trace.update(confidence=confidence)
-        if not result.invalid and confidence < clarify:
+        if not raw and (type(confidence) not in (float, int) or not 0 <= confidence <= 1):
+            result = models.ask()
+        elif not result.invalid and confidence < clarify:
             result = models.ask()
         return replace(result, escalated=True), elapsed
-    return route
+
+    def checked(row):
+        if row.get("allowed", True) is not True or models.WRITE.search(row["prompt"]):
+            return models.ask(), None
+        result, elapsed = predict(row)
+        return checked_result(result, row, stage.catalog), elapsed
+
+    return predict if raw else checked
 
 
 def main(argv=None):
@@ -191,13 +213,13 @@ def main(argv=None):
         stage = FastStage(catalog_for("dev", splits), encoder)
         cache = {}
         for cuts in grid:
-            metrics = evaluate(splits["dev"], router(stage, local, cuts, cache))
+            metrics = evaluate(splits["dev"], router(stage, local, cuts, cache, raw=True))
             trials.append(dict(backend=name, cuts=cuts, dev=metrics))
     best = max(trials, key=lambda t: quality(t["dev"]))
     card = {}
     for split in ("dev", "blind", "unseen"):
         stage = FastStage(catalog_for(split, splits), encoders[best["backend"]])
-        card[split] = evaluate(splits[split], router(stage, local, best["cuts"]))
+        card[split] = evaluate(splits[split], router(stage, local, best["cuts"], raw=True))
     write_json(out / "trials.json", trials)
     write_json(out / "champion.json", dict(backend=best["backend"], thresholds=best["cuts"],
                                           split_id=fingerprint(splits), online=bool(local)))

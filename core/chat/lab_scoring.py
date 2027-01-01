@@ -1,7 +1,7 @@
 """Numeric Lab exports and conservative comparisons within a campaign."""
 import math
 
-from .lab_recipes import HELDOUT, HELDOUT_ADAPT, RECIPES, RULES
+from .lab_recipes import HELDOUT, HELDOUT_ADAPT, RECIPES, RULES, UNSEEN_GUARD
 
 HELDOUT_METHODS = ("SUPPORT", "Mean4", "Median4")
 ADAPT_ARMS = ("ZeroShotAnscombe", "SelfSupTarget", "P4Finetune")
@@ -23,7 +23,7 @@ SUPPORT_DEEP = tuple(f"k{k}-{loss}-SUPPORT" for k in (2, 3) for loss in ("anscom
 ABLATION = ("text_tfidf", "text_bm25_char", "trained_fast_router", "cascade_10", "cascade_20", "kiwi_only", "kiwi_topk")
 SECTIONS = {"baseline", "a", "b", "dev", "blind", "unseen", "Raw", "Mean4", "Median4",
             *CALIBRATION_ROWS, *TRAINED, *CONTEXT, *LOSS, *SUPPORT_DEEP, *ABLATION, *HELDOUT_ROWS,
-            *ADAPT_ROWS, *RECIPES["ask_semantic_router"]["models"]}
+            *ADAPT_ROWS, *RECIPES["ask_semantic_router"]["models"], *RECIPES[UNSEEN_GUARD]["models"]}
 METRICS = set("""first top3 args ask-P ask-R escalate invalid p50-ms p95-ms clarify_precision clarify_recall
     unwanted_write_rate unwanted_read_rate escalation_rate cases server_calls pair_accuracy p50_ms p95_ms
     server_p50_ms server_p95_ms mse psnr dff_snr_gain quiet_snr_gain abs_peak_shift amplitude_ratio trace_correlation
@@ -64,6 +64,8 @@ def clean_scorecard(card, rid=None):
                    if key in METRICS and type(v) in (int, float) and abs(v) < 1e100 and math.isfinite(v)}
             if row:
                 result[name] = row
+    if rid == UNSEEN_GUARD:
+        return {name: result[name] for name in allowed if name in result}
     if rid in HELDOUT_GROUPS:
         width = len(HELDOUT_GROUPS[rid])
         if set(result) not in (set(allowed[:2 * width]), set(allowed)):
