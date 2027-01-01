@@ -1,5 +1,8 @@
 """No real account, credentials or research files."""
 import hashlib
+import io
+import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -59,6 +62,104 @@ class Backup(TestCase):
         (out / "SUPPORT.tmp").write_bytes(b"private")
         (self.root / "epochs.log").write_text("private\nSUPPORT epoch 1/2 loss 0.1\n")
         self.drive = FakeDrive()
+
+    def test_folder_cli_and_verified_recovery(self):
+        state = self.parent / "Dieter" / "lab-state"
+        folder = self.parent / "My Drive"
+        folder.mkdir()
+        with patch.dict(os.environ, LOCALAPPDATA=str(self.parent)), patch("builtins.print") as output, \
+                patch.dict("sys.modules", {"googleapiclient": None, "google_auth_oauthlib": None}):
+            with patch("sys.argv", ["lab_backup", "connect-folder"]), \
+                    patch.object(backup, "choose_client", return_value=folder), patch("builtins.input", return_value="no"):
+                backup.main()
+            self.assertFalse((state / "drive.json").exists())
+            with patch("sys.argv", ["lab_backup", "connect-folder", str(folder)]), \
+                    patch("builtins.input", return_value="ENABLE"):
+                backup.main()
+                with self.assertRaises(SystemExit):
+                    backup.main()
+            with patch("sys.argv", ["lab_backup", "check"]):
+                backup.main()
+            self.assertIn("bytes available", output.call_args.args[0])
+            self.assertEqual(json.loads((state / "drive.json").read_text()),
+                             dict(enabled=True, mode="folder", folder=str(folder)))
+            self.assertFalse((state / "drive-credentials.json").exists())
+            root = self.root.rename(state / self.root.name)
+            notice = state / "backup-status" / (self.manifest["run"] + ".json")
+            with patch.object(backup.shutil, "disk_usage", return_value=Mock(free=1)):
+                with self.assertRaises(backup.Pause) as stopped:
+                    backup.archive(root, self.manifest, backup.authorized(state))
+                self.assertEqual(stopped.exception.status, "space")
+                self.assertGreater(stopped.exception.shortfall, 0)
+                self.assertFalse(list(folder.iterdir()))
+            backup.reconcile(state)
+            self.assertEqual(json.loads(notice.read_text()), backup.backup_event(self.manifest, "verified"))
+            self.assertTrue((root / "restore-check.json").exists())
+            key = backup.prefix("calcium", self.manifest["run"])
+            manifest = json.loads((folder / (key + "manifest.json")).read_text())
+            name = "out-SUPPORT.pt"
+            saved = folder / (key + name)
+            self.assertEqual(manifest["files"][name]["sha256"], backup.digest(saved))
+            dest = self.parent / "fresh"
+            with patch("sys.argv", ["lab_backup", "restore", "calcium", self.manifest["run"], name, str(dest)]):
+                backup.main()
+            self.assertEqual((dest / name).read_bytes(), b"synthetic weights")
+            saved.write_bytes(b"damaged")
+            backup.reconcile(state)
+            self.assertEqual(json.loads(notice.read_text()), backup.backup_event(self.manifest, "corrupt"))
+            with self.assertRaises(backup.Pause):
+                backup.restore(backup.authorized(state), "calcium", self.manifest["run"], name, self.parent / "bad")
+            self.assertEqual(saved.read_bytes(), b"damaged")
+
+    def test_folder_boundaries_and_conflicts(self):
+        folder = self.parent / "copies"
+        folder.mkdir()
+        (folder / ".git").mkdir()
+        for path in (folder, self.root, self.root / "out", self.parent / "absent"):
+            with self.assertRaises(backup.Pause):
+                backup.FolderDrive(path, self.root)
+        (folder / ".git").rmdir()
+        drive = backup.FolderDrive(folder, self.root)
+        for name in ("..", ".", "../secret", "a/b", "a\\b", "C:secret", "bad?", "NUL"):
+            with self.assertRaises(backup.Pause):
+                drive.find(name)
+            with self.assertRaises(backup.Pause):
+                drive.download(name, io.BytesIO())
+        self.assertIsNone(drive.find("copy"))
+        obj = drive.reserve()
+        (folder / "copy").write_bytes(b"existing")
+        with self.assertRaises(backup.Pause):
+            drive.put("copy", self.model, obj)
+        self.assertEqual((folder / "copy").read_bytes(), b"existing")
+        with patch.object(backup.shutil, "copyfileobj", side_effect=lambda src, dst: dst.write(b"bad")):
+            self.assertIsNone(drive.find("new"))
+            with self.assertRaises(backup.Pause):
+                drive.put("new", self.model, drive.reserve())
+        self.assertEqual(list(folder.iterdir()), [folder / "copy"])
+
+    def test_folder_rejects_links(self):
+        folder = self.parent / "copies"
+        folder.mkdir()
+        link = self.parent / "alias"
+        try:
+            link.symlink_to(folder, target_is_directory=True)
+        except OSError:
+            if os.name != "nt":
+                raise
+            import _winapi
+            _winapi.CreateJunction(str(folder), str(link))
+        (folder / "nested").mkdir()
+        with self.assertRaises(backup.Pause):
+            backup.FolderDrive(link / "nested", self.root)
+        try:
+            (folder / "copy").symlink_to(self.model)
+        except OSError:
+            (folder / "copy").hardlink_to(self.model)
+        drive = backup.FolderDrive(folder, self.root)
+        with self.assertRaises(backup.Pause):
+            drive.find("copy")
+        with self.assertRaises(backup.Pause):
+            drive.download("copy", io.BytesIO())
 
     def test_retry_and_restore(self):
         self.drive.interrupt = True

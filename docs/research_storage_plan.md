@@ -186,16 +186,35 @@ and queued work for reconciliation.
 ## Workstation recovery procedure
 
 Only the workstation companion can transfer files. Website deployment, notebook
-reads and numeric sync do not authorize Drive access. The signed-in workstation
-user needs an existing desktop OAuth client with the Drive API available and
+reads and numeric sync do not authorize Drive access. Choose one option below.
+
+### Use Drive for Desktop without an OAuth file
+
+When Lab is idle, click **Update Lab**. Once the companion restarts, open
+PowerShell and run
+
+```powershell
+Set-Location -LiteralPath "$env:USERPROFILE\Deeter\companion\lab-v2"
+python -m scripts.lab_backup connect-folder
+python -m scripts.lab_backup check
+```
+
+Choose an existing, dedicated private folder in My Drive outside Git and Lab
+state, or pass its quoted path after `connect-folder`. Check the signed-in
+account, sharing and free space before typing `ENABLE`. No Google Python
+packages are needed. The path stays in local `drive.json`. **Verified** means
+Lab restored from the mounted folder. Check Drive for Desktop separately
+for completed cloud sync and check sharing in Drive.
+
+### Connect Google Drive on Bertha with OAuth
+
+This option needs an existing desktop OAuth client with the Drive API available and
 the optional Python packages `google-api-python-client` and
 `google-auth-oauthlib` in the companion environment. Keep all authorization
 files in the private user profile, outside Git. Never send them to Studio.
 
-### Connect Google Drive on Bertha
-
 1. Have the original JSON file for an existing [Google Desktop app](https://developers.google.com/identity/protocols/oauth2/native-app)
-   ready in a private folder outside Git. If you don't have it, leave backups off.
+   ready in a private folder outside Git.
    Never paste the file or a sign-in code into chat.
 2. When Lab is idle, click **Update Lab** in the workers window. Wait for
    **Lab updated. Companion started.** Open PowerShell and run these lines
