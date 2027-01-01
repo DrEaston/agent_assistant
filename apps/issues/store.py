@@ -17,6 +17,8 @@ import re
 import time
 from datetime import datetime, timedelta
 
+from .project_access import ProjectWorkspace
+
 STATUSES = ("open", "in_progress", "needs_session", "waiting", "watching", "ready_for_review", "done")
 STATUS_LABELS = {
     "open": "New",
@@ -250,6 +252,10 @@ def _plain_summary(text, limit=220):
 class StudioStore:
     def __init__(self, db):
         self.db, self._ready = db, False
+
+    def project_workspace(self, project_id, share_id):
+        """Shared copies have a separate store and never enter the report queue."""
+        return ProjectWorkspace(self.db, project_id, share_id)
 
     def _conn(self):
         """The connection, with Studio's own tables made on first use (after the live database is restored)."""
