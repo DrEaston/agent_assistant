@@ -6,9 +6,11 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
+import stat
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import threading
 import time
+from contextlib import contextmanager
 
 from core.chat import lab_trials as trials
 from scripts.calcium_bakeoff.clip import FILENAME as CLIP
@@ -208,6 +210,7 @@ class FolderDrive:
     def __init__(self, root, state):
         self.root = Path(root).absolute()
         self.state = state.resolve()
+        self.checkpoint = "destination"
         self._check_root()
 
     def _check_root(self):
@@ -232,22 +235,63 @@ class FolderDrive:
         self._check_root()
         return self.root / name
 
+    @contextmanager
+    def _open(self, path):
+        # A mounted directory listing can lag behind a closed write. Check the
+        # actual open file, keeping the link checks on both sides of the open.
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or not unlinked(path) or info.st_nlink > 1:
+            raise Pause("unsafe")
+        with path.open("rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise Pause("unsafe")
+            yield stream, info.st_size
+
+    def _inspect(self, path, name):
+        with self._open(path) as (stream, size):
+            return dict(id=name, size=size,
+                        sha256Checksum=hashlib.file_digest(stream, "sha256").hexdigest())
+
     def find(self, name):
+        self.checkpoint = "existing copy"
         path = self._path(name)
         try:
-            path.lstat()
+            return self._inspect(path, name)
         except FileNotFoundError:
             # archive reserves immediately after a miss, before writing its manifest.
             self._missing = name
             return None
-        if not regular(path):
-            raise Pause("unsafe")
-        return dict(id=name, size=path.stat().st_size, sha256Checksum=digest(path))
+
+    def _verify_write(self, path, expected, stage):
+        # Retry only our own just-written file. Never rewrite a mismatch or
+        # weaken the checks on an existing backup.
+        delays = (0, .1, .4, 1, 2)
+        for attempt, delay in enumerate(delays):
+            if delay:
+                time.sleep(delay)
+            self._check_root()
+            self.checkpoint = stage + " file safety"
+            try:
+                actual = self._inspect(path, expected["id"])
+            except (FileNotFoundError, PermissionError):
+                self.checkpoint = stage + " visibility"
+                if attempt == len(delays) - 1:
+                    raise
+                continue
+            if actual == expected:
+                return actual
+            if actual["size"] != expected["size"]:
+                self.checkpoint = stage + " size"
+            else:
+                self.checkpoint = stage + " checksum"
+        raise Pause("corrupt")
 
     def reserve(self):
         return self._missing
 
     def put(self, name, path, object_id):
+        self.checkpoint = "write temporary copy"
         target = self._path(name)
         if object_id != name:
             raise Pause("conflict")
@@ -257,28 +301,26 @@ class FolderDrive:
         try:
             with temp, path.open("rb") as source:
                 shutil.copyfileobj(source, temp)
-            if (not regular(staged) or staged.stat().st_size != expected["size"]
-                    or digest(staged) != expected["sha256Checksum"]):
-                raise Pause("corrupt")
+            self._verify_write(staged, expected, "temporary copy")
             self._check_root()
+            self.checkpoint = "publish copy"
             try:
                 # Windows rename and POSIX link both fail if another writer won.
                 if os.name == "nt":
                     staged.rename(target)
                 else:
                     os.link(staged, target)
+                    staged.unlink()
             except FileExistsError:
                 if self.find(name) != expected:
                     raise Pause("conflict")
-            return expected
+            return self._verify_write(target, expected, "published copy")
         finally:
             staged.unlink(missing_ok=True)
 
     def download(self, object_id, stream):
-        path = self._path(object_id)
-        if not regular(path):
-            raise Pause("unsafe")
-        with path.open("rb") as source:
+        self.checkpoint = "sample restore"
+        with self._open(self._path(object_id)) as (source, _):
             shutil.copyfileobj(source, stream)
 
 
@@ -422,6 +464,8 @@ def reconcile(state):
                 if not (state / "drive.json").exists():
                     raise Pause("authorization")
                 drive = drive or authorized(state)
+                if isinstance(drive, FolderDrive):
+                    drive.checkpoint = "prepare backup"
                 archive(path.parent, manifest, drive)
             except Pause as exc:
                 status, shortfall = exc.status, exc.shortfall
@@ -433,6 +477,10 @@ def reconcile(state):
             current = notice if notice.exists() else notice.with_suffix(".sent")
             if not current.exists() or json.loads(current.read_text()) != event:
                 write_json(notice, event)
+            if isinstance(drive, FolderDrive):
+                # Local only. The companion transmits only the validated event above.
+                write_json(notice.with_suffix(".check"), dict(
+                    status=status, step="restored" if status == "verified" else drive.checkpoint))
         except (OSError, ValueError, KeyError, TypeError):
             continue
 
@@ -561,6 +609,11 @@ def main():
         drive = authorized(state)
         label = "Folder checked" if isinstance(drive, FolderDrive) else "Private account checked"
         print(f"{label}. {drive.available():,} bytes available.")
+        if isinstance(drive, FolderDrive):
+            for path in sorted((state / "backup-status").glob("*.check")):
+                if RUN.fullmatch(path.stem) and regular(path):
+                    check = json.loads(path.read_text())
+                    print(f"{path.stem}  {trials.BACKUP[check['status']]}  ({check['step']})")
     else:
         restore(authorized(state), args.track, args.run, args.name, args.destination)
         print("Restored and verified.")
