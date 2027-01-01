@@ -7,11 +7,14 @@
     <h1>{{ greeting }}{% if first_name %}, {{ first_name }}{% endif %}</h1>
   </div>
 
+  {% if social_access %}
+  <nav class="tabs" aria-label="Sections"><a href="/" aria-current="page">Today</a><a href="/morning">Morning</a></nav>
+  {% endif %}
   <section class="glance-strip num" aria-label="At a glance">
     <span class="glance-label">At a glance</span>
     <a class="glance-pill" href="/notifications"><strong>{{ for_you|length }}</strong> for you</a>
     <a class="glance-pill" href="/apps/trainer"><strong>{% if training and training.lines %}{{ training.lines|length }}{% elif workout %}1{% else %}0{% endif %}</strong> training</a>
-    <a class="glance-pill" href="/apps/issues/now"><strong>Live</strong> Studio</a>
+    {% if social_access %}<a class="glance-pill" href="/apps/issues/now"><strong>Live</strong> Studio</a>{% endif %}
   </section>
 
   {% if personal.projects %}
@@ -34,7 +37,7 @@
   {% endif %}
   {% if morning %}
   <section aria-label="Morning review">
-    <a class="card list-row" href="/apps/issues/morning"><span class="grow"><span class="kicker">Morning review ready</span><span class="title">{{ morning.changes }} overnight change{{ "s" if morning.changes != 1 }}{% if morning.decisions %} · {{ morning.decisions }} decision{{ "s" if morning.decisions != 1 }}{% endif %}</span></span><span class="chev" aria-hidden="true">›</span></a>
+    <a class="card list-row" href="/apps/issues/morning"><span class="grow"><span class="kicker">Morning review ready</span><span class="title">{{ morning.changes }} overnight change{{ "s" if morning.changes != 1 }}{% if morning.lab_runs %} &middot; {{ morning.lab_runs }} Lab run{{ "s" if morning.lab_runs != 1 }}{% endif %}{% if morning.decisions %} · {{ morning.decisions }} decision{{ "s" if morning.decisions != 1 }}{% endif %}</span></span><span class="chev" aria-hidden="true">›</span></a>
   </section>
   {% endif %}
 
