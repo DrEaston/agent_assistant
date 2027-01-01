@@ -328,3 +328,27 @@ This fixture does not coordinate multiple cloud instances. Production still
 needs authoritative shared storage, authenticated claim registration,
 stage transitions and reconciliation with the local journal before any
 retry. No production lookup or dispatcher is configured.
+
+### Registering a pending claim over the paired channel
+
+In the simulation, a trusted decision can explicitly allow registration
+and leave its reservation reference empty. Pass `ClaimRegistration(journal,
+spec)` as the clearance argument to the existing companion wait call after
+the journal commits a claim. Another app using the same journal can register
+its approved directive this way. No separate polling loop is needed.
+
+The paired device sends a hash of the local reservation token alongside
+the scope fingerprint. Studio verifies the current directive, stage, owner,
+device, approval and dependencies under the reservation lock and records
+the hash with the scope. The journal keeps the token. Only the same pending
+claim can repeat registration after a lost reply or restart. A competing
+claim, revocation or existing commitment prevents registration.
+
+The companion checks the acknowledgement against the same pending local
+claim within 15 seconds. It cannot use the acknowledgement for admission.
+A separate `ClearanceCheck` with the local token must still pass the current
+checks and commit once before the journal can begin a simulated launch.
+If the local claim disappears after registration, leave the server record
+blocked for reconciliation. Shared storage across instances, authoritative
+decisions and stage transitions, reconciliation, GPU coverage and live
+dispatch remain unconnected.

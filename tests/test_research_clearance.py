@@ -12,8 +12,10 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from apps.issues.research_clearance import ClearanceCheck, Decision, Reservations, answer, reservation_ref
-from apps.issues.research_jobs import Checkout, Directive, Journal, Sample
+from apps.issues.research_clearance import (
+    ClaimRegistration, ClearanceCheck, Decision, Reservations, answer, reservation_ref,
+)
+from apps.issues.research_jobs import Checkout, Directive, Journal, Sample, STAGES
 from core.chat import routes
 
 
@@ -255,15 +257,19 @@ class ResearchClearance(unittest.TestCase):
         self.poll()
         self.assertIsNone(self.grant(token))
 
-    def test_reserve_then_reauthorize_the_exact_launch_outside_local_transaction(self):
-        store = self.durable()
-        args = self.spec, self.spec.worker, self.spec.revision
-        journal = Journal(":memory:", binding=lambda: (1, "paired", "paired"), clearance=None,
+    def journal(self, path=":memory:"):
+        journal = Journal(path, binding=lambda: (1, "paired", "paired"), clearance=None,
                           clock=lambda: self.now, measure=lambda *_: Sample(self.now, 50, 100, None, None),
                           inspect_checkout=lambda *_: Checkout(self.spec.revision, True, "prepare", b"fixture", b"fixture"),
                           inspect_process=None, inspect_artifact=None)
         self.addCleanup(journal.db.close)
         journal.register(self.spec, authorized=self.spec)
+        return journal
+
+    def test_reserve_then_reauthorize_the_exact_launch_outside_local_transaction(self):
+        store = self.durable()
+        args = self.spec, self.spec.worker, self.spec.revision
+        journal = self.journal()
 
         def decide(*_):
             self.assertFalse(journal.db.in_transaction)
@@ -292,3 +298,138 @@ class ResearchClearance(unittest.TestCase):
             self.assertEqual(launch is None, revoked)
         self.assertEqual(launch.inputs.source, b"fixture")
         self.assertIsNone(journal.begin_launch(*args, reservation))
+
+    def test_paired_registration_recovers_lost_reply_and_commits_once_across_restart(self):
+        self.durable()
+        local = self.path.with_name("local.sqlite")
+        journal = self.journal(local)
+        args = self.spec, self.spec.worker, self.spec.revision
+
+        def decide(*_):
+            self.assertFalse(journal.db.in_transaction)
+            return replace(self.current, allow_registration=True)
+
+        self.lookup.side_effect = decide
+        self.poll()
+        with self.check.admission() as read:
+            journal.clearance = read
+            token = journal.claim(*args)[1]
+        self.check = ClaimRegistration(journal, self.spec, clock=lambda: self.now)
+
+        def lose_reply(*a, **kw):
+            reply = self.wait(*a, **kw)
+            request = a[3]["research_check"]
+            self.assertEqual(set(request), {"nonce", "build", "scope", "register"})
+            self.assertEqual(reply["research_registered"], request["nonce"])
+            self.assertNotIn("research_accepted", reply)
+            for private in (token, self.spec.device, self.spec.revision, self.spec.source_digest):
+                self.assertNotIn(private, str((request, reply)))
+            raise TimeoutError
+
+        self.post.side_effect = lose_reply
+        with self.assertRaises(TimeoutError):
+            self.poll()
+        self.assertFalse(self.check.registered)
+        self.assertEqual(journal.summary(7)["state"], "reserved")
+        journal.db.close()
+        journal = self.journal(local)
+        self.post.side_effect = self.wait
+        with patch.object(routes, "_research_decision", Reservations(self.path, self.lookup)):
+            registration = ClaimRegistration(journal, self.spec, clock=lambda: self.now)
+            self.check = registration
+            self.poll()
+            self.assertTrue(registration.registered)
+            self.check = self.new_check(token)
+            self.poll()
+            with self.check.admission() as read:
+                journal.clearance = read
+                self.assertIsNotNone(journal.begin_launch(*args, token))
+            self.poll()
+            self.assertIsNone(self.grant(token))
+            self.check = registration
+            self.poll()
+            self.assertNotIn("research_check", self.post.call_args.args[3])
+            self.assertFalse(registration.registered)
+
+    def registration(self, token):
+        journal = Mock()
+        journal.pending_reservation.return_value = STAGES[0], token, ""
+        return ClaimRegistration(journal, self.spec, clock=lambda: self.now)
+
+    def test_registration_needs_explicit_current_authority_and_exact_scope(self):
+        token = "a" * 48
+        request = self.registration(token).request()
+        allowed = replace(self.current, allow_registration=True)
+        self.lookup.return_value = allowed
+        self.assertFalse(answer(1, "paired", self.pin, self.lookup, request))
+        store = self.durable()
+
+        def register(body=request):
+            return answer(1, "paired", self.pin, store, body)
+
+        for value in ("", None, [], token, "0" * 65):
+            self.assertFalse(register(dict(request, register=value)))
+        self.lookup.assert_not_called()
+        for change in ({"approved": False}, {"revoked": True}, {"dependencies_met": False},
+                       {"allow_registration": 1}, {"allow_registration": False}, {"stage": "train"},
+                       {"directive": replace(self.spec, project=9)}, {"reservation_ref": "a" * 64}):
+            self.lookup.return_value = replace(allowed, **change)
+            self.assertFalse(register())
+        self.lookup.return_value = allowed
+        self.assertFalse(register(dict(request, register="f" * 64)))
+        self.assertFalse(answer(2, "paired", self.pin, store, request))
+        self.pin.side_effect = ["paired", None]
+        self.assertFalse(register())
+        self.pin.side_effect = None
+        self.assertTrue(answer(1, "paired", self.pin, store, self.new_check().request()))
+        self.assertEqual(register(), {"research_registered": request["nonce"]})
+        self.assertFalse(register(self.registration("b" * 48).request()))
+        self.assertFalse(answer(1, "paired", self.pin, store, self.new_check().request()))
+        self.assertFalse(answer(1, "paired", self.pin, store, self.new_check("b" * 48).request()))
+        for change in ({"allow_registration": False}, {"revoked": True}, {"dependencies_met": False}):
+            self.lookup.return_value = replace(allowed, **change)
+            self.assertFalse(answer(1, "paired", self.pin, store, self.new_check(token).request()))
+        changed = replace(self.spec, reserve_ram=8)
+        self.lookup.return_value = replace(allowed, directive=changed)
+        self.assertFalse(answer(1, "paired", self.pin, store, ClearanceCheck(changed, "prepare", token).request()))
+        self.lookup.return_value = allowed
+        self.assertTrue(answer(1, "paired", self.pin, store, self.new_check(token).request()))
+        self.assertFalse(register())
+
+    def test_registration_ack_is_separate_fresh_and_bound_to_pending_claim(self):
+        self.check = self.registration("a" * 48)
+        self.post.side_effect = lambda *a, **kw: {
+            "job": None, "research_accepted": a[3]["research_check"]["nonce"]}
+        self.poll()
+        self.assertFalse(self.check.registered)
+        request = self.check.request()
+        self.now += 15
+        self.check.receive(request["nonce"])
+        self.assertFalse(self.check.registered)
+        request = self.check.request()
+        self.check._journal.pending_reservation.return_value = None
+        self.check.receive(request["nonce"])
+        self.assertFalse(self.check.registered)
+        self.check._journal.pending_reservation.side_effect = OSError
+        self.post.side_effect = self.wait
+        self.poll()
+        self.assertNotIn("research_check", self.post.call_args.args[3])
+
+    def test_competing_registrations_cannot_replace_a_claim_or_undo_revocation(self):
+        first = self.durable()
+        second = Reservations(self.path, self.lookup)
+        self.lookup.return_value = replace(self.current, allow_registration=True)
+        gate = Barrier(2, timeout=5)
+
+        def register(store, token):
+            request = self.registration(token).request()
+            gate.wait()
+            return bool(answer(1, "paired", self.pin, store, request))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(register, store, token * 48) for store, token in ((first, "a"), (second, "b"))]
+            self.assertEqual(sum(task.result() for task in attempts), 1)
+        self.assertFalse(first.revoke(self.spec, "prepare"))
+        for token in ("a" * 48, "b" * 48):
+            self.assertFalse(answer(1, "paired", self.pin, second, self.registration(token).request()))
+            self.assertFalse(answer(1, "paired", self.pin, second, self.new_check(token).request()))
