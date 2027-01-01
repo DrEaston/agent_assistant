@@ -31,14 +31,14 @@ _templates = ui.templates(Path(__file__).parent / "templates")
 _state = {"store": None, "reviews": None, "db": None, "require_admin": None, "summarize": None, "areas": ()}
 
 
-def configure(db, require_admin, summarize=None, areas=()):
+def configure(db, require_admin, summarize=None, areas=(), day_ahead=None):
     """require_admin(request) raises unless the user is an admin.
     summarize(text, page_url, page_title) -> {"title", "area"} drafts a title (falls back to the first line)."""
     from core.chat import builds
     builds.on_github_merges = reconcile_merges
     store = StudioStore(db)
     _state.update(store=store, reviews=ReviewStore(db), db=db, require_admin=require_admin,
-                  summarize=summarize, areas=tuple(areas))
+                  summarize=summarize, areas=tuple(areas), day_ahead=day_ahead)
 
 
 def startup():
@@ -189,10 +189,18 @@ def studio_development(request: Request, project: int = 0, report: int = 0):
     return RedirectResponse(target, status_code=303)
 
 
+@router.get("/morning")
 @router.get(BASE + "/morning")
 def studio_morning(request: Request):
     admin(request)
-    return render("studio_morning.html", request, morning=store().morning_review(_user_id()))
+    day_ahead = _state.get("day_ahead")
+    day = day_ahead() if day_ahead else {}
+    morning = store().morning_review(_user_id())
+    if day.get("learning"):
+        lesson = day["learning"][0]
+        morning["learn"] = [dict(title=lesson["title"], url=lesson["url"], ready=True,
+                                 detail=f"{lesson['campaign']} / Mastery {lesson['mastery']}/{lesson['target']}")]
+    return render("studio_morning.html", request, morning=morning, day=day)
 
 
 @router.post(BASE + "/morning/checked")

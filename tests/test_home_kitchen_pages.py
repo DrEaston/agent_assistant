@@ -190,7 +190,7 @@ class PageRenderTests(unittest.TestCase):
         self.assertEqual(result["projects"], [{"project": "Work", "title": "Decide", "url": "/projects/4/actions/6"}])
 
     def test_today_explains_empty_personal_state_and_keeps_morning_review_separate(self):
-        html = today.render(user_name="Curtis", now=datetime(2026, 12, 20, 9),
+        html = today.render(user_name="Curtis", now=datetime(2026, 12, 20, 9), studio={},
                             morning={"ready": True, "changes": 2, "decisions": 1}).body.decode()
         self.assertNotIn("Your next move", html)
         self.assertNotIn("Morning review ready", today.render(user_name="", now=datetime(2027, 1, 1),
