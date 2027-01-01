@@ -5,7 +5,7 @@ import json
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Lock
 import unittest
 from contextlib import contextmanager
 from dataclasses import replace
@@ -13,10 +13,51 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from apps.issues.research_clearance import (
-    ClaimRegistration, ClearanceCheck, Decision, Reservations, answer, reservation_ref,
+    ClaimRegistration, ClearanceCheck, Decision, Reservations, StageReceipt, answer, reservation_ref,
 )
-from apps.issues.research_jobs import Checkout, Directive, Journal, Sample, STAGES
+from apps.issues.research_jobs import (
+    Artifact, Checkout, Directive, Journal, LocalGPU, ProcessEvidence, Sample, STAGES,
+)
+from apps.issues.research_sequence import SharedSequence, initial_record
 from core.chat import routes
+
+
+class GenerationBucket:
+    """Each reader has its own snapshot. A stale writer cannot change the object."""
+
+    def __init__(self, spec):
+        self.data = json.dumps(initial_record(spec)).encode()
+        self.generation = 1
+        self.lock = Lock()
+        self.before_write = None
+        self.lose_reply = False
+
+    def get_blob(self, name, *, timeout, retry):
+        if name != "research-sequences/v1/1/7.json" or self.data is None:
+            return None
+        with self.lock:
+            data = self.data
+            blob = Mock(generation=self.generation, size=len(data))
+
+        def download(*, if_generation_match, raw_download, timeout, retry):
+            if if_generation_match != blob.generation:
+                raise RuntimeError("wrong read generation")
+            return data
+
+        def upload(value, *, content_type, if_generation_match, timeout, retry):
+            if self.before_write:
+                self.before_write()
+            with self.lock:
+                if if_generation_match != self.generation:
+                    raise FileExistsError("stale write")
+                self.data = value.encode()
+                self.generation += 1
+                if self.lose_reply:
+                    raise TimeoutError
+
+        blob.download_as_bytes = download
+        blob.upload_from_string = upload
+        return blob
 
 
 class ResearchClearance(unittest.TestCase):
@@ -433,3 +474,194 @@ class ResearchClearance(unittest.TestCase):
         for token in ("a" * 48, "b" * 48):
             self.assertFalse(answer(1, "paired", self.pin, second, self.registration(token).request()))
             self.assertFalse(answer(1, "paired", self.pin, second, self.new_check(token).request()))
+
+    def shared(self):
+        self.bucket = GenerationBucket(self.spec)
+        self.current = replace(self.current, allow_registration=True)
+        self.lookup.side_effect = lambda owner, device, build, stage: replace(self.current, stage=stage)
+        store = SharedSequence(self.bucket, self.lookup)
+        self.enterContext(patch.object(routes, "_research_decision", store))
+        return store
+
+    def send(self, check):
+        return routes.ask_companion_heartbeat({"research_check": check.request()}, "token")
+
+    def start_stage(self, journal, stage):
+        args = self.spec, self.spec.worker, self.spec.revision
+        self.check = ClearanceCheck(self.spec, stage, clock=lambda: self.now)
+        self.poll()
+        with self.check.admission() as read:
+            journal.clearance = read
+            token = journal.claim(*args)[1]
+        self.check = ClaimRegistration(journal, self.spec, clock=lambda: self.now)
+        self.poll()
+        self.assertTrue(self.check.registered)
+        self.check = ClearanceCheck(self.spec, stage, token, clock=lambda: self.now)
+        self.poll()
+        with self.check.admission() as read:
+            journal.clearance = read
+            launch = journal.begin_launch(*args, token)
+        self.assertIsNotNone(launch)
+        self.assertNotIn("research_accepted", self.send(self.check))
+        return launch.attempt
+
+    def test_paired_sequence_across_restarts_and_lost_exit_acknowledgements(self):
+        self.shared()
+        local = Path(self.enterContext(tempfile.TemporaryDirectory())) / "local.db"
+        outputs = {}
+
+        def reopen():
+            journal = self.journal(local)
+            journal.inspect_checkout = lambda _, name: Checkout(self.spec.revision, True, name, b"fixture", b"fixture")
+            journal.measure = lambda challenge, _: Sample(self.now, 50, 100, 100, LocalGPU(challenge, 0, 0, 0, False))
+            journal.inspect_artifact = lambda _, attempt, kind: outputs.get(attempt)
+            return journal
+
+        journal = reopen()
+        for stage, _, _, kind in STAGES:
+            attempt = self.start_stage(journal, stage)
+            self.check = StageReceipt(journal, self.spec, stage)
+            self.assertFalse(self.check.request())
+            journal.inspect_process = lambda _: ProcessEvidence(attempt, "12:34", False)
+            self.assertTrue(journal.observe(7, "worker", attempt, "12:34", "running"))
+            journal.inspect_process = lambda _: ProcessEvidence(attempt, "12:34", True)
+            self.assertFalse(journal.observe(7, "worker", attempt, "12:34", "completed", output=kind))
+            self.assertFalse(self.check.request())
+            outputs[attempt] = Artifact(7, attempt, "12:34", kind, "completed", b"local only")
+            self.assertTrue(journal.observe(7, "worker", attempt, "12:34", "completed", output=kind))
+            message = self.check.request()
+            self.assertEqual(set(message), {"build", "stage", "scope", "outcome", "nonce"})
+            for change in (dict(outcome="failed"), dict(scope="0" * 64), dict(stage="invalid"),
+                           dict(outcome=[]), dict(outcome="running"), dict(process="12:34")):
+                self.assertFalse(answer(1, "paired", self.pin, routes._research_decision, dict(message, **change)))
+            self.pin.side_effect = ["paired", None]
+            self.assertNotIn("research_recorded", self.send(self.check))
+            self.pin.side_effect = None
+            self.current = replace(self.current, dependencies_met=False)
+            self.assertNotIn("research_recorded", self.send(self.check))
+            self.current = replace(self.current, dependencies_met=True)
+            self.bucket.lose_reply = True
+            self.poll()
+            self.assertFalse(self.check.acknowledged)
+            self.bucket.lose_reply = False
+            generation = self.bucket.generation
+            journal.db.close()
+            journal = reopen()
+            self.check = StageReceipt(journal, self.spec, stage)
+            with patch.object(routes, "_research_decision", SharedSequence(self.bucket, self.lookup)):
+                self.poll()
+                self.assertTrue(self.check.acknowledged)
+            self.assertEqual(self.bucket.generation, generation)
+            for private in (attempt, "12:34", self.spec.device, self.spec.revision, "local only"):
+                self.assertNotIn(private, str((message, self.bucket.data)))
+        self.assertEqual(self.bucket.generation, 10)
+        self.assertEqual([s["state"] for s in json.loads(self.bucket.data)["stages"]], ["completed"] * 3)
+        self.assertEqual(journal.summary(7)["state"], "completed")
+        for stage, *_ in STAGES:
+            self.assertNotIn("research_accepted", self.send(ClearanceCheck(self.spec, stage)))
+
+    def test_two_instances_commit_once_and_revocation_wins_over_stale_writer(self):
+        first = self.shared()
+        second = SharedSequence(self.bucket, self.lookup)
+        token = "a" * 48
+        self.assertIn("research_registered", self.send(self.registration(token)))
+        self.assertNotIn("research_registered", self.send(self.registration("b" * 48)))
+        self.bucket.before_write = Barrier(2, timeout=5).wait
+
+        def launch(store):
+            try:
+                return bool(answer(1, "paired", self.pin, store, self.new_check(token).request()))
+            except FileExistsError:
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sum(pool.map(launch, (first, second))), 1)
+        self.bucket.before_write = None
+        self.assertTrue(second.revoke(self.spec))
+        self.assertFalse(launch(first))
+
+        first = self.shared()
+        second = SharedSequence(self.bucket, self.lookup)
+        self.assertIn("research_registered", self.send(self.registration(token)))
+
+        def revoke_before_commit():
+            self.bucket.before_write = None
+            self.assertFalse(second.revoke(self.spec))
+
+        self.bucket.before_write = revoke_before_commit
+        self.assertFalse(launch(first))
+        self.assertFalse(launch(second))
+        self.assertTrue(json.loads(self.bucket.data)["revoked"])
+
+    def test_receipt_cannot_override_a_changed_approval_or_revoked_sequence(self):
+        store = self.shared()
+        journal = self.journal()
+        attempt = self.start_stage(journal, "prepare")
+        journal.inspect_process = lambda _: ProcessEvidence(attempt, "12:34", True)
+        self.assertTrue(journal.reconcile(self.spec, "worker", self.spec.revision).exited)
+        journal.inspect_artifact = lambda *_: Artifact(7, attempt, "12:34", "dataset", "completed", b"data")
+        self.assertTrue(journal.observe(7, "worker", attempt, "12:34", "completed", output="dataset"))
+        self.check = StageReceipt(journal, self.spec, "prepare", clock=lambda: self.now)
+        message = self.check.request()
+        self.now += 15
+        self.check.receive(message["nonce"])
+        self.assertFalse(self.check.acknowledged)
+        self.post.side_effect = lambda *a, **kw: {
+            "job": None, "research_accepted": a[3]["research_check"]["nonce"]}
+        self.poll()
+        self.assertFalse(self.check.acknowledged)
+        self.assertFalse(answer(1, "other", lambda: "other", store, message))
+        self.assertFalse(answer(1, "paired", self.pin, self.lookup, message))
+        original = self.current
+        for changes in (dict(approved=False), dict(revoked=True), dict(allow_registration=False),
+                        dict(directive=replace(self.spec, report=42))):
+            self.current = replace(original, **changes)
+            self.assertNotIn("research_recorded", self.send(self.check))
+        self.current = original
+        self.assertTrue(store.revoke(self.spec))
+        self.assertNotIn("research_recorded", self.send(self.check))
+        self.assertEqual(json.loads(self.bucket.data)["stages"][0]["state"], "committed")
+        self.assertNotIn("research_accepted", self.send(ClearanceCheck(self.spec, "train")))
+
+    def test_missing_corrupt_stale_or_ambiguous_storage_never_reopens_a_launch(self):
+        self.shared()
+        original = self.bucket.data
+        for invalid in (None, b"{", b"{}", b"a" * 2049, b"null",
+                        json.dumps(dict(initial_record(self.spec), revoked=0)).encode(),
+                        json.dumps(initial_record(replace(self.spec, reserve_ram=10))).encode()):
+            self.bucket.data = invalid
+            self.poll()
+            self.assertIsNone(self.grant())
+            self.assertEqual(self.bucket.generation, 1)
+        self.bucket.data = original
+        self.assertNotIn("research_accepted", self.send(ClearanceCheck(self.spec, "train")))
+        token = "a" * 48
+        self.assertIn("research_registered", self.send(self.registration(token)))
+        self.bucket.lose_reply = True
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+        self.bucket.lose_reply = False
+        self.assertEqual(json.loads(self.bucket.data)["stages"][0]["state"], "committed")
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+        self.assertNotIn("research_registered", self.send(self.registration(token)))
+        self.assertNotIn("research_accepted", self.send(ClearanceCheck(self.spec, "train")))
+
+    def test_stop_or_failure_records_exit_without_authorizing_next_stage(self):
+        for outcome in ("failed", "cancelled"):
+            self.shared()
+            journal = self.journal()
+            attempt = self.start_stage(journal, "prepare")
+            journal.inspect_process = lambda _: ProcessEvidence(attempt, "12:34", False)
+            self.assertTrue(journal.observe(7, "worker", attempt, "12:34", "running"))
+            journal.inspect_process = lambda _: ProcessEvidence(attempt, "12:34", True)
+            if outcome == "cancelled":
+                self.assertTrue(journal.request_cancel(self.spec, "worker", self.spec.revision, attempt))
+                journal.inspect_artifact = lambda *_: Artifact(7, attempt, "12:34", "dataset", "completed", b"data")
+                self.assertTrue(journal.observe(7, "worker", attempt, "12:34", "completed", output="dataset"))
+            else:
+                self.assertTrue(journal.observe(7, "worker", attempt, "12:34", "failed"))
+            self.check = StageReceipt(journal, self.spec, "prepare")
+            self.poll()
+            self.assertTrue(self.check.acknowledged)
+            self.assertEqual(json.loads(self.bucket.data)["stages"][0]["state"], outcome)
+            for stage, *_ in STAGES:
+                self.assertNotIn("research_accepted", self.send(ClearanceCheck(self.spec, stage)))

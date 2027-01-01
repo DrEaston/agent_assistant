@@ -13,23 +13,18 @@ import time
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 
-from .research_jobs import Clearance, Directive, FRESH_SECONDS, STAGES, positive
+from .research_jobs import Clearance, Directive, FRESH_SECONDS, OUTCOMES, STAGES, positive, reservation_ref
 
 
-def reservation_ref(token):
-    if token == "":
-        return ""
-    if type(token) is not str or not re.fullmatch("[0-9a-f]{48}", token):
-        raise ValueError("Invalid local reservation")
-    return hashlib.sha256(token.encode("ascii")).hexdigest()
-
-
-def _scope(spec, stage, reference):
+def _scope(spec, stage, reference, outcome=None):
     if (type(spec) is not Directive or type(stage) is not str or stage not in {s[0] for s in STAGES}
             or type(reference) is not str or (reference and not re.fullmatch("[0-9a-f]{64}", reference))):
         raise ValueError("Invalid research scope")
     spec.validate()
-    data = json.dumps([asdict(spec), stage, reference], sort_keys=True, separators=(",", ":"))
+    fields = [asdict(spec), stage, reference]
+    if outcome is not None:
+        fields.append(outcome)
+    data = json.dumps(fields, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(data.encode("ascii")).hexdigest()
 
 
@@ -51,7 +46,17 @@ def eligible(decision):
             and decision.revoked is False and decision.dependencies_met is True)
 
 
-class Reservations:
+class ReservationStore:
+    """An opt-in server authority. A plain lookup cannot grant launches or record exits."""
+
+    def admit(self, owner, device, build, verify, *, register=None):
+        raise NotImplementedError
+
+    def reconcile(self, owner, device, build, verify, stage, outcome):
+        return False
+
+
+class Reservations(ReservationStore):
     """Wrap a current Studio decision source. Never infer approval from a stored row."""
 
     def __init__(self, path, lookup):
@@ -131,13 +136,14 @@ def answer(owner, device, pinned, lookup, request):
     """Called under Studio's reservation lock. Nothing in the request selects an identity."""
     if (not positive(owner) or type(device) is not str or not device
             or type(request) is not dict
-            or set(request) not in ({"build", "nonce", "scope"}, {"build", "nonce", "scope", "register"})
+            or set(request) not in ({"build", "nonce", "scope"}, {"build", "nonce", "scope", "register"},
+                                    {"build", "nonce", "scope", "stage", "outcome"})
             or not positive(request["build"]) or request["build"] >= 2**63
             or type(request["nonce"]) is not str or not re.fullmatch("[0-9a-f]{48}", request["nonce"])
             or type(request["scope"]) is not str or not re.fullmatch("[0-9a-f]{64}", request["scope"])):
         return {}
     register = request.get("register")
-    if "register" in request and (not isinstance(lookup, Reservations) or type(register) is not str
+    if "register" in request and (not isinstance(lookup, ReservationStore) or type(register) is not str
                                   or not re.fullmatch("[0-9a-f]{64}", register)):
         return {}
     if pinned() != device:
@@ -149,11 +155,19 @@ def answer(owner, device, pinned, lookup, request):
             return None
         spec = decision.directive
         if (type(spec) is Directive and (spec.owner, spec.device, spec.build) == (owner, device, build)
-                and _scope(spec, decision.stage, decision.reservation_ref) == request["scope"]
+                and _scope(spec, decision.stage, decision.reservation_ref, request.get("outcome")) == request["scope"]
                 and pinned() == device):
             return request["scope"]
 
-    if isinstance(lookup, Reservations):
+    if "outcome" in request:
+        stage, outcome = request["stage"], request["outcome"]
+        if (isinstance(lookup, ReservationStore) and type(stage) is str and stage in {s[0] for s in STAGES}
+                and type(outcome) is str and outcome in OUTCOMES
+                and (outcome != "checkpointed" or stage == "train")
+                and lookup.reconcile(owner, device, build, verify, stage, outcome)):
+            return {"research_recorded": request["nonce"]}
+        return {}
+    if isinstance(lookup, ReservationStore):
         if not lookup.admit(owner, device, build, verify, register=register):
             return {}
         if register is not None:
@@ -166,17 +180,42 @@ def answer(owner, device, pinned, lookup, request):
     return {"research_accepted": request["nonce"]}
 
 
-class ClaimRegistration:
-    """Acknowledge a pending journal claim. Never issue a local clearance."""
+class _JournalAcknowledgement:
+    """An acknowledgement can never issue a local clearance."""
 
     def __init__(self, journal, spec, *, clock=time.monotonic):
         self._journal = journal
         self._spec = spec
         self._clock = clock
         self._pending = None
-        self.registered = False
+        self.acknowledged = False
 
-    def _claim(self):
+    def request(self):
+        self.acknowledged = False
+        self._pending = None
+        message = self._message()
+        if not message:
+            return {}
+        nonce = secrets.token_hex(24)
+        self._pending = nonce, self._clock(), message
+        return dict(message, nonce=nonce)
+
+    def receive(self, accepted):
+        pending, self._pending = self._pending, None
+        if pending:
+            nonce, started, message = pending
+            self.acknowledged = (type(accepted) is str and accepted == nonce and self._message() == message
+                                 and started <= self._clock() < started + FRESH_SECONDS)
+
+
+class ClaimRegistration(_JournalAcknowledgement):
+    """Acknowledge a pending journal claim."""
+
+    @property
+    def registered(self):
+        return self.acknowledged
+
+    def _message(self):
         spec = self._spec
         try:
             pending = self._journal.pending_reservation(spec, spec.worker, spec.revision)
@@ -189,22 +228,23 @@ class ClaimRegistration:
             # An unavailable local journal must not interrupt chat or Lab work.
             return None
 
-    def request(self):
-        self.registered = False
-        self._pending = None
-        claim = self._claim()
-        if not claim:
-            return {}
-        nonce = secrets.token_hex(24)
-        self._pending = nonce, self._clock(), claim
-        return dict(claim, nonce=nonce)
 
-    def receive(self, accepted):
-        pending, self._pending = self._pending, None
-        if pending:
-            nonce, started, claim = pending
-            self.registered = (type(accepted) is str and accepted == nonce and self._claim() == claim
-                               and started <= self._clock() < started + FRESH_SECONDS)
+class StageReceipt(_JournalAcknowledgement):
+    """Report only the exit tied to the journal's one committed reservation."""
+
+    def __init__(self, journal, spec, stage, *, clock=time.monotonic):
+        super().__init__(journal, spec, clock=clock)
+        self._stage = stage
+
+    def _message(self):
+        try:
+            saved = self._journal.receipt(self._spec, self._stage)
+            if saved:
+                reference, outcome = saved
+                return dict(build=self._spec.build, stage=self._stage, outcome=outcome,
+                            scope=_scope(self._spec, self._stage, reference, outcome))
+        except (sqlite3.Error, OSError, ValueError):
+            return None
 
 
 class ClearanceCheck:
