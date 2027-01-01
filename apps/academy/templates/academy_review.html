@@ -5,6 +5,9 @@
 {{ ui.page_header("Evidence review", crumbs=(("Academy", "/academy"), (campaign.title, "/academy/" ~ campaign_id))) }}
 <main class="wrap stack">
 {% include "academy_attempt.html" %}
+{% if evidence.discussion_parent %}
+<p>This attempt adds your replies to <a href="/academy/{{ campaign_id }}/review/{{ evidence.discussion_parent }}">your previous answer</a>.</p>
+{% endif %}
 <p class="small muted">Chapter: {{ skill.title }} · type: {{ evidence.evidence_type }} · hints used: {{ evidence.hints }}</p>
 <h2 class="section-title">Your answer</h2><blockquote class="card academy-prose">{{ evidence.answer }}</blockquote>
 {% if evidence.assessor and reference %}<section class="card stack"><h2>Reference answer</h2><p>{{ reference }}</p></section>{% endif %}
