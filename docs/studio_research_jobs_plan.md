@@ -415,3 +415,27 @@ The conditional write keeps revocation permanent. A lost acknowledgement
 can be repeated for that outcome only. Completion, checkpoints and missing
 exit evidence leave the revoked commitment unresolved. No live decision
 source, process signal or launch is enabled.
+
+### Owner decisions in the paired simulation
+
+Another app can pass its server-selected directive, Studio store and test
+bucket to `StudioAuthority`. The project and linked report must belong to
+the same active admin. The simulation uses one Studio question per job.
+Only the signed-in owner's direct answer through this adapter can authorize
+the exact sequence. Ordinary question answers, assistant messages and
+project starts cannot do that. A crash between saving an answer and
+recording its authority leaves the sequence blocked.
+
+Pass `authority.sequence` to the paired check. Studio checks the owner,
+question, report, project, pending approvals and prerequisite reports again
+at admission. Changing the prerequisite list blocks the original approval.
+After a prerequisite changes, call `sync()` to update the shared fence.
+Repeat it after a lost reply. Withdrawal is permanent. A failed shared
+write leaves withdrawal unconfirmed until the fence is verified.
+
+The adapter runs in disposable tests only. No owner route, cloud storage
+or live training is configured. Before enabling it, bind the owner actions
+to the protected Studio UI, coordinate all prerequisite edits with the
+shared fence before acknowledging them, and protect against stale storage
+and restored copies. A local database read cannot serialize cloud writers.
+Recovery, Now links and GPU coverage still need verification.

@@ -12,6 +12,10 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from fastapi import Request
+
+from apps.issues import routes as studio_routes
+from apps.issues.research_authority import APPROVE, DECLINE, StudioAuthority
 from apps.issues.research_clearance import (
     ClaimRegistration, ClearanceCheck, Decision, Reservations, StageReceipt, answer, reservation_ref,
 )
@@ -19,7 +23,9 @@ from apps.issues.research_jobs import (
     Artifact, Checkout, Directive, Journal, LocalGPU, ProcessEvidence, Sample, STAGES,
 )
 from apps.issues.research_sequence import SharedSequence, initial_record
+from apps.issues.store import StudioStore
 from core.chat import routes
+from database import Database, reset_current_user_id, set_current_user_id
 
 
 class GenerationBucket:
@@ -511,8 +517,120 @@ class ResearchClearance(unittest.TestCase):
         self.assertNotIn("research_accepted", self.send(self.check))
         return launch.attempt
 
+    def owner_fixture(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.db = Database(str(root / "studio.db"))
+        self.db.init()
+        self.addCleanup(self.db.conn.close)
+        owner = self.db.create_user("owner@example.invalid", "Owner", "unused", role="admin")
+        self.assertEqual(owner, 1)
+        self.addCleanup(reset_current_user_id, set_current_user_id(owner))
+        self.request = Request({"type": "http", "method": "POST"})
+        self.request.state.current_user = dict(self.db.get_user_by_id(owner))
+        self.admin = Mock()
+        self.enterContext(patch.dict(studio_routes._state, require_admin=self.admin))
+        project = self.db.add_project("Fixture")
+        def report():
+            return self.db.add_app_feedback_report("Fixture", "Studio", "", "", "", "", "test", project)
+        self.dependency = report()
+        self.spec = replace(self.spec, project=project, report=report())
+        self.studio = StudioStore(self.db)
+        self.studio.set_order(self.spec.report, after=[self.dependency])
+        self.studio.set_status(self.dependency, "done")
+        self.bucket = GenerationBucket(self.spec)
+        self.authority = StudioAuthority(self.studio, self.bucket, self.spec)
+        self.enterContext(patch.object(routes, "_research_decision", self.authority.sequence))
+        self.question = self.authority.ask()
+
+    def test_only_direct_owner_answer_can_approve_the_bound_question(self):
+        self.owner_fixture()
+        self.assertNotIn("research_accepted", self.send(self.new_check()))
+        user = self.request.state.current_user
+        for change in (dict(id=True), dict(id=2), dict(status="disabled"), dict(role="user")):
+            self.request.state.current_user = dict(user, **change)
+            with self.assertRaises(PermissionError):
+                self.authority.answer(self.request, self.question, APPROVE)
+        self.request.state.current_user = user
+        token = set_current_user_id(2)
+        try:
+            with self.assertRaises(PermissionError):
+                self.authority.answer(self.request, self.question, APPROVE)
+        finally:
+            reset_current_user_id(token)
+        self.admin.side_effect = PermissionError
+        with self.assertRaises(PermissionError):
+            self.authority.answer(self.request, self.question, APPROVE)
+        self.admin.side_effect = None
+        for number, choice in ((self.question + 1, APPROVE), (self.question, APPROVE + " if idle")):
+            with self.assertRaises(ValueError):
+                self.authority.answer(self.request, number, choice)
+        self.studio.answer(self.question, APPROVE, by="chatgpt")
+        with self.assertRaises(ValueError):
+            self.authority.answer(self.request, self.question, APPROVE)
+        self.authority.sync()
+        self.assertEqual(self.bucket.generation, 1)
+        self.assertNotIn("research_accepted", self.send(self.new_check()))
+
+    def test_decline_cannot_be_overwritten_or_treated_as_a_build_start(self):
+        self.owner_fixture()
+        self.authority.answer(self.request, self.question, DECLINE)
+        with self.assertRaises(ValueError):
+            self.authority.answer(self.request, self.question, APPROVE)
+        self.assertEqual(self.authority.sequence.authority_snapshot(self.spec), (2, False, False, True))
+        self.assertNotIn("research_accepted", self.send(self.new_check()))
+
+    def test_owner_source_rechecks_scope_and_prerequisites_after_restart(self):
+        self.owner_fixture()
+        self.bucket.lose_reply = True
+        with self.assertRaises(TimeoutError):
+            self.authority.answer(self.request, self.question, APPROVE)
+        self.bucket.lose_reply = False
+        self.assertEqual(self.authority.sequence.authority_snapshot(self.spec), (2, True, False, False))
+        restarted = StudioAuthority(StudioStore(self.db), self.bucket, self.spec)
+        restarted.sync()
+        self.assertIn("research_accepted", self.send(self.new_check()))
+        for field in (dict(revision="b" * 40), dict(project=9), dict(device="other"), dict(vram=30)):
+            changed = StudioAuthority(self.studio, self.bucket, replace(self.spec, **field))
+            self.assertIsNone(changed.lookup(1, changed.spec.device, 7, "prepare"))
+        token = "a" * 48
+        self.assertIn("research_registered", self.send(self.registration(token)))
+        self.studio.set_status(self.dependency, "open")
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+        restarted.sync()
+        self.studio.set_status(self.dependency, "done")
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+        self.studio.set_order(self.spec.report, after=[])
+        restarted.sync()
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+        self.studio.set_order(self.spec.report, after=[self.dependency])
+        restarted.sync()
+        self.db.connect().execute("UPDATE projects SET user_id = NULL")
+        self.db._commit()
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+        self.assertEqual(json.loads(self.bucket.data)["stages"][0]["state"], "registered")
+
+    def test_owner_withdrawal_fences_stale_commit_and_lost_ack(self):
+        self.owner_fixture()
+        self.authority.answer(self.request, self.question, APPROVE)
+        token = "a" * 48
+        self.assertIn("research_registered", self.send(self.registration(token)))
+        def withdraw():
+            self.bucket.before_write = None
+            self.bucket.lose_reply = True
+            with self.assertRaises(TimeoutError):
+                self.authority.revoke(self.request)
+            self.bucket.lose_reply = False
+        self.bucket.before_write = withdraw
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+        self.assertIsNone(self.bucket.before_write)
+        self.assertFalse(self.authority.revoke(self.request))
+        self.authority.sync()
+        self.assertTrue(json.loads(self.bucket.data)["revoked"])
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+
     def test_paired_sequence_across_restarts_and_lost_exit_acknowledgements(self):
-        self.shared()
+        self.owner_fixture()
+        self.authority.answer(self.request, self.question, APPROVE)
         local = Path(self.enterContext(tempfile.TemporaryDirectory())) / "local.db"
         outputs = {}
 
@@ -543,9 +661,9 @@ class ResearchClearance(unittest.TestCase):
             self.pin.side_effect = ["paired", None]
             self.assertNotIn("research_recorded", self.send(self.check))
             self.pin.side_effect = None
-            self.current = replace(self.current, dependencies_met=False)
+            self.studio.set_status(self.dependency, "open")
             self.assertNotIn("research_recorded", self.send(self.check))
-            self.current = replace(self.current, dependencies_met=True)
+            self.studio.set_status(self.dependency, "done")
             self.bucket.lose_reply = True
             self.poll()
             self.assertFalse(self.check.acknowledged)
@@ -554,7 +672,8 @@ class ResearchClearance(unittest.TestCase):
             journal.db.close()
             journal = reopen()
             self.check = StageReceipt(journal, self.spec, stage)
-            with patch.object(routes, "_research_decision", SharedSequence(self.bucket, self.lookup)):
+            restarted = StudioAuthority(StudioStore(self.db), self.bucket, self.spec)
+            with patch.object(routes, "_research_decision", restarted.sequence):
                 self.poll()
                 self.assertTrue(self.check.acknowledged)
             self.assertEqual(self.bucket.generation, generation)
