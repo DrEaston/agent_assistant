@@ -159,6 +159,16 @@ class ReplyTests(ProjectBuildTests):
         state = self.board.state(self.projects[0])
         self.assertEqual((state["waiting_on"], state["question"]), ("you", "Which one?"))
 
+    def test_studio_506_structured_question_reads_as_plain_text(self):
+        self.answer(0)
+        self.finish({"question": {"question": "Should action #281 run in the main repository?",
+                                  "options": ["Route it there", "Keep it here"], "recommended": "Route it there"}})
+        state = self.board.state(self.projects[0])
+        plain = "Should action #281 run in the main repository? Options: Route it there; Keep it here."
+        self.assertEqual((state["waiting_on"], state["question"]), ("you", plain))
+        self.assertEqual(self.notify.posts[0][0][3], "Project A: " + plain)
+        self.assertNotIn("{", self.notify.posts[0][0][3])
+
     def test_studio_093_reply_handoff_puts_action_in_for_you(self):
         self.answer(0)
         self.finish({"add_actions": ["Review the labels"], "waiting_on": "you"})
