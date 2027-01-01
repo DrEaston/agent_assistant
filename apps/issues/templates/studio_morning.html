@@ -26,7 +26,10 @@
     <h3 class="section-title">{{ group.name }}</h3>
     <div class="card">
       {% for item in group["items"] %}
-      <div class="list-row"><div class="grow"><a class="title" href="{{ item.url }}">{{ item.title }}</a><div class="small muted">{{ item.detail }}</div></div>{% if item.live_url %}<a class="button" href="{{ item.live_url }}">Open live</a>{% endif %}</div>
+      <div class="list-row"><div class="grow"><a class="title" href="{{ item.url }}">{{ item.title }}</a> {{ ui.tag(item.state, item.tone) }}
+        <div>{{ item.headline }}</div>
+        {% if item.detail %}<div class="small muted">{{ item.detail }}</div>{% endif %}
+        {% if item.runs %}<div class="small muted">{{ item.runs }}</div>{% endif %}</div>{% if item.live_url %}<a class="button" href="{{ item.live_url }}">Open</a>{% endif %}</div>
       {% endfor %}
     </div>
     {% else %}{{ ui.empty("No coding work finished in the last 24 hours.") }}{% endfor %}

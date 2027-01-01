@@ -235,6 +235,18 @@ def _loads(text, default):
     return value if isinstance(value, type(default)) else default
 
 
+def _plain_summary(text, limit=220):
+    """A reply as one plain sentence or two: no markdown, cut at a word (Studio #505)."""
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", str(text or ""))
+    text = re.sub(r"`([^`]*)`", r"\1", text)
+    text = re.sub(r"\*\*|__|^\s*[#>]+\s*", "", text, flags=re.M)
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0].rstrip(",;:")
+    return cut + "…"
+
+
 class StudioStore:
     def __init__(self, db):
         self.db, self._ready = db, False
@@ -378,14 +390,13 @@ class StudioStore:
                                   "url": f"/apps/issues/{report['id']}"})
         try:
             rows = conn.execute(
-                "SELECT b.id,b.report_id,b.pull_request,b.status,b.outcome,b.updated_at,b.area,b.request,"
-                "f.title AS report_title,f.area AS report_area FROM dieter_chat_builds b "
+                "SELECT b.*,f.title AS report_title,f.area AS report_area FROM dieter_chat_builds b "
                 "LEFT JOIN app_feedback_reports f ON f.id=b.report_id "
                 "WHERE b.user_id=? AND b.updated_at>=? AND b.status IN ('done','replied','merged','failed') ORDER BY b.updated_at DESC",
                 (int(user_id), now - 86400)).fetchall()
         except Exception:
             rows = []
-        items = [self._morning_item(dict(row)) for row in rows]
+        items = self._morning_items(conn, [dict(row) for row in rows])
         order = ("Kitchen", "Trainer", "Academy", "Assistant", "Studio / Security")
         groups = [{"name": name, "items": [item for item in items if item["group"] == name]}
                   for name in order if any(item["group"] == name for item in items)]
@@ -411,17 +422,90 @@ class StudioStore:
     def _table(conn, name):
         return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
 
+    # Lines Dieter posts while a build waits or starts. They say nothing about what the run came to.
+    _STATUS_LINES = ("Claude and Codex are working in parallel", "This one needs something Claude in the cloud",
+                     "Waiting its turn", "Codex didn't finish this one")
+
+    def _morning_items(self, conn, rows):
+        """One card per report or project: its latest run, with how many runs it had (Studio #505)."""
+        latest, runs = {}, {}
+        for row in rows:  # newest first
+            key = (("report", row["report_id"]) if row.get("report_id") else
+                   ("project", row["project_id"]) if row.get("project_id") else ("build", row["id"]))
+            runs[key] = runs.get(key, 0) + 1
+            latest.setdefault(key, row)
+        names = {}
+        projects = [k[1] for k in latest if k[0] == "project"]
+        if projects and self._table(conn, "projects"):
+            marks = ",".join("?" * len(projects))
+            names = {r[0]: r[1] for r in conn.execute(f"SELECT id,name FROM projects WHERE id IN ({marks})", projects)}
+        items = []
+        for key, row in latest.items():
+            if key[0] == "project":
+                row["project_name"] = names.get(key[1]) or f"Project #{key[1]}"
+            row["summary"] = self._run_summary(conn, row)
+            row["runs"] = runs[key]
+            items.append(self._morning_item(row))
+        # What needs him first, then what didn't finish, then what shipped. Newest first within each.
+        return sorted(items, key=lambda item: item["rank"])
+
+    def _run_summary(self, conn, row):
+        """What the run came to, in plain words: its outcome, else its latest reply. Never the request."""
+        text = str(row.get("outcome") or "").strip()
+        if len(text) < 20 and row.get("chat_id") and self._table(conn, "dieter_chat_messages"):
+            try:
+                replies = conn.execute(
+                    "SELECT text FROM dieter_chat_messages WHERE chat_id=? AND role='assistant' AND COALESCE(private,0)=0 "
+                    "AND COALESCE(at,0)>=? ORDER BY id DESC LIMIT 5",
+                    (row["chat_id"], float(row.get("created_at") or 0) - 5)).fetchall()
+            except Exception:
+                replies = []
+            for (reply,) in replies:
+                reply = str(reply or "").strip()
+                if reply and not reply.startswith(self._STATUS_LINES):
+                    text = reply
+                    break
+        if not text or text == "checked":
+            return "This run didn't finish." if row.get("status") == "failed" else "Finished without a written summary."
+        return _plain_summary(text, limit=600)
+
     @staticmethod
     def _morning_item(row):
         area = str(row.get("report_area") or row.get("area") or "")
         low = area.lower()
         group = "Kitchen" if "kitchen" in low or "recipe" in low else "Trainer" if "trainer" in low else "Academy" if "academy" in low else "Studio / Security" if any(x in low for x in ("studio", "build", "security", "connector")) else "Assistant"
-        title = row.get("report_title") or "Coding update"
-        detail = " ".join(str(row.get("outcome") or row.get("request") or "Build replied.").split())[:240]
+        title = row.get("report_title") or row.get("project_name") or "Coding update"
+        summary = row.get("summary") or _plain_summary(row.get("outcome") or "", limit=600) or \
+            "Finished without a written summary."
+        sentences = [x for x in re.split(r"(?<=[.!?])\s+", summary) if x]
+        question = next((x for x in reversed(sentences) if x.endswith("?")), "")
+        status, pr_state = row.get("status"), str(row.get("github_pr_state") or "")
+        if status == "failed":
+            state, tone, rank = "Didn't finish", "warn", 1
+        elif question or row.get("question"):
+            state, tone, rank = "Needs your answer", "accent", 0
+        elif pr_state == "merged":
+            state, tone, rank = "Merged", "ok", 2
+        elif row.get("pull_request") and pr_state != "closed":
+            state, tone, rank = "Pull request open", "info", 3
+        else:
+            state, tone, rank = "Replied", None, 4
+        # The first sentence is the news; the question, or the next sentence or two, is what it means.
+        headline = _plain_summary(sentences[0] if sentences else summary, limit=160)
+        rest = [x for x in sentences[1:] if x != question]
+        detail = ("Asks: " + _plain_summary(question, limit=200)) if question and question != sentences[0] else \
+            _plain_summary(" ".join(rest), limit=200)
+        runs = int(row.get("runs") or 1)
         pr = row.get("pull_request")
         live = {"Kitchen": "/apps/recipes", "Trainer": "/apps/trainer", "Academy": "/academy", "Studio / Security": "/apps/issues/now", "Assistant": "/apps/assistant"}[group]
-        return {"group": group, "title": title, "detail": detail,
-                "url": f"https://github.com/DrEaston/agent_assistant/pull/{pr}" if pr else f"/apps/issues/{row['report_id']}" if row.get("report_id") else "/apps/issues/now",
+        if row.get("project_id") and not row.get("report_id"):
+            live = f"/projects/{int(row['project_id'])}"
+        return {"group": group, "title": title, "state": state, "tone": tone, "rank": rank,
+                "headline": headline, "detail": detail,
+                "runs": f"{runs} runs in the last day" if runs > 1 else "",
+                # A project run's pull request can be in the project's own repository, so link the project instead.
+                "url": f"https://github.com/DrEaston/agent_assistant/pull/{pr}" if pr and row.get("report_id") else
+                       f"/apps/issues/{row['report_id']}" if row.get("report_id") else live,
                 "live_url": live, "version": str(int(float(row.get("updated_at") or 0)))}
 
     def check_morning_prompt(self, user_id, key, version):
