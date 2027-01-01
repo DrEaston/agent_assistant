@@ -95,6 +95,9 @@ class Backup(TestCase):
             backup.reconcile(state)
             self.assertEqual(json.loads(notice.read_text()), backup.backup_event(self.manifest, "verified"))
             self.assertTrue((root / "restore-check.json").exists())
+            with patch("sys.argv", ["lab_backup", "check"]):
+                backup.main()
+            self.assertEqual(output.call_args.args[0], self.manifest["run"] + "  Verified  (restored)")
             key = backup.prefix("calcium", self.manifest["run"])
             manifest = json.loads((folder / (key + "manifest.json")).read_text())
             name = "out-SUPPORT.pt"
@@ -131,11 +134,70 @@ class Backup(TestCase):
         with self.assertRaises(backup.Pause):
             drive.put("copy", self.model, obj)
         self.assertEqual((folder / "copy").read_bytes(), b"existing")
-        with patch.object(backup.shutil, "copyfileobj", side_effect=lambda src, dst: dst.write(b"bad")):
+        with patch.object(backup.shutil, "copyfileobj", side_effect=lambda src, dst: dst.write(b"bad")), \
+                patch.object(backup.time, "sleep"):
             self.assertIsNone(drive.find("new"))
             with self.assertRaises(backup.Pause):
                 drive.put("new", self.model, drive.reserve())
         self.assertEqual(list(folder.iterdir()), [folder / "copy"])
+
+    def test_folder_waits_for_closed_writes_and_renamed_files(self):
+        folder = self.parent / "mounted"
+        folder.mkdir()
+        drive = backup.FolderDrive(folder, self.root)
+        inspect = drive._inspect
+        seen = set()
+
+        def delayed(path, name):
+            result = inspect(path, name)
+            if path not in seen:
+                seen.add(path)
+                if path.name == name:
+                    raise FileNotFoundError
+                return result | dict(size=0)
+            return result
+
+        with patch.object(drive, "_inspect", side_effect=delayed), patch.object(backup.time, "sleep") as sleep:
+            backup.archive(self.root, self.manifest, drive)
+            self.assertEqual(sleep.call_count, 2 * len(list(folder.iterdir())))
+        self.assertTrue((self.root / "restore-check.json").is_file())
+        self.assertEqual(len(list(folder.iterdir())), 3)
+
+    def test_folder_refuses_changed_publication_and_keeps_diagnostic_local(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        write_json(self.parent / "drive.json", dict(mode="folder", folder=str(folder), enabled=True))
+        drive = backup.authorized(self.parent)
+        inspect = drive._inspect
+        key = backup.prefix("calcium", self.manifest["run"])
+        target = folder / (key + "out-SUPPORT.pt")
+
+        def damage(path, name):
+            if path == target and path.exists():
+                path.write_bytes(b"x" * self.model.stat().st_size)
+            return inspect(path, name)
+
+        with patch.object(backup, "authorized", return_value=drive), \
+                patch.object(drive, "_inspect", side_effect=damage), patch.object(backup.time, "sleep"):
+            backup.reconcile(self.parent)
+        notice = self.parent / "backup-status" / (self.manifest["run"] + ".json")
+        self.assertEqual(json.loads(notice.read_text()), backup.backup_event(self.manifest, "corrupt"))
+        self.assertEqual(json.loads(notice.with_suffix(".check").read_text()),
+                         dict(status="corrupt", step="published copy checksum"))
+        self.assertFalse((self.root / "restore-check.json").exists())
+        self.assertFalse((folder / (key + "manifest.json")).exists())
+        backup.reconcile(self.parent)
+        self.assertEqual(target.read_bytes(), b"x" * self.model.stat().st_size)
+        self.assertEqual(self.model.read_bytes(), b"synthetic weights")
+
+    def test_folder_never_retries_unsafe_files(self):
+        folder = self.parent / "mounted"
+        folder.mkdir()
+        drive = backup.FolderDrive(folder, self.root)
+        (folder / "alias").hardlink_to(self.model)
+        with patch.object(backup.time, "sleep") as sleep, self.assertRaises(backup.Pause) as stopped:
+            drive._verify_write(folder / "alias", dict(id="alias"), "temporary copy")
+        self.assertEqual(stopped.exception.status, "unsafe")
+        sleep.assert_not_called()
 
     def test_folder_rejects_links(self):
         folder = self.parent / "copies"
