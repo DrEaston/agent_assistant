@@ -342,7 +342,8 @@ FOLLOW_UP_NOTE = (
     "you also send a \"question\" for him, or \"in_progress\" when another build can continue. "
     "List only the next step's \"execution_requirements\" when needed ("
     "\"pc_repo\" for a local checkout, \"needs_gpu\" for local GPU tests, \"dieter_connector\" only for "
-    "live Dieter tool calls). Lab code fixes and local GPU tests alone need no connector. Separate live "
+    "live Dieter tool calls, and \"machine:<name>\" for one known PC by lowercase worker hostname "
+    "when the step must run there). Use [] to clear previous requirements. Lab code fixes and local GPU tests alone need no connector. Separate live "
     "verification into a later step when possible. Do not use "
     "\"needs_session\" for new replies. Never leave a report Waiting on him without a question. "
     "For every Studio reply also set \"next_owner\" to \"agent\" when another coding build can act now, \"curtis\" "
@@ -537,6 +538,24 @@ class Builds:
                 "updated_at REAL DEFAULT 0, "
                 "PRIMARY KEY (user_id, pull_request))"
             )
+            # Studio #508: pin the outstanding backup-lane installation once. A later
+            # handoff can replace or clear the requirement, even after a restart.
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='studio_execution_requirements'").fetchone():
+                marker = conn.execute(
+                    "INSERT OR IGNORE INTO dieter_chat_settings(user_id,key,value) "
+                    "SELECT user_id,'studio_508_routed','1' FROM app_feedback_reports "
+                    "WHERE id=504 AND status='in_progress' AND title LIKE '%Antigravity%Bertha%'")
+                if marker.rowcount:
+                    saved = conn.execute(
+                        "SELECT requirements_json FROM studio_execution_requirements WHERE report_id=504").fetchone()
+                    required = set(json.loads(saved[0])) if saved else set()
+                    if not any(r.startswith("machine:") for r in required):
+                        required.update({"machine:bertha", "pc_repo"})
+                        conn.execute(
+                            "INSERT INTO studio_execution_requirements(report_id,requirements_json,updated_at) "
+                            "VALUES (504,?,CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "
+                            "requirements_json=excluded.requirements_json, updated_at=CURRENT_TIMESTAMP",
+                            (json.dumps(sorted(required)),))
             conn.execute("UPDATE dieter_chat_builds SET queued_at=created_at WHERE queued_at=0")
             conn.execute("CREATE TRIGGER IF NOT EXISTS dieter_enqueue AFTER INSERT ON dieter_chat_builds "
                          "WHEN NEW.queued_at=0 BEGIN UPDATE dieter_chat_builds SET queued_at=NEW.created_at "
@@ -2088,6 +2107,7 @@ class Builds:
                 capabilities = self._clean_capabilities(json.loads(row["capabilities_json"] or "{}"))
             except (TypeError, ValueError):
                 capabilities = self._clean_capabilities({})
+            capabilities["machine"] = slot_identity(row["worker_id"])[0].lower()
             workers.append((row["worker_id"], capabilities))
         return workers
 
@@ -2100,6 +2120,8 @@ class Builds:
         if not isinstance(values, dict):
             return set()
         tokens = set()
+        if values.get("machine"):
+            tokens.add("machine:" + values["machine"])
         if values.get("dieter_repo"):
             tokens.add("dieter_repo")
         if values.get("on_pc"):
@@ -2227,6 +2249,9 @@ class Builds:
             return ["a supported PC repository"]
         requirements, local_repo = current
         missing = []
+        for token in requirements:
+            if token.startswith("machine:") and token[8:] != capabilities.get("machine"):
+                missing.append("the PC named " + token[8:])
         if "needs_gpu" in requirements and not capabilities.get("gpu"):
             missing.append("a GPU")
         if "dieter_connector" in requirements and not capabilities.get("dieter_connector"):
@@ -2280,6 +2305,7 @@ class Builds:
         slots = self._reported_slots(reported)
         attempts = reported.get("attempts") is True  # a worker that sends its attempt token on every call (Studio #180)
         capabilities = self._clean_capabilities(capabilities)
+        capabilities["machine"] = machine.lower()
         self._conn().execute(
             "INSERT INTO dieter_codex_workers (worker_id, seen_at, capabilities_json, machine_id, slot, slots) "
             "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(worker_id) DO UPDATE SET seen_at=excluded.seen_at, "
@@ -2361,6 +2387,8 @@ class Builds:
             machine, slot = slot_identity(worker_id)
             if self._machine_full(user_id, machine, slot):
                 return False  # rechecked under the lock: two slots of one PC can't pass its limit together
+            # Bind the final check to the slot reserving the lease, never a reported capability.
+            capabilities = dict(capabilities, machine=machine.lower())
             if not self.codex_may_take(build, user_id, capabilities):
                 return False
             if build.get("private_step_id"):

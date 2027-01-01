@@ -103,6 +103,13 @@ class PrivateStepTests(_Base):
                 self.assertIn("Build #", page.text)
             self.assertEqual(self.db.conn.execute("SELECT count(*) FROM dieter_chat_builds").fetchone()[0], 1)
 
+    def test_project_machine_requirement_survives_linking(self):
+        self.assertIsNone(self.claim()["build"])
+        self.board.set_execution_requirements(self.pid, ["machine:fixture"])
+        self.assertEqual(self.start_step(), "")
+        self.assertIsNone(self.builds.codex_work({"worker_id": "other", "local_repos": ["dieter-research"]})["build"])
+        self.assertTrue(self.claim()["build"])
+
     def test_ambiguous_selection_and_report_requirements(self):
         items = steps.choices(self.builds, self.rid, 1)
         with mock.patch.object(steps, "choices", return_value=items + items):
