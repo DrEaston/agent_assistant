@@ -516,6 +516,10 @@ class Builds:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN lease_until REAL DEFAULT 0")
             if "duet_reserved_until" not in have:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN duet_reserved_until REAL DEFAULT 0")
+            execution_columns = {r[1] for r in conn.execute("PRAGMA table_info(dieter_build_executions)")}
+            for column in ("requested_model", "observed_model"):
+                if column not in execution_columns:
+                    conn.execute(f"ALTER TABLE dieter_build_executions ADD COLUMN {column} TEXT")
             worker_have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_codex_workers)")}
             if "capabilities_json" not in worker_have:
                 conn.execute("ALTER TABLE dieter_codex_workers ADD COLUMN capabilities_json TEXT DEFAULT '{}'")
@@ -1053,8 +1057,15 @@ class Builds:
             conn.rollback()
             raise
         if claimed_token:
-            self._start_execution(build_id, provider_key, worker_id, claimed_token, now)
-        self.record_runner(build_id, provider_key, model)
+            requested = str(model or "").removesuffix(" (configured)") if provider_key == lanes.ANTIGRAVITY else ""
+            if not lanes.antigravity_company(requested):
+                requested = ""
+            self._start_execution(build_id, provider_key, worker_id, claimed_token, now, requested)
+            if provider_key == lanes.ANTIGRAVITY:
+                # A retry must not inherit the previous attempt's observed model.
+                self._set(build_id, runner_model=f"{requested} (configured)" if requested else "not reported")
+        if provider_key != lanes.ANTIGRAVITY:
+            self.record_runner(build_id, provider_key, model)
         return self._row(build_id)
 
     def runner_may_claim(self, build, provider_key, capabilities=None):
@@ -2418,7 +2429,7 @@ class Builds:
             self.record_runner(build_id, lanes.CODEX, capabilities.get("model"))
             return True
 
-    def _start_execution(self, build_id, provider, worker_id="", attempt_token="", now=None):
+    def _start_execution(self, build_id, provider, worker_id="", attempt_token="", now=None, requested_model=""):
         """Record a runner's actual lease, separately from the time the work waited in the queue."""
         now = float(now or time.time())
         conn = self._conn()
@@ -2427,13 +2438,42 @@ class Builds:
             "WHERE build_id=? AND ended_at IS NULL", (now, int(build_id)))
         conn.execute(
             "INSERT INTO dieter_build_executions "
-            "(build_id,worker_id,provider,attempt_token,started_at) VALUES (?,?,?,?,?)",
+            "(build_id,worker_id,provider,attempt_token,started_at,requested_model) VALUES (?,?,?,?,?,?)",
             (int(build_id), str(worker_id or "")[:100], str(provider or "")[:60],
-             str(attempt_token or "")[:100], now))
+             str(attempt_token or "")[:100], now, requested_model))
         build = self._row(build_id)
         if build:
             self._recover_restarts(conn, build["user_id"], build["chat_id"])
         self.db._commit()
+
+    def save_antigravity_model(self, build_id, worker, attempt, payload):
+        """Store only CLI model identity against the live lease. Conflicting evidence stays unknown."""
+        if not isinstance(worker, str) or not worker or not isinstance(attempt, str) or not attempt:
+            return False
+        requested, observed = payload.get("requested_model"), payload.get("model")
+        company = lanes.antigravity_company(observed)
+        if (not lanes.antigravity_company(requested) or payload.get("runner") != "antigravity_local"
+                or payload.get("source_kind") != "agy_cli_json"):
+            return False
+        if not company or company != payload.get("provider"):
+            observed = ""
+        changed = self._conn().execute(
+            "UPDATE dieter_build_executions AS e SET observed_model=CASE WHEN observed_model IS NULL "
+            "THEN ? ELSE '' END WHERE e.build_id=? AND e.provider=? AND e.worker_id=? AND e.attempt_token=? "
+            "AND e.requested_model=? AND e.ended_at IS NULL AND e.observed_model IS NOT ? "
+            "AND e.observed_model IS NOT '' "
+            "AND EXISTS (SELECT 1 FROM dieter_chat_builds b WHERE b.id=e.build_id AND b.builder_lane=e.provider "
+            "AND b.claimed_by_worker=e.worker_id AND b.lease_token=e.attempt_token AND b.status='working' "
+            "AND b.lease_until>?)",
+            (observed, build_id, lanes.ANTIGRAVITY, worker, attempt, requested, observed, time.time())).rowcount
+        if changed:
+            self._conn().execute(
+                "UPDATE dieter_chat_builds SET runner_model=COALESCE(NULLIF((SELECT observed_model "
+                "FROM dieter_build_executions WHERE build_id=? AND attempt_token=? AND ended_at IS NULL),''), "
+                "'not reported') WHERE id=? AND lease_token=? AND builder_lane=?",
+                (build_id, attempt, build_id, attempt, lanes.ANTIGRAVITY))
+        self.db._commit()
+        return bool(changed)
 
     def _finish_execution(self, build_id, outcome, now=None):
         """Close only the live attempt; later cleanup cannot lengthen its bar."""
@@ -3898,7 +3938,8 @@ class Builds:
         for start in range(0, len(build_ids), 500):  # one query per 500 builds, well under SQLite's variable limit
             chunk = build_ids[start:start + 500]
             for attempt_row in self._conn().execute(
-                    "SELECT id,build_id,worker_id,provider,started_at,ended_at FROM dieter_build_executions "
+                    "SELECT id,build_id,worker_id,provider,started_at,ended_at,requested_model,observed_model "
+                    "FROM dieter_build_executions "
                     f"WHERE build_id IN ({','.join('?' * len(chunk))}) ORDER BY id", chunk).fetchall():
                 attempts_by_build.setdefault(int(attempt_row["build_id"]), []).append(attempt_row)
         for raw in rows:
@@ -3911,10 +3952,17 @@ class Builds:
                 item = dict(original)
                 if attempt_row["id"] != attempts[-1]["id"]:
                     item.update(stop_source="", stopped_by="", stopped_at=None)
+                    if attempts[-1]["provider"] == lanes.ANTIGRAVITY:
+                        item["runner_model"] = ""  # Never attribute its model to an earlier lane.
                 item.update(execution_id=attempt_row["id"], execution_worker_id=attempt_row["worker_id"],
                             execution_provider=attempt_row["provider"] or "",
                             execution_started_at=attempt_row["started_at"], execution_ended_at=attempt_row["ended_at"],
                             execution_count=len(attempts))
+                if attempt_row["provider"] == lanes.ANTIGRAVITY:
+                    requested = attempt_row["requested_model"]
+                    item["requested_model"] = requested or ""
+                    item["runner_model"] = attempt_row["observed_model"] or (
+                        f"{requested} (configured)" if requested and not attempt_row["ended_at"] else "not reported")
                 expanded_rows.append(item)
 
         builds = []
@@ -3958,6 +4006,7 @@ class Builds:
                            "lane_key": lane_key, "lane_name": lane_name,
                            "runner": builder if builder in ("codex", lanes.ANTIGRAVITY, lanes.DEEPSEEK) else "claude",
                            "runner_model": row.get("runner_model") or "not reported",
+                           "requested_model": row.get("requested_model") or "",
                            "start": start, "end": max(end, start + 1),
                            "running": bool(row.get("execution_started_at") and not row.get("execution_ended_at")
                                            and row["status"] in ("starting", "working")), "outcome": achieved(row),
@@ -4064,6 +4113,24 @@ class Builds:
         build["label"] = build_label(build)
         return build
 
+    def _antigravity_reviews(self, build, pulls):
+        """Negative review constraints only. Never grant or cache approval for a PR head."""
+        if not pulls:
+            return []
+        rows = self._conn().execute(
+            "SELECT COALESCE(NULLIF(b.github_pr,0),b.pull_request,w.pull_request) AS pr, "
+            "COALESCE(NULLIF(e.provider,''),b.builder_lane) AS lane,e.observed_model "
+            "FROM dieter_chat_builds b LEFT JOIN dieter_build_executions e ON e.build_id=b.id "
+            "LEFT JOIN dieter_build_work w ON w.id=b.work_id AND w.user_id=b.user_id "
+            "WHERE b.user_id=? AND COALESCE(NULLIF(b.repo,''),?)=? AND b.id!=? "
+            f"AND COALESCE(NULLIF(b.github_pr,0),b.pull_request,w.pull_request) IN ({','.join('?' * len(pulls))})",
+            (build["user_id"], REPO, build.get("repo") or REPO, build["id"], *pulls))
+        attempts = {}
+        for row in rows:
+            attempts.setdefault(row["pr"], []).append((row["lane"], row["observed_model"]))
+        return [lanes.antigravity_review_limits(pr, entries) for pr, entries in sorted(attempts.items())
+                if any(lane == lanes.ANTIGRAVITY for lane, _ in entries)]
+
     def for_run(self, build_id):
         """What the workflow reads (it has checked DIETER_BUILD_TOKEN): the request and the conversation so far,
         without anything sent while restricted memories were unlocked."""
@@ -4090,7 +4157,8 @@ class Builds:
             chat = self.chats.chat(build["chat_id"])
             messages = [m for m in self.chats.messages(build["chat_id"]) if not m["private"]]
             earlier = self._conn().execute(
-                "SELECT id, request, status, pull_request FROM dieter_chat_builds WHERE chat_id = ? AND id < ? "
+                "SELECT id, request, status, COALESCE(NULLIF(github_pr,0),pull_request) AS pull_request "
+                "FROM dieter_chat_builds WHERE chat_id = ? AND id < ? "
                 "ORDER BY id DESC LIMIT 10", (build["chat_id"], build["id"])).fetchall()
             project = self._project_data(build["project_id"]) if build.get("project_id") else None
         finally:
@@ -4143,6 +4211,15 @@ class Builds:
                 "origin_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1", (origin, origin_id, build["user_id"])).fetchone()
             if row:
                 data["last_work"] = dict(row)
+        related = [*data["earlier_builds"], data.get("work", {}), data.get("last_work", {})]
+        pulls = {entry["pull_request"] for entry in related if entry.get("pull_request")}
+        limits = self._antigravity_reviews(build, pulls)
+        if limits:
+            data["independent_review_limits"] = limits
+            data["instructions"] += (
+                " For any required independent review of these pull requests, follow independent_review_limits. "
+                "Exclude the listed lanes and model companies. If identity_unknown is true, withhold clearance. "
+                "Verify all builders and the exact current commit again after each push. These limits grant no approval.")
         return data
 
     def _project_data(self, project_id):
