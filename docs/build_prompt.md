@@ -80,7 +80,8 @@ For a Studio report, include `report_status` and `status_note`: use `done` when 
 request must stay open for Curtis, Dieter waits to apply `done` until GitHub reports that pull request merged;
 otherwise use `done` only after everything is merged and live;
 use `waiting` only with a question for Curtis. Agent-only work stays `in_progress`; when it needs PC or connector
-capabilities, add `execution_requirements` containing `pc_repo`, `dieter_connector`, or both. Do not use
+capabilities, add `execution_requirements` containing `pc_repo`, `needs_gpu` or `dieter_connector` as needed. Add one
+`machine:<name>` for a specific known PC (lowercase worker hostname). Use `[]` to clear earlier requirements. Do not use
 `needs_session` for new replies. Use `in_progress` when another build can take the next step.
 Once all code is merged, deployed, tested, and `studio_recent_errors` is clean, set `report_status` to `done` and
 note any signed-in browser check the worker could not perform; do not leave completed work `in_progress`.

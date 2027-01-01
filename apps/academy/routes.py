@@ -161,6 +161,52 @@ def academy_evidence(request: Request, campaign_id: int, skill_id: int, answer: 
         grader.grade(store, uid, campaign_id, evidence_id)
     return RedirectResponse(review, 303)
 
+def _discussion_source(request, campaign_id, evidence_id):
+    origin = request.headers.get("origin")
+    if origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
+        raise HTTPException(403)
+    uid = get_current_user_id()
+    evidence = store.evidence_for(uid, campaign_id, evidence_id)
+    if not evidence:
+        raise HTTPException(404)
+    campaign = _campaign_or_404(campaign_id)
+    skill = next(s for s in campaign["skills"] if s["id"] == evidence["skill_id"])
+    if not _can_revise(skill, evidence) or skill["last_evidence"] != evidence_id:
+        raise HTTPException(409)
+    return uid, skill, evidence
+
+
+@router.post("/academy/{campaign_id}/review/{evidence_id}/discuss")
+def academy_discuss(request: Request, campaign_id: int, evidence_id: int,
+                    discussion: list[dict[str, str]]):
+    uid, skill, evidence = _discussion_source(request, campaign_id, evidence_id)
+    if len(discussion) > 12 or any(set(turn) != {"question", "reply"} or
+            not 0 < len(turn["question"]) <= 500 or not 0 < len(turn["reply"].strip()) <= 3000
+            for turn in discussion):
+        raise HTTPException(400)
+    question = grader.follow_up(uid, campaign_id, skill, evidence, discussion)
+    if question is None:
+        raise HTTPException(503)
+    return JSONResponse({"question": question}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/academy/{campaign_id}/review/{evidence_id}/assess")
+def academy_assess_discussion(request: Request, campaign_id: int, evidence_id: int, answer: str = Form(...)):
+    uid, skill, evidence = _discussion_source(request, campaign_id, evidence_id)
+    replies = store.load_json(answer, [])
+    if (not isinstance(replies, list) or not 1 <= len(replies) <= 12 or
+            not all(isinstance(r, str) and 0 < len(r.strip()) <= 3000 for r in replies)):
+        raise HTTPException(400)
+    new_id = store.submit_discussion(uid, evidence, skill["quest"]["id"], [r.strip() for r in replies])
+    if not new_id:
+        raise HTTPException(409)
+    review = f"/academy/{campaign_id}/review/{new_id}"
+    if request.headers.get("X-Academy-Submit") == "save":
+        return {"review": review, "grade": True}
+    grader.grade(store, uid, campaign_id, new_id)
+    return RedirectResponse(review, 303)
+
+
 @router.post("/academy/{campaign_id}/review/{evidence_id}/grade")
 def academy_grade(request: Request, campaign_id: int, evidence_id: int):
     uid = get_current_user_id()

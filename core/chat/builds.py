@@ -29,7 +29,7 @@ from database import get_current_user_id
 from core.studio_areas import area_lock_key
 
 from . import claims as claims_module
-from . import lanes
+from . import build_caps, lanes
 
 REPO = os.getenv("DIETER_GITHUB_REPO") or "DrEaston/agent_assistant"
 WORKFLOW = "claude-chat.yml"
@@ -153,7 +153,7 @@ QUICK_FAIL_SECONDS, LIMIT_STREAK, LIMIT_STREAK_WINDOW = 180, 3, 3600
 GENERIC_FAIL = "didn't finish this one"  # the run's own words when Claude produced nothing (.github/scripts/dieter_chat.py)
 FORGIVE_WINDOW = 24 * 3600  # how far back "Claude was out" clears quick failures from "failed twice"
 
-SCHEMA = """
+SCHEMA = build_caps.SCHEMA + """
 CREATE TABLE IF NOT EXISTS studio_step_links (
     report_id INTEGER PRIMARY KEY,
     user_id INTEGER NOT NULL,
@@ -342,7 +342,8 @@ FOLLOW_UP_NOTE = (
     "you also send a \"question\" for him, or \"in_progress\" when another build can continue. "
     "List only the next step's \"execution_requirements\" when needed ("
     "\"pc_repo\" for a local checkout, \"needs_gpu\" for local GPU tests, \"dieter_connector\" only for "
-    "live Dieter tool calls). Lab code fixes and local GPU tests alone need no connector. Separate live "
+    "live Dieter tool calls, and \"machine:<name>\" for one known PC by lowercase worker hostname "
+    "when the step must run there). Use [] to clear previous requirements. Lab code fixes and local GPU tests alone need no connector. Separate live "
     "verification into a later step when possible. Do not use "
     "\"needs_session\" for new replies. Never leave a report Waiting on him without a question. "
     "For every Studio reply also set \"next_owner\" to \"agent\" when another coding build can act now, \"curtis\" "
@@ -481,6 +482,8 @@ class Builds:
                                  ("stop_source", "TEXT DEFAULT ''"), ("stopped_by", "TEXT DEFAULT ''"),
                                  ("stopped_at", "REAL"), ("restart_evidence", "TEXT DEFAULT ''"),
                                  ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0"),
+                                 ("manual_start", "INTEGER DEFAULT 0"), ("queued_at", "REAL DEFAULT 0"),
+                                 ("limit_lane", "TEXT DEFAULT ''"), ("transfer_day", "TEXT DEFAULT ''"),
                                  ("nothing_built", "INTEGER DEFAULT 0"), ("project_state", "TEXT DEFAULT ''"),
                                  ("model", "TEXT DEFAULT 'claude'"),
                                  ("runner_model", "TEXT DEFAULT ''"),  # the model the runner said it used (#215)
@@ -513,6 +516,10 @@ class Builds:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN lease_until REAL DEFAULT 0")
             if "duet_reserved_until" not in have:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN duet_reserved_until REAL DEFAULT 0")
+            execution_columns = {r[1] for r in conn.execute("PRAGMA table_info(dieter_build_executions)")}
+            for column in ("requested_model", "observed_model"):
+                if column not in execution_columns:
+                    conn.execute(f"ALTER TABLE dieter_build_executions ADD COLUMN {column} TEXT")
             worker_have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_codex_workers)")}
             if "capabilities_json" not in worker_have:
                 conn.execute("ALTER TABLE dieter_codex_workers ADD COLUMN capabilities_json TEXT DEFAULT '{}'")
@@ -535,6 +542,28 @@ class Builds:
                 "updated_at REAL DEFAULT 0, "
                 "PRIMARY KEY (user_id, pull_request))"
             )
+            # Studio #508: pin the outstanding backup-lane installation once. A later
+            # handoff can replace or clear the requirement, even after a restart.
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='studio_execution_requirements'").fetchone():
+                marker = conn.execute(
+                    "INSERT OR IGNORE INTO dieter_chat_settings(user_id,key,value) "
+                    "SELECT user_id,'studio_508_routed','1' FROM app_feedback_reports "
+                    "WHERE id=504 AND status='in_progress' AND title LIKE '%Antigravity%Bertha%'")
+                if marker.rowcount:
+                    saved = conn.execute(
+                        "SELECT requirements_json FROM studio_execution_requirements WHERE report_id=504").fetchone()
+                    required = set(json.loads(saved[0])) if saved else set()
+                    if not any(r.startswith("machine:") for r in required):
+                        required.update({"machine:bertha", "pc_repo"})
+                        conn.execute(
+                            "INSERT INTO studio_execution_requirements(report_id,requirements_json,updated_at) "
+                            "VALUES (504,?,CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "
+                            "requirements_json=excluded.requirements_json, updated_at=CURRENT_TIMESTAMP",
+                            (json.dumps(sorted(required)),))
+            conn.execute("UPDATE dieter_chat_builds SET queued_at=created_at WHERE queued_at=0")
+            conn.execute("CREATE TRIGGER IF NOT EXISTS dieter_enqueue AFTER INSERT ON dieter_chat_builds "
+                         "WHEN NEW.queued_at=0 BEGIN UPDATE dieter_chat_builds SET queued_at=NEW.created_at "
+                         "WHERE id=NEW.id; END")
             # Reconcile stored evidence even for builds outside GitHub's recent-pulls window.
             for row in conn.execute("SELECT DISTINCT user_id FROM dieter_chat_builds "
                                     "WHERE status IN ('failed','stopped')").fetchall():
@@ -737,6 +766,8 @@ class Builds:
         recovered = []
         for raw in rows:
             build = dict(raw)
+            if build.get("transfer_day") == self._local_day():
+                continue
             reserved_until = float(build.get("duet_reserved_until") or 0)
             stale = build["status"] == "queued" and reserved_until <= now
             expired = (build["status"] == "working" and build["lease_until"] <= now)
@@ -876,11 +907,11 @@ class Builds:
                     token = secrets.token_urlsafe(24)
                     changed = conn.execute(
                         "UPDATE dieter_chat_builds SET status='working', model=?, builder_lane=?, "
-                        "claimed_by_worker=?, lease_token=?, lease_until=?, duet_reserved_until=0, updated_at=? "
+                        "claimed_by_worker=?, lease_token=?, lease_until=?, duet_reserved_until=0, transfer_day=?, updated_at=? "
                         "WHERE id=? AND user_id=? AND builder_lane=? AND status='queued' "
                         "AND COALESCE(claimed_by_worker,'')=''",
                         (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, worker_id, token, now + self.DUET_LEASE_SECONDS,
-                         now, candidate["id"], user_id, lanes.CODEX)).rowcount
+                         self._local_day(), now, candidate["id"], user_id, lanes.CODEX)).rowcount
                     if changed:
                         conn.execute(
                             "INSERT INTO studio_report_lanes (report_id,lane,updated_at,source) "
@@ -991,23 +1022,33 @@ class Builds:
                     "AND (status='queued' OR (status='working' AND lease_until<=?)) "
                     "ORDER BY CASE WHEN builder_lane=? THEN 0 ELSE 1 END, rank, id",
                     (user_id, provider_key, provider_key, now, provider_key)).fetchall()
+                if provider_key == lanes.ANTIGRAVITY:
+                    rows = list(rows) + [b for b in self._backlog_for(user_id, now)
+                                         if b["builder_lane"] == lanes.CODEX]
                 for raw in rows:
                     row = dict(raw)
+                    if row.get("builder_lane") == lanes.CODEX and provider_key == lanes.ANTIGRAVITY:
+                        row["builder_lane"] = ""
+                        row["limit_lane"] = lanes.CODEX
                     if not eligible(row) or not self.runner_may_claim(row, provider_key, capabilities):
+                        continue
+                    reservation = build_caps.reserve(self, row, provider_key, now)
+                    if not reservation:
                         continue
                     token = secrets.token_urlsafe(24)
                     changed = conn.execute(
                         "UPDATE dieter_chat_builds SET status='working',model=?,builder_lane=?,claimed_by_worker=?,"
-                        "lease_token=?,lease_until=?,updated_at=? WHERE id=? "
-                        "AND (builder_lane=? OR builder_lane IN ('', 'any')) "
+                        "lease_token=?,lease_until=?,updated_at=?,transfer_day=?,limit_lane='',plan_limit=0 WHERE id=? "
+                        "AND builder_lane=? "
                         "AND (status='queued' OR (status='working' AND lease_until<=?))",
-                        (provider_key, provider_key, worker_id, token, now + self.DUET_LEASE_SECONDS, now, row["id"],
-                         provider_key, now)
+                        (provider_key, provider_key, worker_id, token, now + self.DUET_LEASE_SECONDS, now,
+                         self._claimed_day(row, provider_key), row["id"], raw["builder_lane"], now)
                     ).rowcount
                     if changed:
                         build_id = row["id"]
                         claimed_token = token
                         break
+                    conn.execute("DELETE FROM dieter_daily_starts WHERE id=?", (reservation,))
             if build_id is None:
                 conn.rollback()
                 return None
@@ -1016,8 +1057,15 @@ class Builds:
             conn.rollback()
             raise
         if claimed_token:
-            self._start_execution(build_id, provider_key, worker_id, claimed_token, now)
-        self.record_runner(build_id, provider_key, model)
+            requested = str(model or "").removesuffix(" (configured)") if provider_key == lanes.ANTIGRAVITY else ""
+            if not lanes.antigravity_company(requested):
+                requested = ""
+            self._start_execution(build_id, provider_key, worker_id, claimed_token, now, requested)
+            if provider_key == lanes.ANTIGRAVITY:
+                # A retry must not inherit the previous attempt's observed model.
+                self._set(build_id, runner_model=f"{requested} (configured)" if requested else "not reported")
+        if provider_key != lanes.ANTIGRAVITY:
+            self.record_runner(build_id, provider_key, model)
         return self._row(build_id)
 
     def runner_may_claim(self, build, provider_key, capabilities=None):
@@ -1030,6 +1078,9 @@ class Builds:
             clean_caps = self._deepseek_capabilities(user_id)
         if (not build or build.get("status") not in ("queued", "working")
                 or (lane not in (provider_key, "", "any"))
+                or ((build.get("limit_lane") or build.get("transfer_day"))
+                    and not self._transfer_allowed(build, provider_key))
+                or (build.get("limit_lane") and len(self.running(user_id)) >= MAX_RUNNING)
                 or not self._report_may_start(build, provider_key)
                 or not self._worker_can_run(build, clean_caps)
                 or self._blocked(build, [b for b in self.running(user_id) if b["id"] != build.get("id")])):
@@ -1069,10 +1120,36 @@ class Builds:
         self._finish_execution(build_id, "released")
         return True
 
-    def _codex_cannot_start(self, user_id):
+    @staticmethod
+    def _local_day():
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        return datetime.fromtimestamp(time.time(), ZoneInfo(PICKER_ZONE)).date().isoformat()
+
+    def _transfer_allowed(self, build, destination):
+        """A limit releases the attempt. Only an actual change of runner spends today's move."""
+        source = build.get("limit_lane") or build.get("builder_lane")
+        if source == destination:
+            return True
+        if build.get("transfer_day") == self._local_day():
+            return False
+        if destination != lanes.CODEX:
+            needs = self._requirements_for(build)
+            if not needs or needs[1] or needs[0] & {"pc_repo", "needs_gpu", "gpu", "on_pc"}:
+                return False
+        return not self._conn().execute(
+            "SELECT 1 FROM dieter_build_provider_exclusions WHERE build_id=? AND provider_key=?",
+            (build["id"], destination)).fetchone()
+
+    def _claimed_day(self, build, destination):
+        source = build.get("limit_lane") or build.get("builder_lane")
+        return self._local_day() if source and source != destination else build.get("transfer_day", "")
+
+    def _codex_cannot_start(self, user_id, build=None):
         """Codex can't start another build now: it's paused, no worker is checked in, or its running builds already
         fill every live slot (Studio #196)."""
-        if self.codex_paused_until(user_id):
+        if self.codex_paused_until(user_id) or not build_caps.room(self, build or {"user_id": user_id}, lanes.CODEX):
             return True
         machines = self._live_machines()
         if not machines:
@@ -1107,7 +1184,8 @@ class Builds:
         out = []
         for raw in rows:
             build = dict(raw)
-            if (self.pinned_lane(build["report_id"])
+            if (not self._codex_cannot_start(user_id, build)
+                    or not self._transfer_allowed(build, lanes.CLAUDE_DUET) or self.pinned_lane(build["report_id"])
                     or not self.can_run(build, lanes.CLAUDE_DUET, user_id)
                     or not self._report_may_start(build, lanes.CLAUDE_DUET)
                     or self._blocked(build, going)
@@ -1133,10 +1211,11 @@ class Builds:
         if not self._codex_cannot_start(user_id):
             return []
         rows = self._conn().execute(
-            "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='queued' "
+            "SELECT * FROM dieter_chat_builds WHERE user_id=? AND (builder_lane=? OR (builder_lane IN ('','any') AND model='codex')) AND status='queued' "
             "AND report_id IS NOT NULL AND COALESCE(claimed_by_worker,'')='' ORDER BY rank, id",
             (user_id, lanes.CODEX)).fetchall()
-        return [dict(row) for row in rows if not self.pinned_lane(row["report_id"])]
+        return [dict(row) for row in rows if not self.pinned_lane(row["report_id"])
+                and (not row["manual_start"] or self._codex_cannot_start(user_id, dict(row)))]
 
     def share_backlog(self, user_id):
         """Studio #217 (Curtis, Dec 15: "Fix it so you get work"): when Codex has more queued builds than free slots,
@@ -1158,21 +1237,36 @@ class Builds:
                 # the two can't end up beside one that shares its files (ChatGPT's review 67 of #590). The limits
                 # are checked again inside the UPDATE too, so two sweeps at once start at most one (review 66).
                 with self._reservation_lock:
+                    build = self._row(build["id"])
+                    if (build["status"] != "queued" or build.get("builder_lane") not in ("", "any", lanes.CODEX)
+                            or not self.provider(user_id, lanes.CLAUDE)
+                            or not self._codex_cannot_start(user_id, build) or self._claude_lane_full(user_id)
+                            or not self.claude_on_weekly_pace(user_id)
+                            or not self._transfer_allowed(build, lanes.CLAUDE)
+                            or not self._report_may_start(build, lanes.CLAUDE)
+                            or not self._may_take_backlog(build, lanes.CLAUDE, user_id)):
+                        continue
                     going = self.running(user_id)
                     if self._blocked(build, going):
                         continue
                     now = time.time()
                     fresh = now - STALE_SECONDS
+                    reservation = build_caps.reserve(self, build, lanes.CLAUDE, now)
+                    if not reservation:
+                        self.db._commit()
+                        continue
                     changed = self._conn().execute(
                         "UPDATE dieter_chat_builds SET status='starting', model=?, builder_lane=?, created_at=?, "
-                        "updated_at=? WHERE id=? AND builder_lane=? AND status='queued' "
+                        "updated_at=?, transfer_day=?, limit_lane='', plan_limit=0 WHERE id=? AND builder_lane=? AND status='queued' "
                         "AND COALESCE(claimed_by_worker,'')='' "
                         "AND NOT EXISTS (SELECT 1 FROM dieter_chat_builds o WHERE o.user_id=? AND o.builder_lane=? "
                         "AND o.status IN ('starting','working') AND o.updated_at>?) "
                         "AND (SELECT COUNT(*) FROM dieter_chat_builds o WHERE o.user_id=? "
                         "AND o.status IN ('starting','working') AND o.updated_at>?) < ?",
-                        (lanes.CLAUDE, lanes.CLAUDE, now, now, build["id"], lanes.CODEX,
+                        (lanes.CLAUDE, lanes.CLAUDE, now, now, self._local_day(), build["id"], build["builder_lane"],
                          user_id, lanes.CLAUDE, fresh, user_id, fresh, MAX_RUNNING)).rowcount
+                    if not changed:
+                        build_caps.release(self, reservation)
                     self.db._commit()
                 if not changed:
                     if self._claude_lane_full(user_id):
@@ -1183,7 +1277,7 @@ class Builds:
                 if work:
                     self._set(build["id"], work_id=work["id"])
                 try:
-                    self._send(build["id"])
+                    self._send(build["id"], reservation)
                 except Exception:
                     self._set(build["id"], status="failed")
                 return build["id"]
@@ -1219,13 +1313,24 @@ class Builds:
             return False
         return self.report_eligibility((build or {}).get("report_id"))["eligible"]
 
-    def _send(self, build_id):
+    def _send(self, build_id, reservation=None):
         """Start the build's workflow: in the project's own repo when it has one, else here."""
-        repo = (self._row(build_id) or {}).get("repo") or ""
-        if repo:
-            self.dispatch(build_id, repo)
-        else:
-            self.dispatch(build_id)
+        with self._reservation_lock:
+            row = self._row(build_id)
+            reservation = reservation or build_caps.reserve(self, row, lanes.CLAUDE, time.time())
+            if not reservation:
+                self._set(build_id, status="queued")
+                return False
+            self.db._commit()
+        try:
+            if row.get("repo"):
+                self.dispatch(build_id, row["repo"])
+            else:
+                self.dispatch(build_id)
+        except Exception:
+            build_caps.release(self, reservation)
+            raise
+        return True
 
     def _set(self, build_id, **fields):
         fields["updated_at"] = time.time()
@@ -1277,7 +1382,7 @@ class Builds:
         return work, last
 
     def start(self, chat_id, request, fresh=False, report_id=None, area="", rank=1, chained=False, idle=False,
-              studio_start=False):
+              studio_start=False, manual_start=False):
         """His request goes to Claude Code (as him: get_current_user_id). Returns the build, with what to tell him.
         A follow-up in a conversation with open work continues that branch and pull request. A Studio report's build
         (report_id) waits its turn instead when 3 builds are going or another build is on the same area."""
@@ -1290,7 +1395,9 @@ class Builds:
         claude_capacity = self.claude_capacity(me)
         claude_limited = not claude_capacity["allowed"]
         claude_busy = any(b["model"] == "claude" for b in self.running(me))
-        codex_free = self.codex_alive(me) and not self.codex_paused_until(me)
+        admission = {"report_id": report_id, "user_id": me, "manual_start": manual_start, "area": area}
+        codex_free = (self.codex_alive(me) and not self.codex_paused_until(me)
+                      and build_caps.room(self, admission, lanes.CODEX))
         codex_first = self.runner_preference(me) == "codex" and codex_free
         # No automatic Claude builds (Studio #213, Curtis Dec 13 "Do both"): idle picks, chained next steps and
         # Studio's Start now go to Codex whenever a Codex worker is alive and not paused, even with Claude free,
@@ -1306,16 +1413,16 @@ class Builds:
         approval_wait = not approval["eligible"]
         pinned_lane = self.pinned_lane(report_id) if report_id else ""
         assigned_lane = pinned_lane or self.preferred_provider(
-            {"report_id": report_id, "user_id": me, "automatic": automatic}, me)
+            dict(admission, automatic=automatic), me)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
         wait = not missing and (approval_wait or assigned_lane in (lanes.CLAUDE_DUET, lanes.CODEX, lanes.ANTIGRAVITY, lanes.DEEPSEEK)
                                 or bool(paused) or codex or needs_other or claude_limited
                                 or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
-                           "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           "work_id, report_id, area, rank, chained, idle, manual_start) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (int(chat_id), get_current_user_id(), str(request or "")[:2000],
                             "queued" if wait else "starting", now, now, work["id"] if work else None,
-                            report_id, str(area or "")[:60], int(rank), 1 if chained else 0, 1 if idle else 0))
+                            report_id, str(area or "")[:60], int(rank), 1 if chained else 0, 1 if idle else 0, int(manual_start)))
         self.db._commit()
         build_id = cur.lastrowid
         if report_id:
@@ -1369,7 +1476,8 @@ class Builds:
             return {**self._row(build_id), "say": "Claude is busy on other work (at most 3 builds at once, and never "
                     "two on the same area). This one waits its turn and starts by itself."}
         try:
-            self._send(build_id)
+            if not self._send(build_id):
+                return {**self._row(build_id), "say": "Queued until a runner has room in its daily limit."}
         except Exception as exc:
             self._set(build_id, status="failed")
             return {**self._row(build_id), "say": f"I couldn't start Claude Code ({exc}). Try again in a minute."}
@@ -1738,6 +1846,7 @@ class Builds:
             evidence = sanitize_failure_evidence({"stderr_excerpt": row["failure_evidence_excerpt"]})
             recent.append(dict(row, failure_evidence_excerpt=evidence["stderr_excerpt"]))
         return {"active_builds": builds, "recent_failures": recent,
+                "antigravity_idle": self.antigravity_idle_status(user_id),
                 "deepseek_trial": self.deepseek_usage(user_id, "trial"),
                 "pauses": {runner: self.runner_pause_status(user_id, runner)
                            for runner in ("claude", "codex", "antigravity", "deepseek")},
@@ -1784,6 +1893,20 @@ class Builds:
 
     def antigravity_paused_until(self, user_id):
         return self.provider_paused_until(user_id, lanes.ANTIGRAVITY)
+
+    def antigravity_idle(self, reason):
+        """Withdraw the single slot from scheduling without touching leases or pauses."""
+        status = json.dumps({"reason": reason, "seen_at": time.time()})
+        for user_id in self._runner_users():
+            self._write_setting(user_id, "antigravity_seen", 0)
+            self._write_setting(user_id, "antigravity_idle", status)
+        self.db._commit()
+
+    def antigravity_idle_status(self, user_id):
+        status = json.loads(self.setting(user_id, "antigravity_idle", "null"))
+        if status and status["seen_at"] > time.time() - CODEX_ALIVE:
+            return status
+        return None
 
     def antigravity_alive(self, user_id):
         try:
@@ -1885,7 +2008,9 @@ class Builds:
         queued = conn.execute("SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
                               "ORDER BY rank, id", (user_id,)).fetchall()
         for row in (dict(r) for r in queued):
-            if row.get("builder_lane") != lanes.DEEPSEEK and not self._blocked(row, going):
+            if (row.get("builder_lane") != lanes.DEEPSEEK and self._transfer_allowed(row, lanes.CODEX)
+                    and build_caps.room(self, row, lanes.CODEX)
+                    and self._report_may_start(row, lanes.CODEX) and not self._blocked(row, going)):
                 self._set(row["id"], model="codex")
                 return
 
@@ -1993,6 +2118,7 @@ class Builds:
                 capabilities = self._clean_capabilities(json.loads(row["capabilities_json"] or "{}"))
             except (TypeError, ValueError):
                 capabilities = self._clean_capabilities({})
+            capabilities["machine"] = slot_identity(row["worker_id"])[0].lower()
             workers.append((row["worker_id"], capabilities))
         return workers
 
@@ -2005,6 +2131,8 @@ class Builds:
         if not isinstance(values, dict):
             return set()
         tokens = set()
+        if values.get("machine"):
+            tokens.add("machine:" + values["machine"])
         if values.get("dieter_repo"):
             tokens.add("dieter_repo")
         if values.get("on_pc"):
@@ -2042,6 +2170,8 @@ class Builds:
         order = {lanes.CODEX: 0, lanes.CLAUDE: 1, lanes.ANTIGRAVITY: 2, lanes.CLAUDE_DUET: 3}
         for key, record in lanes.PROVIDERS.items():
             reasons = []
+            if not build_caps.room(self, dict(build, user_id=user_id), key):
+                reasons.append("daily limit reached")
             paused = bool(self.provider_paused_until(user_id, key))
             if paused:
                 reasons.append("paused")
@@ -2130,6 +2260,9 @@ class Builds:
             return ["a supported PC repository"]
         requirements, local_repo = current
         missing = []
+        for token in requirements:
+            if token.startswith("machine:") and token[8:] != capabilities.get("machine"):
+                missing.append("the PC named " + token[8:])
         if "needs_gpu" in requirements and not capabilities.get("gpu"):
             missing.append("a GPU")
         if "dieter_connector" in requirements and not capabilities.get("dieter_connector"):
@@ -2183,6 +2316,7 @@ class Builds:
         slots = self._reported_slots(reported)
         attempts = reported.get("attempts") is True  # a worker that sends its attempt token on every call (Studio #180)
         capabilities = self._clean_capabilities(capabilities)
+        capabilities["machine"] = machine.lower()
         self._conn().execute(
             "INSERT INTO dieter_codex_workers (worker_id, seen_at, capabilities_json, machine_id, slot, slots) "
             "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(worker_id) DO UPDATE SET seen_at=excluded.seen_at, "
@@ -2241,7 +2375,12 @@ class Builds:
             return False
         if self.codex_paused_until(user_id) or not self._report_may_start(build, lanes.CODEX):
             return False
-        if build["model"] != "codex" and self.can_run(build, "claude"):
+        if (not self.provider(user_id, lanes.CODEX) or not self._transfer_allowed(build, lanes.CODEX)
+                or not build_caps.room(self, build, lanes.CODEX)):
+            return False
+        if (build["model"] != "codex" and self.can_run(build, "claude")
+                and build_caps.room(self, build, lanes.CLAUDE)
+                and not (build.get("limit_lane") and self.provider_paused_until(user_id, build["limit_lane"]))):
             return False  # the selected policy still assigns this to Claude
         if not self._worker_can_run(build, capabilities):
             return False
@@ -2259,6 +2398,8 @@ class Builds:
             machine, slot = slot_identity(worker_id)
             if self._machine_full(user_id, machine, slot):
                 return False  # rechecked under the lock: two slots of one PC can't pass its limit together
+            # Bind the final check to the slot reserving the lease, never a reported capability.
+            capabilities = dict(capabilities, machine=machine.lower())
             if not self.codex_may_take(build, user_id, capabilities):
                 return False
             if build.get("private_step_id"):
@@ -2268,21 +2409,27 @@ class Builds:
             else:
                 work, _ = self.continue_work("chat", build["chat_id"], build["request"])
             now = time.time()
+            reservation = build_caps.reserve(self, build, lanes.CODEX, now)
+            if not reservation:
+                self.db._commit()
+                return False
             attempt = secrets.token_urlsafe(24) if attempts else ""
             cur = self._conn().execute(
                 "UPDATE dieter_chat_builds SET work_id=?, status='starting', created_at=?, updated_at=?, "
                 "model='codex', builder_lane='codex', claimed_by_worker=?, lease_token=?, lease_until=?, "
-                "progress_at=?, narration_at=?, restart_evidence='' "
+                "progress_at=?, narration_at=?, restart_evidence='', transfer_day=?, limit_lane='', plan_limit=0 "
                 "WHERE id=? AND status='queued'",
                 (work["id"] if work else None, now, now, worker_id, attempt,
-                 now + self.STARTING_LEASE_SECONDS if attempts else 0, now, now, build_id))
+                 now + self.STARTING_LEASE_SECONDS if attempts else 0, now, now, self._claimed_day(build, lanes.CODEX), build_id))
+            if not cur.rowcount:
+                build_caps.release(self, reservation)
+                return False
             self.db._commit()
-            if cur.rowcount == 1:
-                self._start_execution(build_id, lanes.CODEX, worker_id, attempt, now)
-                self.record_runner(build_id, lanes.CODEX, capabilities.get("model"))
-            return cur.rowcount == 1
+            self._start_execution(build_id, lanes.CODEX, worker_id, attempt, now)
+            self.record_runner(build_id, lanes.CODEX, capabilities.get("model"))
+            return True
 
-    def _start_execution(self, build_id, provider, worker_id="", attempt_token="", now=None):
+    def _start_execution(self, build_id, provider, worker_id="", attempt_token="", now=None, requested_model=""):
         """Record a runner's actual lease, separately from the time the work waited in the queue."""
         now = float(now or time.time())
         conn = self._conn()
@@ -2291,13 +2438,42 @@ class Builds:
             "WHERE build_id=? AND ended_at IS NULL", (now, int(build_id)))
         conn.execute(
             "INSERT INTO dieter_build_executions "
-            "(build_id,worker_id,provider,attempt_token,started_at) VALUES (?,?,?,?,?)",
+            "(build_id,worker_id,provider,attempt_token,started_at,requested_model) VALUES (?,?,?,?,?,?)",
             (int(build_id), str(worker_id or "")[:100], str(provider or "")[:60],
-             str(attempt_token or "")[:100], now))
+             str(attempt_token or "")[:100], now, requested_model))
         build = self._row(build_id)
         if build:
             self._recover_restarts(conn, build["user_id"], build["chat_id"])
         self.db._commit()
+
+    def save_antigravity_model(self, build_id, worker, attempt, payload):
+        """Store only CLI model identity against the live lease. Conflicting evidence stays unknown."""
+        if not isinstance(worker, str) or not worker or not isinstance(attempt, str) or not attempt:
+            return False
+        requested, observed = payload.get("requested_model"), payload.get("model")
+        company = lanes.antigravity_company(observed)
+        if (not lanes.antigravity_company(requested) or payload.get("runner") != "antigravity_local"
+                or payload.get("source_kind") != "agy_cli_json"):
+            return False
+        if not company or company != payload.get("provider"):
+            observed = ""
+        changed = self._conn().execute(
+            "UPDATE dieter_build_executions AS e SET observed_model=CASE WHEN observed_model IS NULL "
+            "THEN ? ELSE '' END WHERE e.build_id=? AND e.provider=? AND e.worker_id=? AND e.attempt_token=? "
+            "AND e.requested_model=? AND e.ended_at IS NULL AND e.observed_model IS NOT ? "
+            "AND e.observed_model IS NOT '' "
+            "AND EXISTS (SELECT 1 FROM dieter_chat_builds b WHERE b.id=e.build_id AND b.builder_lane=e.provider "
+            "AND b.claimed_by_worker=e.worker_id AND b.lease_token=e.attempt_token AND b.status='working' "
+            "AND b.lease_until>?)",
+            (observed, build_id, lanes.ANTIGRAVITY, worker, attempt, requested, observed, time.time())).rowcount
+        if changed:
+            self._conn().execute(
+                "UPDATE dieter_chat_builds SET runner_model=COALESCE(NULLIF((SELECT observed_model "
+                "FROM dieter_build_executions WHERE build_id=? AND attempt_token=? AND ended_at IS NULL),''), "
+                "'not reported') WHERE id=? AND lease_token=? AND builder_lane=?",
+                (build_id, attempt, build_id, attempt, lanes.ANTIGRAVITY))
+        self.db._commit()
+        return bool(changed)
 
     def _finish_execution(self, build_id, outcome, now=None):
         """Close only the live attempt; later cleanup cannot lengthen its bar."""
@@ -2394,6 +2570,12 @@ class Builds:
             result["attempt"] = build["lease_token"]  # this attempt's token: send it on every call for this build
         return result
 
+    def _runner_users(self):
+        users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
+        users.add(get_current_user_id())
+        users.discard(None)
+        return users
+
     def runner_work(self, provider_key, capabilities=None):
         """Token-authenticated claim adapter used by polling workers; selection still lives in runner methods."""
         provider_key = str(provider_key or "")
@@ -2407,13 +2589,11 @@ class Builds:
             model = str(reported.get("model") or "")[:100]
             clean_caps = (dict(self.CLAUDE_CAPABILITIES) if provider_key == lanes.DEEPSEEK
                           else self._clean_capabilities(reported))
-            users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
-            users.add(get_current_user_id())
-            users.discard(None)
-            for user_id in users:
+            for user_id in self._runner_users():
                 token = set_current_user_id(user_id)
                 try:
                     if provider_key != lanes.DEEPSEEK:
+                        self._write_setting(user_id, "antigravity_idle", "null")
                         self.set_setting(user_id, "antigravity_seen", time.time())
                         self.set_setting(user_id, "antigravity_capabilities", json.dumps(clean_caps, sort_keys=True))
                         self.drain(user_id)
@@ -2449,6 +2629,8 @@ class Builds:
         if not build:
             return None
         worker_id, attempt = str(worker_id or "")[:100], str(attempt or "")[:100]
+        if build.get("limit_lane") and build["status"] == "queued":
+            return "This attempt ended at its plan limit."
         if build.get("builder_lane") == lanes.DEEPSEEK and (
                 not worker_id or not attempt or build["status"] != "working" or build["lease_until"] <= time.time()):
             return "DeepSeek requires a live worker and attempt."
@@ -2577,10 +2759,10 @@ class Builds:
         # Preserve explicit queued lane assignments; only old preference-based rows are normalized.
         if self.background_runner(user_id) == "claude":
             self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
-                                 "AND model = 'codex'", (user_id,))
+                                 "AND model = 'codex' AND limit_lane='' AND transfer_day='' AND builder_lane IN ('','any')", (user_id,))
         else:
             self._conn().execute("UPDATE dieter_chat_builds SET model = 'codex' WHERE user_id = ? AND status = 'queued' "
-                                 "AND model = 'claude'", (user_id,))
+                                 "AND model = 'claude' AND limit_lane='' AND transfer_day=''", (user_id,))
         self.db._commit()
         token = set_current_user_id(user_id)
         try:
@@ -2589,9 +2771,11 @@ class Builds:
                                           "ORDER BY rank, id", (user_id,)).fetchall()
             started = 0
             for row in (dict(r) for r in queued):
-                if not self._report_may_start(row, lanes.CLAUDE):
+                if not self._report_may_start(row, lanes.CLAUDE) or not build_caps.room(self, row, lanes.CLAUDE):
                     continue
-                if row.get("model") == "codex" or row.get("builder_lane") == lanes.DEEPSEEK:
+                if ((row.get("model") == "codex" and (row.get("report_id") or build_caps.room(self, row, lanes.CODEX)))
+                        or row.get("builder_lane") in (lanes.DEEPSEEK, lanes.ANTIGRAVITY)
+                        or not self._transfer_allowed(row, lanes.CLAUDE)):
                     continue  # waiting for a pull worker
                 if not self.can_run(row, "claude"):
                     continue  # needs the laptop worker; its check-in takes it, Claude never starts it
@@ -2608,10 +2792,23 @@ class Builds:
                     work, _ = self.continue_work("project", row["project_id"], row["request"])
                 else:
                     work, _ = self.continue_work("chat", row["chat_id"], row["request"])
-                self._set(row["id"], work_id=work["id"] if work else None, status="starting", created_at=time.time())
+                with self._reservation_lock:
+                    current = self._row(row["id"])
+                    if (current["status"] != "queued" or self.paused_until(user_id)
+                            or not self._transfer_allowed(current, lanes.CLAUDE)
+                            or not self._report_may_start(current, lanes.CLAUDE)
+                            or self._blocked(current, self.running(user_id))):
+                        continue
+                    reservation = build_caps.reserve(self, current, lanes.CLAUDE, time.time())
+                    if not reservation:
+                        self.db._commit()
+                        continue
+                    self._set(row["id"], work_id=work["id"] if work else None, status="starting",
+                              created_at=time.time(), builder_lane=lanes.CLAUDE, model=lanes.CLAUDE,
+                              transfer_day=self._claimed_day(current, lanes.CLAUDE), limit_lane="", plan_limit=0)
                 started += 1
                 try:
-                    self._send(row["id"])
+                    self._send(row["id"], reservation)
                 except Exception:
                     self._set(row["id"], status="failed")
         finally:
@@ -3741,7 +3938,8 @@ class Builds:
         for start in range(0, len(build_ids), 500):  # one query per 500 builds, well under SQLite's variable limit
             chunk = build_ids[start:start + 500]
             for attempt_row in self._conn().execute(
-                    "SELECT id,build_id,worker_id,provider,started_at,ended_at FROM dieter_build_executions "
+                    "SELECT id,build_id,worker_id,provider,started_at,ended_at,requested_model,observed_model "
+                    "FROM dieter_build_executions "
                     f"WHERE build_id IN ({','.join('?' * len(chunk))}) ORDER BY id", chunk).fetchall():
                 attempts_by_build.setdefault(int(attempt_row["build_id"]), []).append(attempt_row)
         for raw in rows:
@@ -3754,10 +3952,17 @@ class Builds:
                 item = dict(original)
                 if attempt_row["id"] != attempts[-1]["id"]:
                     item.update(stop_source="", stopped_by="", stopped_at=None)
+                    if attempts[-1]["provider"] == lanes.ANTIGRAVITY:
+                        item["runner_model"] = ""  # Never attribute its model to an earlier lane.
                 item.update(execution_id=attempt_row["id"], execution_worker_id=attempt_row["worker_id"],
                             execution_provider=attempt_row["provider"] or "",
                             execution_started_at=attempt_row["started_at"], execution_ended_at=attempt_row["ended_at"],
                             execution_count=len(attempts))
+                if attempt_row["provider"] == lanes.ANTIGRAVITY:
+                    requested = attempt_row["requested_model"]
+                    item["requested_model"] = requested or ""
+                    item["runner_model"] = attempt_row["observed_model"] or (
+                        f"{requested} (configured)" if requested and not attempt_row["ended_at"] else "not reported")
                 expanded_rows.append(item)
 
         builds = []
@@ -3801,6 +4006,7 @@ class Builds:
                            "lane_key": lane_key, "lane_name": lane_name,
                            "runner": builder if builder in ("codex", lanes.ANTIGRAVITY, lanes.DEEPSEEK) else "claude",
                            "runner_model": row.get("runner_model") or "not reported",
+                           "requested_model": row.get("requested_model") or "",
                            "start": start, "end": max(end, start + 1),
                            "running": bool(row.get("execution_started_at") and not row.get("execution_ended_at")
                                            and row["status"] in ("starting", "working")), "outcome": achieved(row),
@@ -3907,6 +4113,24 @@ class Builds:
         build["label"] = build_label(build)
         return build
 
+    def _antigravity_reviews(self, build, pulls):
+        """Negative review constraints only. Never grant or cache approval for a PR head."""
+        if not pulls:
+            return []
+        rows = self._conn().execute(
+            "SELECT COALESCE(NULLIF(b.github_pr,0),b.pull_request,w.pull_request) AS pr, "
+            "COALESCE(NULLIF(e.provider,''),b.builder_lane) AS lane,e.observed_model "
+            "FROM dieter_chat_builds b LEFT JOIN dieter_build_executions e ON e.build_id=b.id "
+            "LEFT JOIN dieter_build_work w ON w.id=b.work_id AND w.user_id=b.user_id "
+            "WHERE b.user_id=? AND COALESCE(NULLIF(b.repo,''),?)=? AND b.id!=? "
+            f"AND COALESCE(NULLIF(b.github_pr,0),b.pull_request,w.pull_request) IN ({','.join('?' * len(pulls))})",
+            (build["user_id"], REPO, build.get("repo") or REPO, build["id"], *pulls))
+        attempts = {}
+        for row in rows:
+            attempts.setdefault(row["pr"], []).append((row["lane"], row["observed_model"]))
+        return [lanes.antigravity_review_limits(pr, entries) for pr, entries in sorted(attempts.items())
+                if any(lane == lanes.ANTIGRAVITY for lane, _ in entries)]
+
     def for_run(self, build_id):
         """What the workflow reads (it has checked DIETER_BUILD_TOKEN): the request and the conversation so far,
         without anything sent while restricted memories were unlocked."""
@@ -3933,7 +4157,8 @@ class Builds:
             chat = self.chats.chat(build["chat_id"])
             messages = [m for m in self.chats.messages(build["chat_id"]) if not m["private"]]
             earlier = self._conn().execute(
-                "SELECT id, request, status, pull_request FROM dieter_chat_builds WHERE chat_id = ? AND id < ? "
+                "SELECT id, request, status, COALESCE(NULLIF(github_pr,0),pull_request) AS pull_request "
+                "FROM dieter_chat_builds WHERE chat_id = ? AND id < ? "
                 "ORDER BY id DESC LIMIT 10", (build["chat_id"], build["id"])).fetchall()
             project = self._project_data(build["project_id"]) if build.get("project_id") else None
         finally:
@@ -3986,6 +4211,15 @@ class Builds:
                 "origin_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1", (origin, origin_id, build["user_id"])).fetchone()
             if row:
                 data["last_work"] = dict(row)
+        related = [*data["earlier_builds"], data.get("work", {}), data.get("last_work", {})]
+        pulls = {entry["pull_request"] for entry in related if entry.get("pull_request")}
+        limits = self._antigravity_reviews(build, pulls)
+        if limits:
+            data["independent_review_limits"] = limits
+            data["instructions"] += (
+                " For any required independent review of these pull requests, follow independent_review_limits. "
+                "Exclude the listed lanes and model companies. If identity_unknown is true, withhold clearance. "
+                "Verify all builders and the exact current commit again after each push. These limits grant no approval.")
         return data
 
     def _project_data(self, project_id):
@@ -4556,7 +4790,6 @@ class Builds:
                 fields["nothing_built"] = 1
                 if build.get("report_id"):
                     fields["report_state"] = self.report_state(build["report_id"], build["user_id"])
-        handoff_to_codex = False
         is_deepseek = build.get("builder_lane") == lanes.DEEPSEEK
         is_antigravity = build.get("builder_lane") == lanes.ANTIGRAVITY
         if (not plan_limit and fields.get("status") == "failed" and not self._is_pull_owned(build)
@@ -4564,22 +4797,22 @@ class Builds:
             plan_limit = True  # three quick failures in a row: Claude's limit, whatever the run's output said
             self.forgive_quick_failures(build["user_id"], within=LIMIT_STREAK_WINDOW)
         if plan_limit and fields.get("status") == "failed":
-            fields["plan_limit"] = 1  # not the build's fault: it doesn't count towards "failed twice"
-            if is_antigravity or is_deepseek:
-                pause = self.pause_deepseek if is_deepseek else self.pause_antigravity
+            with self._reservation_lock:
+                if self.fence(build_id, worker_id, attempt):
+                    return None
+                lane = build.get("builder_lane") or build["model"]
+                pause = {lanes.CODEX: self.pause_codex, lanes.ANTIGRAVITY: self.pause_antigravity,
+                         lanes.DEEPSEEK: self.pause_deepseek}.get(lane, self.pause_for_limit)
                 pause(build["user_id"], limit_reset)
-                fields.update(status="queued", model=lanes.CODEX, builder_lane="",
+                self._save_work(build, branch, pull_request or build.get("pull_request"), notes)
+                self._finish_execution(build_id, "plan_limit")
+                # Queued rows hold no files. Keep declarations for collision checks on restart.
+                fields.update(status="queued", plan_limit=1, limit_lane=lane, run_url="",
                               claimed_by_worker="", lease_token="", lease_until=0)
-                handoff_to_codex = True
-            elif build.get("model") == "codex":
-                self.pause_codex(build["user_id"], limit_reset)  # only the Codex lane waits
-            else:
-                self.pause_for_limit(build["user_id"], limit_reset)
-                # Claude stopped before completing this build. Keep the same request queued so the Codex worker
-                # continues it, instead of losing it and hoping the picker happens to choose the same item again.
-                fields["status"] = "queued"
-                handoff_to_codex = True
-        if fields and self._is_pull_owned(build) and owner:
+                if (is_antigravity or is_deepseek) and self._transfer_allowed(build, lanes.CODEX):
+                    fields.update(model=lanes.CODEX, builder_lane="")
+                self._set(build_id, **fields)
+        elif fields and self._is_pull_owned(build) and owner:
             with self._reservation_lock:  # rechecked with the write, so a pause or take-back in between wins (#180)
                 if self.fence(build_id, worker_id, attempt):
                     return None
@@ -4588,14 +4821,14 @@ class Builds:
             self._set(build_id, **fields)
         if fields.get("status") in ("replied", "failed", "stopped"):
             self._finish_execution(build_id, fields["status"])
-        if fields.get("status") == "failed" or status == "failed":
+        if fields.get("status") == "failed":
             self.finalize_failure(build_id, failure or {"reason": "unknown", "phase": "unknown"})
         if reply and status != "failed":
             # The work row keeps the pull request the build ended with, also one the run merged itself or named
             # in a progress line, so the Now timeline gets its merge marker (Studio #197).
             self._save_work(build, branch, pull_request or fields.get("pull_request") or build.get("pull_request"),
                             notes)
-        if reply and not handoff_to_codex:
+        if reply and fields.get("status") != "queued":
             from database import reset_current_user_id, set_current_user_id
 
             token = set_current_user_id(build["user_id"])
@@ -4627,6 +4860,8 @@ class Builds:
         if fields.get("status") in ("replied", "failed") or status == "failed":
             try:
                 self.drain(build["user_id"])  # room for a queued project build
+                if fields.get("status") == "queued" and build.get("model") == lanes.CODEX:
+                    self.share_backlog(build["user_id"])
             except Exception:
                 pass
         return self._row(build_id)

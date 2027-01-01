@@ -1,10 +1,13 @@
 # Installs the local 1-slot Antigravity Dieter build worker on Windows.
 # Reuses the existing Dieter Credential Manager helpers (read_token.ps1 / read_device_token.ps1)
 # created by install_codex_worker.ps1 so no secrets are stored in plaintext.
+# -PrepareOnly -InstallCli can install a missing CLI and verify the account
+# and Studio without deploying the worker. -CheckOnly never installs anything.
 
 param(
     [string]$WorkerHome = $env:DIETER_WORKER_HOME,
     [switch]$CheckOnly,
+    [switch]$PrepareOnly,
     [switch]$InstallCli,
     [ValidatePattern("^gemini-[a-z0-9.-]+$")][string]$GeminiModel = "gemini-4-neon-high",
     [ValidatePattern("^(claude|gpt)-[a-z0-9.-]+$")][string]$FallbackModel = "claude-sonnet-5-5-high",
@@ -20,8 +23,25 @@ $WorkerHome = [System.IO.Path]::GetFullPath($WorkerHome)
 $taskName = "Dieter Antigravity worker"
 # An inaccessible scheduler is not evidence of a missing task. Never replace an active worker.
 $existing = Get-ScheduledTask -TaskPath "\" | Where-Object { $_.TaskName -eq $taskName }
-if ($existing -and $existing.State -ne "Ready" -and -not $CheckOnly) {
+$checksOnly = $CheckOnly -or $PrepareOnly
+if ($existing -and $existing.State -ne "Ready" -and -not $checksOnly) {
     throw "The Antigravity task is running, disabled or unavailable. Left it unchanged."
+}
+$launcher = Join-Path $WorkerHome "run_antigravity_worker.ps1"
+if ($existing) {
+    # Never source a script or select credential helpers from a task argument.
+    # Compare the registered launcher with the explicitly selected home.
+    $actions = @($existing.Actions)
+    if ($actions.Count -ne 1 -or $actions[0].Arguments -notmatch '(?:^|\s)-File\s+(?:"([^"]+)"|(\S+))\s*$') {
+        throw "Cannot verify the existing Antigravity launcher. Task unchanged."
+    }
+    $registered = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+    if ($registered -ne $launcher) {
+        throw "Antigravity uses a different launcher. Verify its folder and specify -WorkerHome. Task unchanged."
+    }
+}
+if (-not (Test-Path -LiteralPath $WorkerHome -PathType Container)) {
+    throw "Select an existing worker home."
 }
 
 $sourceWorker = Join-Path $PSScriptRoot "antigravity_build_worker.py"
@@ -63,9 +83,6 @@ $env:DIETER_AGY_GEMINI_MODEL = $GeminiModel
 $env:DIETER_AGY_FALLBACK_MODEL = $FallbackModel
 $env:DIETER_AGY_GEMINI_RESERVE = $GeminiReserve
 $env:DIETER_AGY_FALLBACK_FLOOR = $FallbackFloor
-if (-not (Test-Path -LiteralPath $WorkerHome -PathType Container)) {
-    throw "Select an existing worker home."
-}
 & $pythonExe $sourceWorker --preflight
 if ($LASTEXITCODE -ne 0) { throw "Antigravity preflight failed. Worker and task unchanged." }
 
@@ -85,8 +102,8 @@ try {
 } finally {
     $env:DIETER_BUILD_TOKEN = $savedToken
 }
-if ($CheckOnly) {
-    Write-Output "Checks passed. Existing task: $([bool]$existing). No changes."
+if ($checksOnly) {
+    Write-Output "Checks passed. Existing task: $([bool]$existing). Worker and task unchanged."
     return
 }
 Copy-Item -LiteralPath $sourceWorker -Destination $destWorker -Force
@@ -102,7 +119,6 @@ $localReposJson = ($localRepos | ConvertTo-Json -Compress)
 if (-not $localReposJson) { $localReposJson = "{}" }
 
 $gpuVal = if ($Gpu) { "1" } else { "0" }
-$launcher = Join-Path $WorkerHome "run_antigravity_worker.ps1"
 # Treat paths as literal data, including spaces, apostrophes and dollar signs.
 function ConvertTo-LauncherLiteral([string]$Value) {
     return "'" + $Value.Replace("'", "''") + "'"

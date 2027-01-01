@@ -401,3 +401,58 @@ cannot clear a commitment or undo revocation.
 This is a storage contract only. Connecting authenticated owner decisions
 and dependency edits to these writes, enforcing storage access and rollback
 protection, and proving recovery remain prerequisites for live use.
+
+### Closing a stopped attempt after revocation
+
+After permanent withdrawal, a committed stage can still be marked cancelled
+or failed in the simulation. The trusted lookup must also confirm revocation
+and explicitly allow reporting that exit with `allow_revoked_exit=True`.
+Another app can supply this decision for the original owner and paired
+device without granting registration or launch permission. The journal
+must have a verified outcome for the same directive, stage and reservation.
+
+The conditional write keeps revocation permanent. A lost acknowledgement
+can be repeated for that outcome only. Completion, checkpoints and missing
+exit evidence leave the revoked commitment unresolved. No live decision
+source, process signal or launch is enabled.
+
+### Owner decisions in the paired simulation
+
+Another app can pass its server-selected directive, Studio store and test
+bucket to `StudioAuthority`. The project and linked report must belong to
+the same active admin. The simulation uses one Studio question per job.
+Only the signed-in owner's direct answer through this adapter can authorize
+the exact sequence. Ordinary question answers, assistant messages and
+project starts cannot do that. A crash between saving an answer and
+recording its authority leaves the sequence blocked.
+
+Pass `authority.sequence` to the paired check. Studio checks the owner,
+question, report, project, pending approvals and prerequisite reports again
+at admission. Changing the prerequisite list blocks the original approval.
+After a prerequisite changes, call `sync()` to update the shared fence.
+Repeat it after a lost reply. Withdrawal is permanent. A failed shared
+write leaves withdrawal unconfirmed until the fence is verified.
+
+The adapter runs in disposable tests only. No production owner route, cloud
+storage or live training is configured. Before enabling it, bind the owner
+actions to the protected Studio UI, coordinate all prerequisite edits with the
+shared fence before acknowledging them, and protect against stale storage
+and restored copies. A local database read cannot serialize cloud writers.
+Recovery, Now links and GPU coverage still need verification.
+
+### Protected simulation actions
+
+Another app can mount `owner_router(authority, origin)` behind Studio's
+signed-in session middleware for one server-selected simulation. Use a fixed
+trusted HTTPS origin from configuration. Never infer it from request headers.
+POST to `/apps/issues/research/{question_id}/{action}` with the exact
+`X-Research-Binding` from the displayed question and browser Origin.
+Use `approve` or `decline` for the pending question and `withdraw` to
+revoke permission. Withdrawal fences future launches even if the question
+is still open. It does not prove an existing process exited. Check
+`launch_pending_exit` and reconcile that attempt separately.
+
+Retry the identical action after an uncertain reply. A recorded answer
+confirms the decision only. Admission still checks prerequisites. A retry
+can synchronize a durable direct decision but cannot promote a generic
+answer or undo withdrawal. A conflict requires checking Studio again.

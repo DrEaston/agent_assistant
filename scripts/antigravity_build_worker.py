@@ -286,6 +286,17 @@ def preflight(runner=run):
         return None, "cli-unavailable"
 
 
+def report_idle(reason):
+    """A separate endpoint keeps older servers from treating a hold as a claim."""
+    req = urllib.request.Request(
+        f"{DIETER}/chat/api/runners/antigravity/heartbeat",
+        data=json.dumps({"reason": reason}).encode(),
+        headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"], "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=15):
+        pass
+
+
 def checkin(model=""):
     """Ask Dieter for the next build claimable by Antigravity."""
     body = json.dumps(capabilities(model)).encode()
@@ -777,6 +788,11 @@ def loop_once(check=preflight):
         if _LAST_QUOTA_NOTE["state"] != pool:
             log(f"preflight: skipping claim ({pool})")
             _LAST_QUOTA_NOTE["state"] = pool
+        try:
+            report_idle(pool)
+        except (OSError, ValueError, KeyError):
+            # Stay idle even if Studio is unreachable. Retry on the next poll.
+            pass
         return None
     _LAST_QUOTA_NOTE["state"] = ""
     try:

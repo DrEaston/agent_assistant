@@ -57,7 +57,7 @@ class AcademyStore:
 
     # Additive presentation fields (Studio #412). Old rows get empty defaults; nothing is rewritten.
     NEW_COLUMNS = {
-        "academy_evidence": (("quest_id", "INTEGER"),),
+        "academy_evidence": (("quest_id", "INTEGER"), ("discussion_parent", "INTEGER")),
         "academy_campaigns": (("track", "TEXT NOT NULL DEFAULT ''"), ("summary", "TEXT NOT NULL DEFAULT ''"),
                               ("storyline_json", "TEXT NOT NULL DEFAULT '{}'")),
         "academy_skills": (("chapter_order", "INTEGER NOT NULL DEFAULT 0"), ("story_beat", "TEXT NOT NULL DEFAULT ''")),
@@ -196,15 +196,15 @@ class AcademyStore:
         return result
 
     def record_evidence(self, skill_id, actor_type, actor_id, evidence_type, answer, hints=0, *,
-                        quest_id=None, after=None):
+                        quest_id=None, after=None, discussion_parent=None):
         # A rendered form can create only one successor. Check inside the insert
         # so simultaneous taps and a stale Back page cannot create extra XP.
         cur = self._conn().execute("""INSERT INTO academy_evidence
-          (skill_id,actor_type,actor_id,evidence_type,answer,hints,quest_id)
-          SELECT ?,?,?,?,?,?,? WHERE ? IS NULL OR ? = (
+          (skill_id,actor_type,actor_id,evidence_type,answer,hints,quest_id,discussion_parent)
+          SELECT ?,?,?,?,?,?,?,? WHERE ? IS NULL OR ? = (
             SELECT COALESCE(MAX(id),0) FROM academy_evidence
             WHERE skill_id=? AND actor_type=? AND actor_id=?)""",
-          (skill_id, actor_type, actor_id, evidence_type, answer, hints, quest_id,
+          (skill_id, actor_type, actor_id, evidence_type, answer, hints, quest_id, discussion_parent,
            after, after, skill_id, actor_type, actor_id))
         self.db._commit()
         return cur.lastrowid if cur.rowcount else 0
@@ -307,6 +307,13 @@ class AcademyStore:
             evidence_type = "challenge"
         return self.record_evidence(skill_id, "learner", str(user_id), evidence_type, answer.strip(), max(0, min(int(hints), 20)),
                                     quest_id=skill["quest"]["id"], after=after)
+
+    def submit_discussion(self, user_id, previous, quest_id, replies):
+        # Keep the original and learner words readable to manual reviewers too.
+        answer = previous["answer"] + "".join("\n\nFollow-up: " + text for text in replies)
+        return self.record_evidence(previous["skill_id"], "learner", str(user_id),
+                                    previous["evidence_type"], answer, previous["hints"],
+                                    quest_id=quest_id, after=previous["id"], discussion_parent=previous["id"])
 
     def attempts(self, user_id, campaign_id, skill_id):
         return self._conn().execute("""

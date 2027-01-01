@@ -59,6 +59,89 @@ class Studio218RunnerPathTests(unittest.TestCase):
         self.assertEqual(claimed["id"], build["id"])
         self.assertEqual(claimed["builder_lane"], lanes.ANTIGRAVITY)
 
+    def report_model(self, claim, requested, actual, company, **changes):
+        from tests.test_antigravity_worker import worker
+
+        data = worker.token_usage_payload({"model_id": actual}, requested, "completed", 1)
+        self.assertEqual(data["provider"], company)
+        data.update(changes)
+        with mock.patch.object(chat_routes, "builds", return_value=self.builds), \
+                mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "token"}):
+            return chat_routes.build_token_usage(claim["id"], data, "token", claim["claimed_by_worker"],
+                                                 claim["lease_token"])
+
+    def test_antigravity_identity_follows_the_attempt_even_across_retries(self):
+        build = self.queued()
+        first = self.builds.runner_claim("antigravity", "one", "gemini-test (configured)")
+        self.assertTrue(self.report_model(first, "gemini-test", "claude-test", "anthropic")["saved"])
+        self.assertFalse(self.report_model(first, "gemini-test", "claude-test", "anthropic")["saved"])
+        self.assertTrue(self.builds.runner_release("antigravity", build["id"], first["lease_token"], "one"))
+        second = self.builds.runner_claim("antigravity", "two", "claude-test (configured)")
+        self.assertEqual(self.report_model(first, "gemini-test", "gemini-test", "google").status_code, 409)
+        self.assertTrue(self.report_model(second, "claude-test", "gpt-test", "openai")["saved"])
+        self.assertEqual(self.builds._row(build["id"])["runner_model"], "gpt-test")
+        self.builds.record_runner(build["id"], "antigravity", "reply-guess")
+        bars = self.builds.timeline(1)["builds"]
+        self.assertCountEqual([(b["builder"], b["requested_model"], b["runner_model"]) for b in bars],
+                              [("antigravity", "gemini-test", "claude-test"),
+                               ("antigravity", "claude-test", "gpt-test")])
+        self.assertNotIn(first["lease_token"], str(bars))
+
+    def test_antigravity_rejects_mismatched_stale_and_ambiguous_evidence(self):
+        build = self.queued()
+        claim = self.builds.runner_claim("antigravity", "one", "gemini-test (configured)")
+        args = ("gemini-test", "claude-test", "anthropic")
+        self.assertEqual(self.report_model(dict(claim, claimed_by_worker="two"), *args).status_code, 409)
+        for override in ({"source_kind": "response"}, {"requested_model": "gemini-other"},
+                         {"runner": "other"}):
+            self.assertFalse(self.report_model(claim, *args, **override)["saved"])
+        self.builds._set(build["id"], lease_until=time.time() - 5)
+        self.assertFalse(self.report_model(claim, *args)["saved"])
+        self.builds._set(build["id"], lease_until=time.time() + 60)
+        self.assertTrue(self.report_model(claim, *args)["saved"])
+        self.report_model(claim, "gemini-test", "gpt-test", "openai")
+        self.assertFalse(self.report_model(claim, *args)["saved"])
+        self.builds._finish_execution(build["id"], "completed")
+        self.assertFalse(self.report_model(claim, *args)["saved"])
+        self.assertEqual(self.builds.timeline(1)["builds"][0]["runner_model"], "not reported")
+
+    def test_independent_review_excludes_every_actual_builder_on_the_same_pull(self):
+        build = self.queued()
+        self.builds._set(build["id"], pull_request=49, github_pr=50)
+        for actual, company in (("claude-test", "anthropic"), ("gpt-test", "openai")):
+            claim = self.builds.runner_claim("antigravity", "one", "gemini-test (configured)")
+            self.assertTrue(self.report_model(claim, "gemini-test", actual, company)["saved"])
+            self.builds.runner_release("antigravity", build["id"], claim["lease_token"], "one")
+        self.builds._set(build["id"], status="replied")
+        other = self.queued()
+        self.builds._set(other["id"], pull_request=50, repo="example/other", status="replied")
+        followup = self.builds.start(build["chat_id"], "review")
+        packet = self.builds.for_run(followup["id"])
+        self.assertEqual(packet["independent_review_limits"], [{
+            "pull_request": 50, "excluded_lanes": ["antigravity", "claude", "claude_duet", "codex"],
+            "excluded_companies": ["anthropic", "openai"], "identity_unknown": False}])
+        self.assertNotIn(claim["lease_token"], str(packet))
+        self.assertIn("exact current commit", packet["instructions"])
+        self.assertEqual(self.builds._antigravity_reviews({"user_id": 2, "id": 500}, {50}), [])
+        # A pre-PR attempt can have only a work reference. It still counts on a later push.
+        self.builds._set(other["id"], pull_request=None, repo="")
+        with mock.patch.object(self.builds, "_refresh"):
+            self.builds._save_work(other, "test-branch", 50, "")
+        self.assertTrue(self.builds.for_run(followup["id"])["independent_review_limits"][0]["identity_unknown"])
+
+    def test_unverified_attempt_blocks_review_even_with_a_configured_or_reply_model(self):
+        build = self.queued()
+        self.builds.runner_claim("antigravity", "one", "gemini-test (configured)")
+        self.builds._set(build["id"], pull_request=51, runner_model="claude-test")
+        limit, = self.builds._antigravity_reviews({"id": 500, "user_id": 1}, {51})
+        self.assertTrue(limit["identity_unknown"])
+        self.assertEqual(limit["excluded_lanes"], ["antigravity"])
+        self.assertEqual(limit["excluded_companies"], [])
+        mixed = lanes.antigravity_review_limits(52, [("antigravity", "gemini-test"), ("codex", None),
+                                                     ("antigravity", "claude-test (configured)")])
+        self.assertEqual(mixed["excluded_companies"], ["google", "openai"])
+        self.assertTrue(mixed["identity_unknown"])
+
     def test_studio_218_provider_slot_limit_is_rechecked_for_each_claim(self):
         first = self.queued()
         second = self.queued()

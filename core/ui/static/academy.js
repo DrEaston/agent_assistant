@@ -70,6 +70,65 @@
     buttons.forEach(function (b) { b.addEventListener("click", function () { apply(b.getAttribute("data-track")); }); });
   }
 
+  function initDiscussion(root) {
+    var start = root.querySelector("button"), log = root.querySelector("div");
+    var reply = root.querySelector("form"), input = reply.querySelector("textarea");
+    var status = root.querySelector("[role=status]"), assess = root.querySelector("[data-academy-submit]");
+    var turns = [], question = "";
+    function line(text) {
+      var p = document.createElement("p");
+      p.textContent = text;
+      log.appendChild(p);
+    }
+    async function ask() {
+      start.hidden = reply.hidden = assess.hidden = true;
+      status.textContent = "Asking Deeter with your subscription?";
+      var controller = new AbortController();
+      var timer = setTimeout(function () { controller.abort(); }, 100000);
+      try {
+        var result = await fetch(root.dataset.discussion, {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(turns), signal: controller.signal, redirect: "error"
+        });
+        if (!result.ok) throw new Error(String(result.status));
+        question = (await result.json()).question;
+        if (question && turns.length < 12) {
+          line("Deeter: " + question);
+          status.textContent = "Replies stay on this page until you submit for assessment.";
+          reply.hidden = false;
+          input.focus();
+        } else {
+          status.textContent = "Ready for independent assessment.";
+          assess.hidden = false;
+          assess.querySelector("button").focus();
+        }
+      } catch (error) {
+        if (error.message === "409") {
+          status.textContent = "Check your latest attempt before continuing.";
+          return;
+        }
+        status.textContent = "Deeter is unavailable. Your replies are still on this page.";
+        start.textContent = "Try again";
+        start.hidden = false;
+        assess.hidden = !turns.length;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    start.addEventListener("click", ask);
+    reply.addEventListener("submit", function (event) {
+      event.preventDefault();
+      var text = input.value.trim();
+      if (!text || reply.hidden) return;
+      turns.push({question: question, reply: text});
+      assess.elements.answer.value = JSON.stringify(turns.map(function (turn) { return turn.reply; }));
+      line("You: " + text);
+      input.value = "";
+      ask();
+    });
+    root.hidden = false;
+  }
+
   function initAttempt(form) {
     var button = form.querySelector("button");
     var status = form.querySelector("[role=status]");
@@ -154,6 +213,7 @@
     document.querySelectorAll("[data-academy-check]").forEach(initCheck);
     document.querySelectorAll("[data-academy-filters]").forEach(initFilters);
     if (window.fetch && window.AbortController) {
+      document.querySelectorAll("[data-discussion]").forEach(initDiscussion);
       document.querySelectorAll("[data-academy-submit], [data-academy-grade]").forEach(initAttempt);
     }
     initCopy();

@@ -1128,6 +1128,18 @@ def runner_claim(provider: str, capabilities: dict = Body(default={}), x_dieter_
     return builds().runner_work(provider, capabilities)
 
 
+@router.post("/chat/api/runners/antigravity/heartbeat")
+def antigravity_heartbeat(body: dict = Body(...), x_dieter_build: str = Header("")):
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    reason = body.get("reason")
+    if reason not in ("quota-low", "usage-unavailable", "sign-in-required", "sign-in-unverified",
+                      "model-unavailable", "cli-missing", "cli-unavailable"):
+        return JSONResponse({"error": "Unknown idle reason."}, status_code=422)
+    builds().antigravity_idle(reason)
+    return {"ok": True}
+
+
 @router.post("/chat/api/runners/{provider}/finish/{build_id}")
 def runner_finish(provider: str, build_id: int, body: dict = Body(default={}),
                   x_dieter_build: str = Header(""), x_dieter_worker: str = Header(""),
@@ -1242,15 +1254,20 @@ def build_read(build_id: int, x_dieter_build: str = Header(""), x_dieter_worker:
 @router.post("/chat/api/builds/{build_id}/token-usage")
 def build_token_usage(build_id: int, payload: dict = Body(default={}), x_dieter_build: str = Header(""),
                       x_dieter_worker: str = Header(""), x_dieter_attempt: str = Header("")):
-    """Other workers retain the retired no-op response."""
+    """Antigravity reports attempt identity only. Token accounting stays retired for that lane."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
     lost = _lost(build_id, payload, x_dieter_worker, x_dieter_attempt)
     if lost:
         return lost
-    if not builds()._row(build_id):
+    store = builds()
+    row = store._row(build_id)
+    if not row:
         return JSONResponse({"error": "No such build."}, status_code=404)
-    if payload.get("provider") == "deepseek" and builds()._row(build_id)["builder_lane"] == "deepseek":
+    if row["builder_lane"] == "antigravity":
+        saved = store.save_antigravity_model(build_id, x_dieter_worker, x_dieter_attempt, payload)
+        return {"ok": True, "saved": saved}
+    if payload.get("provider") == "deepseek" and row["builder_lane"] == "deepseek":
         try:
             saved = builds().save_deepseek_usage(build_id, x_dieter_worker, x_dieter_attempt, payload)
         except ValueError as exc:
@@ -1748,7 +1765,8 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            worker_id=body.get("worker_id") or x_dieter_worker,
                            attempt=body.get("attempt") or x_dieter_attempt,
                            failure=body.get("failure"), next_owner=body.get("next_owner"))
-    if done and body.get("runner_model"):
+    if done and body.get("runner_model") and row.get("builder_lane") != "antigravity":
+        # Antigravity supplies its model separately. A late completion must not label a requeued build.
         # Every runner reports the model that ran when it finishes (Studio #215): Codex learns it only from its own
         # run, after the check-in that claimed the build.
         lane = row.get("builder_lane") or ("codex" if row.get("model") == "codex" else "claude")

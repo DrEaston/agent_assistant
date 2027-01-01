@@ -6698,16 +6698,61 @@ def todo_rows():
     return rows
 
 
+def learning_campaigns(conn, user_id):
+    campaigns = {}
+    for row in conn.execute("""
+        SELECT c.title AS campaign, s.*, EXISTS(
+            SELECT 1 FROM academy_quests q WHERE q.skill_id=s.id AND q.disposition='accepted'
+        ) AS quest FROM academy_campaigns c JOIN academy_skills s ON s.campaign_id=c.id
+        WHERE c.user_id=? AND c.status NOT IN ('archived','done','complete','completed')
+        ORDER BY c.id, s.id""", (user_id,)):
+        cid = row["campaign_id"]
+        campaign = campaigns.setdefault(cid, dict(id=cid, title=row["campaign"], skills=[]))
+        campaign["skills"].append(dict(row))
+    for campaign in campaigns.values():
+        mastery = {s["skill_key"]: s["mastery"] for s in campaign["skills"]}
+        for skill in campaign["skills"]:
+            skill["available"] = all(mastery.get(k, 0) >= 2 for k in json.loads(skill["prerequisites"]))
+    return campaigns.values()
+
+
 def personal_today_priorities():
     """Read-only personal work for Today; intentionally no LLM or state changes."""
-    user_id = get_current_user_id()
-    conn = academy_routes.store._conn()
-    campaign_rows = conn.execute(
-        "SELECT id FROM academy_campaigns WHERE user_id=? AND status != 'archived' ORDER BY id", (user_id,)
-    ).fetchall()
-    campaigns = [academy_routes.store.campaign(user_id, row["id"]) for row in campaign_rows]
+    campaigns = learning_campaigns(academy_routes.store._conn(), get_current_user_id())
     projects = assistant_routes.board_store().panels()
     return today_page.personal_priorities(campaigns, projects, today=app_today())
+
+
+def training_summary(conn, user_id, today):
+    from apps.trainer.plan import KINDS, RUN_KINDS, week_start
+
+    start = week_start(today)
+    sessions = conn.execute(
+        "SELECT day, title, kind, miles FROM tr_sessions WHERE user_id=? AND day BETWEEN ? AND ? "
+        "ORDER BY day, slot='', slot, id", (user_id, start.isoformat(), (start + timedelta(days=6)).isoformat())
+    ).fetchall()
+    miles = sum(s["miles"] or 0 for s in sessions if s["kind"] in RUN_KINDS)
+    plans = [s["title"] or KINDS.get(s["kind"], s["kind"]) for s in sessions if s["day"] == today.isoformat()]
+    if not plans:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(trainer_imported_workouts)")}
+        visible = "AND COALESCE(strava_deleted_at,'')='' " if "strava_deleted_at" in columns else ""
+        last = conn.execute(
+            "SELECT title, activity_type FROM trainer_imported_workouts WHERE user_id=? "
+            + visible + "ORDER BY started_at DESC, id DESC LIMIT 1", (user_id,)).fetchone() if columns else None
+        if last:
+            plans.append("Last workout: " + (last["title"] or last["activity_type"] or "Workout"))
+    return f"{miles:g} mi planned this week / " + (", ".join(plans) or "No session today")
+
+
+def morning_day_ahead():
+    """Read the local plan and imports without triggering sync or coach check-ins."""
+    learning = _quietly("next lesson", lambda: today_page.personal_priorities(
+        learning_campaigns(db.connect(), get_current_user_id()))["learning"], [])
+    meals = _quietly("meal plan", planned_meal_rows, [])
+    lists = _quietly("shopping lists", lambda: shopping.active_summaries(1), [])
+    return {"learning": learning, "training": _quietly("training plan", lambda: training_summary(
+                db.connect(), get_current_user_id(), app_today())),
+            "meal": meals[0] if meals else None, "shopping": lists[0] if lists else None}
 
 
 def render_today_page(request: Request):
@@ -6722,7 +6767,7 @@ def render_today_page(request: Request):
         shopping=shopping_lists[0] if shopping_lists else None,
         last_workout=last[0] if last else None,
         playlist_drafts=_quietly("playlists", lambda: len(db.get_playlist_drafts()), 0),
-        studio=_quietly("Studio", lambda: studio_routes.store().summary()) if current_user_is_admin(request) else None,
+        studio=_quietly("Studio", lambda: studio_routes.store().summary(), {}) if current_user_is_admin(request) else None,
         morning=_quietly("Morning review", lambda: studio_routes.store().morning_ready(get_current_user_id())) if current_user_is_admin(request) else None,
         logbook=_quietly("Logbook", lambda: logbook_connector.store().today()),
         media=_quietly("Media", lambda: media_connector.store().today()),
@@ -9194,7 +9239,8 @@ def assign_recipe_image_form(
 # STUDIO (apps/issues): problem reports and change requests, for Claude to read through the connector
 # ============================================================================
 
-studio_routes.configure(db, require_admin, summarize=model_app_feedback_summary, areas=studio_area_options())
+studio_routes.configure(db, require_admin, summarize=model_app_feedback_summary, areas=studio_area_options(),
+                        day_ahead=morning_day_ahead)
 _after_db_ready.append(studio_routes.startup)
 app.include_router(studio_routes.router)
 
