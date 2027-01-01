@@ -184,13 +184,13 @@ class CampaignTests(unittest.TestCase):
         self.store.start_campaign(1, KIWI, cooldown_seconds=10)
         job = self.store.directive(1)["start"]
         for reason, text in {
-            "clients": "another app is using Bertha's GPU.",
+            "clients": "Lab found a possible competing GPU workload.",
             "memory": "under 20 GiB VRAM free.",
-            "activity": "GPU utilization above 10%.",
+            "activity": "GPU or memory load was high in the last Lab sample.",
             "reserved": "Bertha's GPU is reserved.",
             "sampling": "confirming the GPU is quiet.",
-            "blocked": "Bertha's GPU wasn't free.",
-            "1234 private/app.exe": "Bertha's GPU wasn't free.",
+            "blocked": "Lab couldn't verify GPU readiness.",
+            "1234 private/app.exe": "Lab couldn't verify GPU readiness.",
         }.items():
             with self.subTest(reason=reason):
                 self.store.report(1, dict(job, state="running", note=reason))

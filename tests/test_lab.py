@@ -154,7 +154,7 @@ class Store(unittest.TestCase):
         self.assertEqual(run, self.store.directive(1)["start"]["run"])
         self.assertIn("3 need run · 3 queued", self.page())
         self.store.report(1, {"run": run, "state": "running", "stage": "SUPPORT epoch 2/5"})
-        self.assertNotIn("wasn&#39;t free", self.page())
+        self.assertNotIn("verify GPU readiness", self.page())
         self.assertIn("SUPPORT epoch 2/5", self.page())
         self.store.report(1, {"run": run, "state": "failed", "note": "timeout"})
         html = self.page()
