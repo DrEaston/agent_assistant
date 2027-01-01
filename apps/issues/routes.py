@@ -664,7 +664,7 @@ def _report_now(report_id, report):
 RANK = {"high": 0, "normal": 1, "low": 2}
 
 
-def start_report(report_id, chained=False, idle=False):
+def start_report(report_id, chained=False, idle=False, manual=False):
     """Hand a report to Claude Code now (the page's Start now button, and the studio_start_now tool). Returns
     {"started": bool, "say": why or what happened, "chat_id"}."""
     report = store().report(report_id)
@@ -713,7 +713,7 @@ def start_report(report_id, chained=False, idle=False):
                          "and mark the report done (docs/claude_runs.md, step 4).")
     build = chat_routes.builds().start(chat_id, request_text, report_id=report_id, area=report.get("area") or "",
                                        rank=RANK.get(report.get("priority"), 1), chained=chained,
-                                       idle=idle, studio_start=True)
+                                       idle=idle, studio_start=True, manual_start=manual)
     chats.add(chat_id, "assistant", build["say"], actions=[{"type": "build_started"}])
     _state["db"].append_app_feedback_report_action(
         report_id, STARTED, "Started Claude Code from Studio." if build["status"] == "starting" else build["say"],
@@ -931,6 +931,7 @@ def studio_now(request: Request):
     return render("studio_now.html", request, title="Now", now=now_list(request), costs=costs,
                   builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
+                  daily_caps=chat_builds.build_caps.policy(builds, user),
                   codex_slots=_codex_slots(builds, user), machine_lanes=_machine_lanes(builds, user),
                   research=chat_routes.research_view(user),
                   lanes=_lanes_status(builds, user), incidents=_incidents(user))
@@ -1361,6 +1362,20 @@ def studio_codex_slot_policy(request: Request, mode: str = Form("strict_pace"), 
     return RedirectResponse(url=NOW, status_code=303)
 
 
+@router.post(NOW + "/daily-caps")
+def studio_daily_caps(request: Request, mode: str = Form(...), codex: int = Form(...),
+                      claude: int = Form(...), antigravity: int = Form(...), deepseek: int = Form(...)):
+    admin(request)
+    from core.chat import build_caps, routes as chat_routes
+
+    try:
+        build_caps.save(chat_routes.builds(), _user_id(), mode,
+                        dict(codex=codex, claude=claude, antigravity=antigravity, deepseek=deepseek))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url=NOW, status_code=303)
+
+
 @router.post(NOW + "/codex-slots")
 def studio_codex_slots(request: Request, slots: int = Form(1), then: str = Form("")):
     """How many Codex builds one PC may run at once (Studio #191). Lowering it never stops a running build."""
@@ -1480,7 +1495,7 @@ def studio_queue_all(request: Request):
 def studio_start(request: Request, report_id: int, then: str = ""):
     admin(request)
     require_report(report_id)
-    start_report(report_id)  # the page says why when it didn't start (not set up, done, or already working)
+    start_report(report_id, manual=True)  # the page says why when it didn't start (not set up, done, or already working)
     back = {"questions": f"{BASE}/questions", "now": "/apps/issues/now"}.get(then, f"{BASE}/{report_id}")
     return RedirectResponse(url=back, status_code=303)
 
