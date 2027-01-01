@@ -11,7 +11,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from .research_jobs import Clearance, Directive, FRESH_SECONDS, STAGES, positive
 
@@ -42,6 +42,8 @@ class Decision:
     approved: bool
     revoked: bool
     dependencies_met: bool
+    # Only the trusted source can delegate reservation binding to the paired device.
+    allow_registration: bool = False
 
 
 def eligible(decision):
@@ -60,6 +62,8 @@ class Reservations:
                 owner INTEGER NOT NULL, build INTEGER NOT NULL, stage TEXT NOT NULL,
                 scope TEXT NOT NULL, committed INTEGER NOT NULL DEFAULT 0,
                 revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner, build, stage))""")
+            if "registered_ref" not in {row[1] for row in db.execute("PRAGMA table_info(research_reservation)")}:
+                db.execute("ALTER TABLE research_reservation ADD COLUMN registered_ref TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def _write(self):
@@ -74,14 +78,16 @@ class Reservations:
         spec = decision.directive
         scope = _scope(spec, decision.stage, decision.reservation_ref)
         with self._write() as db:
-            key = spec.owner, spec.build, decision.stage
-            db.execute("""INSERT INTO research_reservation(owner, build, stage, scope)
-                          VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING""", (*key, scope))
-            return self._row(db, key) == (scope, 0, 0)
+            return self._bind(db, (spec.owner, spec.build, decision.stage), scope, "")
+
+    def _bind(self, db, key, scope, reference):
+        db.execute("""INSERT INTO research_reservation(owner, build, stage, scope, registered_ref)
+                      VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""", (*key, scope, reference))
+        return self._row(db, key) == (scope, 0, 0, reference)
 
     @staticmethod
     def _row(db, key):
-        return db.execute("""SELECT scope, committed, revoked FROM research_reservation
+        return db.execute("""SELECT scope, committed, revoked, registered_ref FROM research_reservation
                              WHERE owner=? AND build=? AND stage=?""", key).fetchone()
 
     def revoke(self, spec, stage):
@@ -94,16 +100,28 @@ class Reservations:
                           DO UPDATE SET revoked=1""", key)
             return bool(self._row(db, key)[1])
 
-    def admit(self, owner, device, build, verify):
+    def admit(self, owner, device, build, verify, *, register=None):
         """Commit before returning permission. Lost replies leave the stage fenced."""
         with self._write() as db:
             decision = self.lookup(owner, device, build)
+            if not eligible(decision):
+                return False
+            key = owner, build, decision.stage
+            row = self._row(db, key)
+            registered = row[3] if row else ""
+            if register is not None or registered:
+                # A registered reference is never an approval. Verify the current
+                # directive against the original scope again before commitment.
+                if decision.allow_registration is not True or decision.reservation_ref != "":
+                    return False
+                decision = replace(decision, reservation_ref=register or registered)
             scope = verify(decision)
             if not scope:
                 return False
-            key = owner, build, decision.stage
+            if register is not None:
+                return self._bind(db, key, scope, register)
             if not decision.reservation_ref:
-                return self._row(db, key) is None
+                return row is None
             return db.execute("""UPDATE research_reservation SET committed=1
                                  WHERE owner=? AND build=? AND stage=? AND scope=?
                                  AND committed=0 AND revoked=0""", (*key, scope)).rowcount == 1
@@ -112,10 +130,15 @@ class Reservations:
 def answer(owner, device, pinned, lookup, request):
     """Called under Studio's reservation lock. Nothing in the request selects an identity."""
     if (not positive(owner) or type(device) is not str or not device
-            or type(request) is not dict or set(request) != {"build", "nonce", "scope"}
+            or type(request) is not dict
+            or set(request) not in ({"build", "nonce", "scope"}, {"build", "nonce", "scope", "register"})
             or not positive(request["build"]) or request["build"] >= 2**63
             or type(request["nonce"]) is not str or not re.fullmatch("[0-9a-f]{48}", request["nonce"])
             or type(request["scope"]) is not str or not re.fullmatch("[0-9a-f]{64}", request["scope"])):
+        return {}
+    register = request.get("register")
+    if "register" in request and (not isinstance(lookup, Reservations) or type(register) is not str
+                                  or not re.fullmatch("[0-9a-f]{64}", register)):
         return {}
     if pinned() != device:
         return {}
@@ -131,14 +154,57 @@ def answer(owner, device, pinned, lookup, request):
             return request["scope"]
 
     if isinstance(lookup, Reservations):
-        if not lookup.admit(owner, device, build, verify):
+        if not lookup.admit(owner, device, build, verify, register=register):
             return {}
+        if register is not None:
+            return {"research_registered": request["nonce"]}
     else:
         # A snapshot alone can check eligibility but cannot commit a launch.
         decision = lookup(owner, device, build)
         if not verify(decision) or decision.reservation_ref:
             return {}
     return {"research_accepted": request["nonce"]}
+
+
+class ClaimRegistration:
+    """Acknowledge a pending journal claim. Never issue a local clearance."""
+
+    def __init__(self, journal, spec, *, clock=time.monotonic):
+        self._journal = journal
+        self._spec = spec
+        self._clock = clock
+        self._pending = None
+        self.registered = False
+
+    def _claim(self):
+        spec = self._spec
+        try:
+            pending = self._journal.pending_reservation(spec, spec.worker, spec.revision)
+            if not pending or not pending[1]:
+                return None
+            stage, token, _ = pending
+            reference = reservation_ref(token)
+            return {"build": spec.build, "scope": _scope(spec, stage[0], reference), "register": reference}
+        except (sqlite3.Error, OSError, ValueError):
+            # An unavailable local journal must not interrupt chat or Lab work.
+            return None
+
+    def request(self):
+        self.registered = False
+        self._pending = None
+        claim = self._claim()
+        if not claim:
+            return {}
+        nonce = secrets.token_hex(24)
+        self._pending = nonce, self._clock(), claim
+        return dict(claim, nonce=nonce)
+
+    def receive(self, accepted):
+        pending, self._pending = self._pending, None
+        if pending:
+            nonce, started, claim = pending
+            self.registered = (type(accepted) is str and accepted == nonce and self._claim() == claim
+                               and started <= self._clock() < started + FRESH_SECONDS)
 
 
 class ClearanceCheck:
