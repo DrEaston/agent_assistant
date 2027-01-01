@@ -306,3 +306,25 @@ durable Studio reservations, serialize revocation with launch commitment
 and reconcile lost acknowledgements. The test supplies the reservation
 reference independently after the simulated claim. No live dispatcher,
 process control, polling loop or new approval storage is enabled.
+
+### Committing a simulated launch once
+
+Wrap the trusted decision lookup in `Reservations` with a shared, disposable
+SQLite file for the server simulation. A plain lookup can check a claim only.
+After a local claim the fixture supplies the reservation reference to
+`bind` independently. The stored fingerprint binds the device, directive,
+stage and reference. Another app can use the same wrapper around its Studio
+decision source. No raw token, input, path or recipe is stored here.
+
+A write transaction covers the current lookup, scope and final device check
+and the single launch commitment. A stage revocation through `revoke` wins
+even before binding, or reports that a commitment already exists and the
+process may need reconciliation. An existing commitment never proves a
+process started. Lost replies, expired grants, competing work and failed
+local checks after commitment leave the stage blocked across restarts.
+There is deliberately no automatic release or second attempt.
+
+This fixture does not coordinate multiple cloud instances. Production still
+needs authoritative shared storage, authenticated claim registration,
+stage transitions and reconciliation with the local journal before any
+retry. No production lookup or dispatcher is configured.
