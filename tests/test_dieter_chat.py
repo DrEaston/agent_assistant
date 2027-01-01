@@ -1,6 +1,7 @@
 """Dieter's chat on the main site (core/connector/chat.py) and Kitchen recipe changes through it
 (apps/kitchen/recipe_changes.py): propose, review card, save, history, restore."""
 
+import json
 import os
 import re
 import secrets
@@ -213,6 +214,26 @@ class MainSiteChatTests(unittest.TestCase):
                 mock.patch.object(self.api.claude_agent, "create", claude):
             return self.client.post("/api/dieter/action", json={"content": text, "page_url": page_url,
                                                                 "page_title": "Kitchen"}).json()
+
+    def test_ask_records_only_successful_read_arguments(self):
+        def last():
+            return self.db.connect().execute(
+                "SELECT tool_calls_json FROM dieter_conversations WHERE user_id=? ORDER BY id DESC LIMIT 1",
+                (self.user_id,)).fetchone()[0]
+
+        args = {"recipe_id": self.meal_id}
+        read = ("kitchen_get_recipe", args)
+        data = self.ask("what went into those tacos?", "/apps/recipes", script([read], "Tortillas."))
+        self.assertNotIn("_tool_calls", data)
+        self.assertEqual(json.loads(last()), [{"tool": read[0], "args": args}])
+        self.ask("which one?", "/apps/recipes", script("Which recipe?"))
+        self.assertEqual(json.loads(last()), [])
+        self.ask("try again", "/apps/recipes", script([read, ("unknown", {})], "No."))
+        self.assertIsNone(json.loads(last()))
+        with mock.patch.object(self.api.memory_connector.store(), "is_unlocked", return_value=True), \
+                mock.patch.object(self.api.memory_learn, "record_private"):
+            self.ask("private question", "/apps/recipes", script([read], "Here."))
+        self.assertIsNone(last())
 
     def test_kitchen_recipe_change_through_the_chat(self):
         page = f"/apps/recipes/meals/{self.meal_id}"
