@@ -4,12 +4,12 @@ import json
 import math
 import re
 
-from .lab_recipes import RECIPES
-from .lab_scoring import METRICS, BASELINES, TRAINED, RADII, sections
+from .lab_recipes import HELDOUT_ADAPT, RECIPES
+from .lab_scoring import ADAPT_ARMS, METRICS, BASELINES, TRAINED, RADII, sections
 
 BATCH = 8
 MAX_ROWS = 4096
-METHODS = BASELINES + TRAINED
+METHODS = BASELINES + TRAINED + ADAPT_ARMS  # Append only, preserving stored method indices.
 CLIP_RECIPES = {rid for rid, spec in RECIPES.items() if spec["family"] == "calcium"
                 and spec["gpu"] and "{P4_MOVIE}" in spec["argv"]}
 LOSSES = ("default", "mse", "l1", "jump_l1", "anscombe_l1", "anscombe_mse", "charbonnier_jump")
@@ -72,7 +72,8 @@ def valid_row(rid, row):
                 and set(settings) == {"backend", "cosine", "margin", "clarify"} and integer(settings["backend"], 1)
                 and all(settings[k] <= 1 for k in ("cosine", "margin", "clarify")))
     if RECIPES[rid]["family"] == "calcium":
-        if not integer(settings.get("method"), len(METHODS)-1):
+        methods = METHODS if rid == HELDOUT_ADAPT else BASELINES + TRAINED
+        if not integer(settings.get("method"), len(methods)-1):
             return False
         if rid == "calcium_eval_calibrate":
             return (group == "calibration" and set(settings) == {"radius", "method"}

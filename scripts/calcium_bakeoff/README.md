@@ -47,6 +47,15 @@ own 70/30 split for region selection and evaluation. SUPPORT must beat both filt
 on dF/F SNR gain without losing on any of the three biological guardrails. This
 standalone check never changes the campaign winner.
 
+**Run Held-out SUPPORT Adapt (CUDA)** reuses those same arrays, splits, regions and filters.
+All three k=8 models use Anscombe L1. Each movie is divided by its own training-block
+99.5th percentile, with predictions converted back to counts before evaluation.
+ZeroShotAnscombe keeps the P4 weights. SelfSupTarget trains from scratch on each target.
+P4Finetune starts independently from the original P4 weights for three epochs at one tenth
+the learning rate. The notebook checks each model against both filters per recording.
+Only the highest dF/F SNR model on the first recording appears in the local comparison
+clip. This experiment is outside the campaign ladder.
+
 ## Look at the results
 
 For real recordings with trained models, open `comparison.png` in a browser. This looping
