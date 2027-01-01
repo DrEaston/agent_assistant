@@ -59,6 +59,7 @@ _ask_answer = None  # Phase 2 installs a verified provider adapter here; tests m
 _ask_companion = None
 _ask_companion_auth = None
 _ask_companion_lanes = None
+_research_decision = None
 _ask_included = None
 _ask_page_context = None
 _ask_action_submit = None
@@ -119,16 +120,18 @@ def configure_conversation_answer(answer=None):
     _ask_answer = answer
 
 
-def configure_conversation_companion(companion=None, authenticate=None, lanes=None):
+def configure_conversation_companion(companion=None, authenticate=None, lanes=None, *, research_decision=None):
     """Install a user-scoped companion broker without exposing its credentials to Deeter.
 
     `lanes` maps a pinned lane id (such as "bertha") and a user id to the authenticated
     device identity (`device-<token id>`) that lane is bound to, or None when none is paired.
+    The optional research lookup is only supplied by the restricted integration tests.
     """
-    global _ask_companion, _ask_companion_auth, _ask_companion_lanes
+    global _ask_companion, _ask_companion_auth, _ask_companion_lanes, _research_decision
     _ask_companion = companion
     _ask_companion_auth = authenticate
     _ask_companion_lanes = lanes
+    _research_decision = research_decision
 
 
 def configure_included_provider(provider=None):
@@ -659,12 +662,24 @@ def research_view(owner):
 
 
 def _research_exchange(identity, body):
-    if body.get("research_version") != 1 or not _ask_companion_lanes:
+    if not _ask_companion_lanes:
         return {}
-    from .research import monitor
     owner = identity["user_id"]
-    return monitor.exchange(owner, identity["worker_id"], _ask_companion_lanes("bertha", owner),
-                            body.get("research"))
+    device = identity["worker_id"]
+    result = {}
+    if body.get("research_version") == 1:
+        from .research import monitor
+        result = monitor.exchange(owner, device, _ask_companion_lanes("bertha", owner), body.get("research"))
+    if _research_decision and "research_check" in body:
+        from apps.issues.research_clearance import answer
+        try:
+            with chat_builds.Builds._reservation_lock:
+                result.update(answer(owner, device, lambda: _ask_companion_lanes("bertha", owner),
+                                     _research_decision, body["research_check"]))
+        except Exception:
+            # A failed lookup must withhold permission without losing a chat or Lab check-in.
+            return result
+    return result
 
 
 _lab = {}
