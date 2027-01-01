@@ -12,10 +12,11 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from fastapi import Request
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
 
 from apps.issues import routes as studio_routes
-from apps.issues.research_authority import APPROVE, DECLINE, StudioAuthority
+from apps.issues.research_authority import APPROVE, DECLINE, StudioAuthority, owner_router
 from apps.issues.research_clearance import (
     ClaimRegistration, ClearanceCheck, Decision, Reservations, StageReceipt, answer, reservation_ref,
 )
@@ -543,6 +544,62 @@ class ResearchClearance(unittest.TestCase):
         self.authority = StudioAuthority(self.studio, self.bucket, self.spec)
         self.enterContext(patch.object(routes, "_research_decision", self.authority.sequence))
         self.question = self.authority.ask()
+
+    def owner_client(self):
+        self.owner_fixture()
+        app = FastAPI()
+        origin = "https://studio.invalid"
+
+        @app.middleware("http")
+        async def session(request, call_next):
+            request.state.current_user = self.request.state.current_user
+            return await call_next(request)
+
+        app.include_router(owner_router(self.authority, origin))
+        self.url = f"/apps/issues/research/{self.question}/"
+        self.headers = {"Origin": origin, "X-Research-Binding": self.authority.binding}
+        return self.enterContext(TestClient(app, base_url=origin))
+
+    def test_research_actions_require_owner_origin_and_exact_job(self):
+        client = self.owner_client()
+        url = self.url + "approve"
+        for origin in ("", "http://studio.invalid", "https://studio.invalid/path"):
+            with self.assertRaises(ValueError):
+                owner_router(self.authority, origin)
+        self.assertEqual(client.get(url, headers=self.headers).status_code, 405)
+        for headers in ({}, {"Origin": "https://studio.invalid"},
+                        dict(self.headers, Origin="https://other.invalid"),
+                        dict(self.headers, **{"X-Research-Binding": "0" * 64})):
+            self.assertEqual(client.post(url, headers=headers).status_code, 403)
+        for path in (self.url + "start", "/apps/issues/research/0/withdraw"):
+            self.assertEqual(client.post(path, headers=self.headers).status_code, 404)
+        self.request.state.current_user["id"] = 2
+        for action in ("approve", "decline", "withdraw"):
+            self.assertEqual(client.post(self.url + action, headers=self.headers).status_code, 403)
+        self.assertTrue(self.studio.question(self.question)["open"])
+        self.assertEqual(self.bucket.generation, 1)
+
+    def test_owner_can_retry_lost_approval_and_withdrawal_without_reanswering(self):
+        client = self.owner_client()
+        with patch.object(self.studio, "answer", wraps=self.studio.answer) as save:
+            for action, expected in (("approve", {"recorded": "approve"}),
+                                     ("withdraw", {"withdrawn": True, "launch_pending_exit": False})):
+                url = self.url + action
+                self.bucket.lose_reply = True
+                self.assertEqual(client.post(url, headers=self.headers).status_code, 503)
+                self.bucket.lose_reply = False
+                self.assertEqual(client.post(url, headers=self.headers).json(), expected)
+                self.assertEqual("research_accepted" in self.send(self.new_check()), action == "approve")
+            self.assertEqual(client.post(self.url + "approve", headers=self.headers).status_code, 409)
+            save.assert_called_once_with(self.question, APPROVE, by="curtis")
+
+    def test_owner_decline_retries_only_the_same_answer(self):
+        client = self.owner_client()
+        for _ in range(2):
+            self.assertEqual(client.post(self.url + "decline", headers=self.headers).json(),
+                             {"recorded": "decline"})
+        self.assertEqual(client.post(self.url + "approve", headers=self.headers).status_code, 409)
+        self.assertEqual(self.bucket.generation, 2)
 
     def test_only_direct_owner_answer_can_approve_the_bound_question(self):
         self.owner_fixture()
