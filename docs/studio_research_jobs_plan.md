@@ -277,3 +277,32 @@ and the directory scan is not an atomic filesystem snapshot. Never run
 from this directory or load imports from it. Production bindings, large
 inputs, authenticated clearance and live process control remain separate
 work. This adapter neither starts work nor changes the companion's polling.
+
+### Paired research clearance check
+
+The restricted simulation can now pass a `ClearanceCheck` to the existing
+companion wait call. Another app can use the same check for its approved
+Studio directive. The request contains a build number, a fresh random value
+and a fingerprint of the exact directive, stage and reservation reference.
+The raw reservation, revision, device, recipes and inputs stay local to
+their respective stores. The fingerprint compares two independent records.
+Only the authenticated companion connection can carry the answer.
+
+The wait and heartbeat routes consult an optional server lookup under the
+Studio reservation lock. It must read current approval, revocation,
+dependencies, stage and reservation from trusted state. The paired device
+must match before and after lookup. Only a match returns the random value.
+Production config supplies no lookup and cannot grant clearance.
+
+The simulation consumes the reply in one `admission()` context, passing its
+lookup to the journal for both checks in a claim or launch. The 15 seconds
+start before the request leaves the machine. A timeout, competing chat or
+Lab instruction, changed scope, restart or expired reply requires a fresh
+check. The local journal never waits on the network.
+
+A reply is a short-lived snapshot. A revocation after the server answers
+cannot be seen from that reply. Before live use, bind the server lookup to
+durable Studio reservations, serialize revocation with launch commitment
+and reconcile lost acknowledgements. The test supplies the reservation
+reference independently after the simulated claim. No live dispatcher,
+process control, polling loop or new approval storage is enabled.

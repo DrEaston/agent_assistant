@@ -38,14 +38,25 @@ def _poll_delay(last_job_at, *, now=None, poll_seconds=None):
     return IDLE_POLL_SECONDS
 
 
-def work_once(base, token, model, evidence, codex_path="", *, warm=None, research=None, lab=None):
+def work_once(base, token, model, evidence, codex_path="", *, warm=None, research=None, lab=None,
+              clearance=None):
     cycle_started = time.monotonic()
     body = {"models": [model], "evidence": evidence, "wait_seconds": 0}
     if research is not None:
         body.update(research_version=1, research=research.copy())
     if lab is not None:
         body.update(lab=lab.take(), lab_version=2)
-    response = post(base, "/ask/api/companion/wait", token, body, timeout=15)
+    if clearance is not None:
+        body["research_check"] = clearance.request()
+    accepted = None
+    try:
+        response = post(base, "/ask/api/companion/wait", token, body, timeout=15)
+        if (clearance is not None and "job" in response and response["job"] is None
+                and ("lab" not in response or response["lab"] == {"version": 2})):
+            accepted = response.get("research_accepted")
+    finally:
+        if clearance is not None:
+            clearance.receive(accepted)
     if lab is not None:
         lab.step(response.get("lab"))
     job = response.get("job")
