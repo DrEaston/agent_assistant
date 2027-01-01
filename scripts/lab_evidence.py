@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 from core.chat import lab_trials as trials
-from core.chat.lab_recipes import HELDOUT_ADAPT
+from core.chat.lab_recipes import HELDOUT_ADAPT, HELDOUT_HYBRID
 from core.chat.lab_scoring import HELDOUT_GROUPS, RADII, METRICS, sections
 from scripts.research_artifacts import write_json
 from scripts import lab_backup
@@ -81,9 +81,11 @@ def collect(out, rid, card):
             except ERRORS:
                 complete = False
     elif rid in HELDOUT_GROUPS:
-        loss = "anscombe_l1" if rid == HELDOUT_ADAPT else "default"
         for name, metrics in card.items():
             number, method = name.split("-")
+            loss = "anscombe_l1" if rid == HELDOUT_ADAPT else "default"
+            if rid == HELDOUT_HYBRID and method in HELDOUT_GROUPS[rid][:-2]:
+                loss = "jump_l1" if method == "JumpL1Target" else "hybrid_l1"
             add(len(rows), "recording", dict(window=8, loss=trials.LOSSES.index(loss),
                                               recording=int(number[1:]), method=trials.METHODS.index(method)), metrics)
     elif rid.startswith("calcium_"):

@@ -29,14 +29,87 @@ for a new campaign. Hybrid, QLoRA and the cascade use the embedded catalog, with
 Logbook visible only for unseen evaluation. Only numeric counts and writer codes
 travel to Lab. Keep the source file in place through backup verification.
 
-To add new real questions periodically, use a local SQLite snapshot and the
-correct owner ID. The next edition keeps the previous splits, appends only
-unambiguous automatic labels to evaluation, and disables Drive export. Repeat
-the independent spot check locally. Never forward raw questions to a hosted model.
+### Add real questions on the research PC
+
+Run from the full checkout in PowerShell. Use an authorized local SQLite copy,
+the numeric user ID of the consenting owner and an existing frozen edition.
+Keep the folder on a private, unsynced disk outside Git and Drive. The snapshot
+contains the whole database. SQLite's backup API includes committed WAL changes.
+Each run creates a fresh folder and leaves the original files alone.
 
 ~~~powershell
-python -m scripts.ask_deeter_bakeoff.private_cases $edition $next --database $snapshot --owner $owner
+$db = (Resolve-Path -LiteralPath (Read-Host 'Local SQLite database path')).Path
+$edition = (Resolve-Path -LiteralPath (Read-Host 'Existing .kiwi path')).Path
+$owner = [int](Read-Host 'Numeric user ID')
+$root = Join-Path $env:LOCALAPPDATA ("KiwiPrivate\" + [guid]::NewGuid().ToString())
+$snapshot = Join-Path $root 'snapshot.db'
+$auto = Join-Path $root 'automatic.kiwi'
+$candidates = Join-Path $root 'candidates.json'
+$reviewed = Join-Path $root 'reviewed.json'
+$next = Join-Path $root 'reviewed.kiwi'
+@'
+import sqlite3, sys
+from contextlib import closing
+from scripts.ask_deeter_bakeoff.private_cases import private_path
+source, target = map(private_path, sys.argv[1:])
+with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src:
+    target.touch(exist_ok=False)
+    with closing(sqlite3.connect(target)) as dst:
+        src.backup(dst)
+'@ | python - $db $snapshot
+if ($LASTEXITCODE) { throw 'Snapshot failed' }
+python -m scripts.ask_deeter_bakeoff.private_cases $edition $auto --database $snapshot --owner $owner --export-candidates $candidates
+if ($LASTEXITCODE) { throw 'Extraction failed' }
+Copy-Item -LiteralPath $candidates -Destination $reviewed
+Write-Output $root
 ~~~
+
+Tool-enabled Ask and Chat log validated read arguments. Text-only threads
+can supply clarification examples. One successful supported read or a clear
+follow-up with zero calls and an identifiable app can be labeled automatically.
+Older messages with no call history still qualify for exact ID rules. The
+candidate file holds remaining unique questions without replies or tool outputs.
+
+Have a local model with networking disabled or a local reviewer fill in
+`reviewed.json` using the `data.catalog` definitions in `automatic.kiwi`.
+Keep the original prompt. Omit uncertain, sensitive or context-dependent rows.
+Never send these files or prompts to a hosted API. Have a non-builder spot-check
+both automatic and proposed labels locally before use. The file is a UTF-8 JSON
+array. Each entry has exactly these four fields, shown here with invented text.
+
+~~~json
+[
+  {"prompt":"got anything with pears?","app":"kitchen","expected":"kitchen_search_recipes","args":{"query":"pears"}},
+  {"prompt":"remove that row","app":"logbook","expected":"clarify","args":{}}
+]
+~~~
+
+Choose one catalog read with typed scalar arguments, or `clarify` with empty
+arguments for ambiguous requests and writes. An invalid or duplicate entry
+stops the import. The importer assigns Logbook to Unseen and other apps to
+Dev or Blind by normalized prompt hash. Both editions disable archiving and
+keep all local rows out of training. If no candidates survive review, use
+`$next = $auto` and skip the import command.
+
+~~~powershell
+python -m scripts.ask_deeter_bakeoff.private_cases $auto $next --import-labeled $reviewed
+if ($LASTEXITCODE) { throw 'Check the indicated label row' }
+$out = Join-Path $root 'offline'
+python -m scripts.ask_deeter_bakeoff.sweep_hybrid --cases $next --offline --out $out
+if ($LASTEXITCODE) { throw 'Offline check failed' }
+$card = Get-Content -Raw (Join-Path $out 'scorecard.json') | ConvertFrom-Json
+$counts = 'dev','blind','unseen' | ForEach-Object { [int]$card.$_.local_questions }
+if (($counts | Measure-Object -Sum).Sum -le 0) { throw 'No local questions yet' }
+if (Test-Path (Join-Path $out 'synthetic.kiwi')) { throw 'Unexpected archive' }
+$env:DIETER_KIWI_CASES = $next
+~~~
+
+The offline check only writes local files. For the next Lab campaign, use
+the same absolute path in the companion launcher's environment. A shell
+variable alone does not update a running companion. In Studio > Research >
+Kiwi, check the completed run's **requests by writer** line for a positive
+count of **local Ask questions** on the relevant splits. This displays
+`local_questions` from the numeric scorecard. Training size stays unchanged.
 
 ## CPU check
 

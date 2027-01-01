@@ -139,8 +139,8 @@ LOCAL_REPO_ALLOWLIST = {"dieter-research", "calcium-explorer", "residency-study"
 CODEX_SLOTS_MAX = 2  # Codex builds one PC may run at once (Studio #175, docs/pc_codex_slots_plan.md)
 SLOT_ID = re.compile(r"^(.+)/slot-(\d{1,2})$")
 LEASE_LOST = "lease_lost"  # a Codex build taken back after its worker went quiet (Studio #180): nothing it sends counts
-FAILURE_REASONS = {"worker_timeout", "lease_released", "lost_heartbeat", "hard_ceiling", "provider_quota",
-                   "nonzero_exit", "tests_or_ci", "dependency_blocked", "claim_blocked", "cancelled",
+FAILURE_REASONS = {"worker_timeout", "worker_exception", "lease_released", "lost_heartbeat", "hard_ceiling",
+                   "provider_quota", "nonzero_exit", "tests_or_ci", "dependency_blocked", "claim_blocked", "cancelled",
                    "connector_or_network", "unknown"}
 RECOVERY_DISPOSITIONS = {"retry_scheduled", "waiting_dependency", "waiting_claim", "intervention_required",
                          "completed_elsewhere", "none"}
@@ -263,6 +263,14 @@ def sanitize_failure_evidence(payload):
             "exception_type": exception if _EXCEPTION_NAME.fullmatch(exception) else "",
             "stderr_excerpt": _SECRET_EVIDENCE.sub("[redacted]", excerpt)[:500],
             "recovery_disposition": disposition if disposition in RECOVERY_DISPOSITIONS else "intervention_required"}
+
+
+def failure_details(row):
+    """Use the same safe readback for the Studio timeline and the pipeline connector."""
+    evidence = sanitize_failure_evidence({"stderr_excerpt": row["failure_evidence_excerpt"],
+                                          "exception_type": row["failure_exception_type"]})
+    return {"failure_evidence_excerpt": evidence["stderr_excerpt"],
+            "failure_exception_type": evidence["exception_type"]}
 
 
 def build_label(build):
@@ -1839,12 +1847,10 @@ class Builds:
         builds = [dict(row, stale=row["status"] != "queued" and (row["updated_at"] or 0) <= cutoff)
                   for row in active]
         failures = conn.execute(
-            fields + ", b.failure_reason, b.failure_evidence_excerpt, b.failure_exit_code, b.plan_limit " +
+            fields + ", b.failure_reason, b.failure_exception_type, b.failure_evidence_excerpt, "
+            "b.failure_exit_code, b.plan_limit " +
             owned + "b.status='failed' ORDER BY b.updated_at DESC, b.id DESC LIMIT 10", (user_id,))
-        recent = []
-        for row in failures:
-            evidence = sanitize_failure_evidence({"stderr_excerpt": row["failure_evidence_excerpt"]})
-            recent.append(dict(row, failure_evidence_excerpt=evidence["stderr_excerpt"]))
+        recent = [dict(row, **failure_details(row)) for row in failures]
         return {"active_builds": builds, "recent_failures": recent,
                 "antigravity_idle": self.antigravity_idle_status(user_id),
                 "deepseek_trial": self.deepseek_usage(user_id, "trial"),
@@ -3889,7 +3895,8 @@ class Builds:
             "(SELECT ended_at FROM dieter_build_executions e WHERE e.build_id=b.id ORDER BY e.id DESC LIMIT 1) execution_ended_at, "
             "(SELECT worker_id FROM dieter_build_executions e WHERE e.build_id=b.id ORDER BY e.id DESC LIMIT 1) execution_worker_id, "
             "b.github_pr, b.github_pr_state, b.github_merge_sha, "
-            "b.failure_reason, b.failure_phase, b.failure_evidence_excerpt, b.recovery_disposition, b.recovery_note, "
+            "b.failure_reason, b.failure_phase, b.failure_exception_type, b.failure_evidence_excerpt, "
+            "b.recovery_disposition, b.recovery_note, "
             "b.started_at, b.finished_at, b.stop_source, b.stopped_by, b.stopped_at, "
             "b.report_id, b.project_id, b.progress, b.question, b.nothing_built, b.outcome, b.report_state, "
             "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
@@ -4019,8 +4026,7 @@ class Builds:
                            "failure_reason": "" if row["recovery_note"] else (
                                row.get("failure_reason") or ("unknown" if row["status"] == "failed" else "")),
                            "failure_phase": row.get("failure_phase") or "",
-                           "failure_evidence_excerpt": sanitize_failure_evidence(
-                               {"stderr_excerpt": row.get("failure_evidence_excerpt")})["stderr_excerpt"],
+                           **failure_details(row),
                            "recovery_disposition": row.get("recovery_disposition") or "none",
                            "duration_seconds": max(0, (row.get("finished_at") or end) -
                                                    (row.get("started_at") or start)),
@@ -4067,7 +4073,7 @@ class Builds:
                 "start": start, "end": end, "running": state == "open", "outcome": outcome,
                 "report_id": None, "project_id": None,
                 "pull_request": pr_num, "pull_request_state": state,
-                "failure_reason": "", "failure_phase": "", "failure_evidence_excerpt": "",
+                "failure_reason": "", "failure_phase": "", "failure_exception_type": "", "failure_evidence_excerpt": "",
                 "recovery_disposition": "none",
                 "duration_seconds": max(0, end - start),
                 "merge_commit": ext["merge_sha"] or "",

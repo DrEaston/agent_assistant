@@ -49,8 +49,25 @@ def stack(folder, output):
         output.hardlink_to(partial)
 
 
+def _digest(movie):
+    """Hash decoded pixels in frame order, independent of file headers and layout."""
+    import numpy as np
+
+    if movie.ndim != 3 or movie.dtype.kind not in "uif":
+        raise ValueError("Expected a grayscale time series")
+    digest = hashlib.sha256()
+    for start in range(0, len(movie), 16):
+        # Catch re-saved copies in another numeric dtype without copying a whole movie.
+        digest.update(np.ascontiguousarray(movie[start:start + 16], dtype="<f8"))
+    return digest.digest()
+
+
 def recordings(folder, training):
-    """Accept prepared arrays or numbered frame folders in a private staging area."""
+    return staged_movies(folder, training)[0]
+
+
+def staged_movies(folder, training, pool_dir=None):
+    """Validate all staged movies before any fit. Keep each pool member separate."""
     import numpy as np
 
     if not folder.is_dir():
@@ -64,18 +81,22 @@ def recordings(folder, training):
     if len(paths) not in (2, 3):
         raise ValueError("Supply two or three held-out recordings")
 
-    def digest(movie):
-        return hashlib.sha256(np.ascontiguousarray(movie)).digest()
+    seen = {_digest(training)}
 
-    seen = {digest(training)}
-    for path in paths:
+    def distinct(path):
         movie = np.load(path, mmap_mode="r", allow_pickle=False)
-        if movie.ndim != 3 or movie.dtype.kind not in "uif":
-            raise ValueError("Expected a grayscale time series")
-        seen.add(digest(movie))
-    if len(seen) != len(paths) + 1:
-        raise ValueError("Recordings must be distinct from training and each other")
-    return paths
+        key = _digest(movie)
+        if key in seen:
+            raise ValueError("Recordings must be distinct from training and each other")
+        seen.add(key)
+        return movie, key.hex()
+
+    for path in paths:
+        distinct(path)
+    pool = []
+    if pool_dir and Path(pool_dir).is_dir():
+        pool = [distinct(path) for path in sorted(Path(pool_dir).glob("*.npy"))]
+    return paths, pool
 
 
 if __name__ == "__main__":

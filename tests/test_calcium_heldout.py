@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from core.chat import lab_trials
-from core.chat.lab_recipes import build_argv, HELDOUT, HELDOUT_ADAPT, CAMPAIGNS
-from core.chat.lab_scoring import ADAPT_ROWS, HELDOUT_ROWS, champion, clean_scorecard
+from core.chat.lab_recipes import build_argv, HELDOUT, HELDOUT_ADAPT, HELDOUT_HYBRID, CAMPAIGNS
+from core.chat.lab_scoring import ADAPT_ROWS, HELDOUT_ROWS, HYBRID_ROWS, champion, clean_scorecard
 from scripts import lab_evidence
 from scripts.calcium_bakeoff import heldout, run_bakeoff
 
@@ -139,6 +139,121 @@ class HeldOut(unittest.TestCase):
         self.assertIn("recording 1", render.call_args.args[3])
         render.reset_mock()  # Release the first movie's memory map on Windows.
         self.assertTrue((out / "comparison.png").is_file())
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "Optional imaging dependencies")
+    def test_hybrid_pool_disjointness_fallback_and_target_isolation(self):
+        import numpy as np
+        from scripts import lab_runner
+
+        folder, pool = self.root / "heldout", self.root / "pool"
+        folder.mkdir()
+        pool.mkdir()
+        train, out = self.root / "p4.npy", self.root / "out"
+        rng = np.random.default_rng(42)
+        for level, path in enumerate((train, folder / "1.npy", folder / "2.npy", pool / "extra.npy"), 1):
+            movie = rng.integers(10, 51, size=(140, 16, 16), dtype="uint16") * level
+            movie[82:] += 1000
+            np.save(path, movie)
+        argv = build_argv(HELDOUT_HYBRID, python="py", out=str(out), p4_movie=str(train),
+                          heldout_dir=folder)[3:]
+        self.assertEqual(argv[argv.index("--max-vram-gb")+1], "20")
+        argv[argv.index("cuda")] = "cpu"
+        calls = []
+
+        def fit(kind, frames, indices, k, args, dest, identity, *, scale=None, pretrained=None, pool=()):
+            self.assertEqual((kind, k, args.max_vram_gb), ("SUPPORT", 8, 20))
+            for source, centres in [(frames, indices), *pool]:
+                self.assertEqual(centres, list(range(16, 66)))
+                self.assertEqual(len(source), 82)
+                self.assertLess(source.max(), 1000)
+            calls.append((args.loss, scale, pretrained, args.epochs, args.lr, len(pool)))
+
+            def predict(movie, test):
+                self.assertEqual(test, list(range(98, 124)))
+                self.assertEqual(test[0] - k - (indices[-1] + k) - 1, 16)
+                return run_bakeoff.predict_counts(movie, test, k, scale, lambda x: x.mean(axis=0))
+            return predict
+
+        with patch.object(run_bakeoff.models, "TORCH_AVAILABLE", True), patch.object(
+                run_bakeoff, "fit", fit), patch("builtins.print"), patch.dict(
+                os.environ, DIETER_CALCIUM_POOL_DIR=str(pool)):
+            for target in folder.glob("*.npy"):
+                duplicate = pool / "renamed.npy"
+                np.save(duplicate, np.asfortranarray(np.load(target), dtype="float32"))
+                with self.assertRaisesRegex(ValueError, "distinct"):
+                    run_bakeoff.main(argv)
+                self.assertFalse(calls)
+                duplicate.unlink()
+            for size in (1, 0):
+                calls.clear()
+                card = run_bakeoff.main(argv)
+                self.assertEqual(set(card), set(HYBRID_ROWS[:10]))
+                self.assertEqual(card["R1-PooledHybrid"]["pool_recordings"], size)
+                self.assertEqual(lab_runner.read_scorecard(out, "", HELDOUT_HYBRID), card)
+                self.assertEqual(calls[0], ("hybrid_l1", None, None, 5, .001, size))
+                self.assertEqual(calls[1:], [row for level in (100, 150) for row in (
+                    ("jump_l1", level, None, 5, .001, 0), ("hybrid_l1", level, None, 5, .001, 0),
+                    ("hybrid_l1", level, out / "SUPPORT.pt", 3, .0001, 0))])
+                self.assertTrue((out / "comparison.png").is_file())
+                self.assertNotIn(str(self.root), json.dumps(card))
+                if size:
+                    (pool / "extra.npy").unlink()
+
+    def test_hybrid_evidence_is_numeric_standalone_and_clip_uses_best_arm(self):
+        row = dict(dff_snr_gain=1.1, abs_peak_shift=1, spike_correlation=.3, false_activity_rate=.02)
+        card = {name: dict(row) for name in HYBRID_ROWS}
+        self.assertEqual(clean_scorecard({**card, "private": row}, HELDOUT_HYBRID), card)
+        self.assertFalse(clean_scorecard({**card, "R3-Mean4": {}}, HELDOUT_HYBRID))
+        self.assertFalse(clean_scorecard(card, HELDOUT_ADAPT))
+        incumbent = {"run": "previous"}
+        self.assertIs(champion(HELDOUT_HYBRID, "test", card, incumbent), incumbent)
+        self.assertFalse(any(HELDOUT_HYBRID in c["steps"] for c in CAMPAIGNS.values()))
+        rows, complete = lab_evidence.collect(self.root, HELDOUT_HYBRID, card)
+        self.assertTrue(complete)
+        self.assertEqual([lab_trials.LOSSES[r["settings"]["loss"]] for r in rows],
+                         ["jump_l1", "hybrid_l1", "hybrid_l1", "default", "default"] * 3)
+        scores = {key[3:]: dict(dff_snr_gain=i) for i, key in enumerate(HYBRID_ROWS[:5])}
+        with patch.object(run_bakeoff.clip, "render") as render:
+            run_bakeoff.clip.Comparison().consider({}, scores, 70, "recording 1")
+            render.assert_called_once_with({}, "PooledHybrid", 70, "recording 1")
+
+    @unittest.skipUnless(run_bakeoff.models.TORCH_AVAILABLE, "Optional CPU torch")
+    def test_pool_uses_one_optimizer_and_separate_windows_and_scales(self):
+        from types import SimpleNamespace
+        import numpy as np
+        import torch
+
+        args = SimpleNamespace(device="cpu", seed=0, epochs=1, lr=.001, patch=8, batch_size=1,
+                               resume=False, loss="hybrid_l1", temporal_weight=1.)
+        first = np.full((17, 4, 4), 10, dtype="uint16")
+        second = np.full((17, 6, 6), 300, dtype="uint16")
+        first[8], second[8] = 20, 100
+        windows = {}
+        net = run_bakeoff.models.BlindSpot3DUNet(8, 4)
+        def capture(module, inputs):
+            x = inputs[0]
+            windows[x.shape[-1]] = x
+        net.register_forward_pre_hook(capture)
+        with patch.object(run_bakeoff.models, "BlindSpot3DUNet", return_value=net), patch("builtins.print"):
+            run_bakeoff.fit("SUPPORT", first, [8], 8, args, self.root, "test", pool=[(second, [8])])
+        for width, expected in [(4, .5), (6, 3.)]:
+            torch.testing.assert_close(windows[width], torch.full((1, 1, 16, width, width), expected))
+        saved = torch.load(self.root / "SUPPORT.pt", map_location="cpu", weights_only=True)
+        self.assertEqual(next(iter(saved["optimizer"]["state"].values()))["step"].item(), 2)
+
+    @unittest.skipUnless(run_bakeoff.models.TORCH_AVAILABLE, "Optional CPU torch")
+    def test_blended_loss_keeps_quiet_gradient_and_bounds_jump_weight(self):
+        import torch
+        target = torch.ones(10)
+        prev = target.clone()
+        prev[-1] = 0
+        pred = torch.full_like(target, .8, requires_grad=True)
+        loss = run_bakeoff.models.objective("hybrid_l1", pred, target, prev, 100., 1.)
+        loss.backward()
+        quiet, jump = -pred.grad[0].item(), -pred.grad[-1].item()
+        self.assertGreater(quiet, 0)
+        self.assertGreater(jump, quiet)
+        self.assertLess(jump, 3 * quiet)
 
     def test_clip_selects_highest_gain_adapted_model_only(self):
         comparison = run_bakeoff.clip.Comparison()

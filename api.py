@@ -660,12 +660,12 @@ def _chat_page_allowed(request):
     return bool(user_row) and not is_runner(user_row) and not is_passcode_coach(user_row)
 
 
-def _chat_page_logged(said, reply, page_url, private):
+def _chat_page_logged(said, reply, page_url, private, tool_calls=None):
     """Like Ask Dieter's log: the memory pass learns from it; while unlocked, only kept encrypted until it's read."""
     core_conversations.add(db, user_id=get_current_user_id(),
                            said="(private: restricted memories were unlocked; not saved)" if private else said,
                            reply="" if private else reply, answered_by="claude", page_url=page_url, page_title="Chat",
-                           actions=[])
+                           actions=[], tool_calls=None if private else tool_calls)
     if private:
         memory_learn.record_private(db, get_current_user_id(), said, reply)
     memory_learn.maybe_start(db, memory_connector.store(), get_current_user_id())
@@ -680,7 +680,7 @@ def _chat_build_ready(user_id, number, title, what, repo="", project=""):
 
 chat_routes.configure(db, _chat_page_answer, allowed=_chat_page_allowed,
                       private=lambda unlock: memory_connector.store().is_unlocked(unlock), after=_chat_page_logged,
-                      post_ready=_chat_build_ready)
+                      post_ready=_chat_build_ready, toolsets=DIETER_CHAT.toolsets)
 from apps.assistant.repos import Repos  # noqa: E402
 from core.conversation import CompanionBroker, IncludedProvider  # noqa: E402
 
@@ -5396,7 +5396,8 @@ def dieter_chat_reply(message):
     if result.get("mutated"):
         _require_sync_backup()
     return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [],
-            "model": "claude", "model_id": chosen_model, "tier": tier}
+            "model": "claude", "model_id": chosen_model, "tier": tier,
+            "_tool_calls": result.get("tool_calls")}
 
 
 # A Kitchen recipe change's review card (apps/kitchen/recipe_changes.py): Save / Discard, and Restore from history.
@@ -5461,8 +5462,10 @@ def api_dieter_action(message: DieterActionMessage, request: Request):
     elapsed_ms = int((time.monotonic() - started) * 1000)
     if isinstance(result, dict):
         handled_by = result.get("model") or next((key for key in result if key.endswith("_context")), "") or "other"
+        calls = result.pop("_tool_calls", None)
         core_conversations.add(db, user_id=get_current_user_id(),
                                said=said,
+                               tool_calls=None if private else calls,
                                reply="" if private else str(result.get("assistant_message") or ""),
                                answered_by=handled_by,
                                page_url=message.page_url, page_title=message.page_title,

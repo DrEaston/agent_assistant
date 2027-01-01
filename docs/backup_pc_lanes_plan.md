@@ -55,6 +55,26 @@ credits, change account settings or fall back to a billable service.
 * Test quota boundaries, partial windows, resets, inherited billing options,
   sign-in deduplication, unknown model, fallback and reviewer exclusions.
 
+### Checking model evidence before enabling a PC slot
+
+Run `python scripts/antigravity_model_check.py --one-turn` once as the signed-in
+worker account after the installer checks pass, with the worker stopped. A
+sandbox account has its own sign-in state. A failure there does not establish
+that the worker account needs to sign in again.
+
+The check uses the worker's sign-in, model selection, quota floors and paid
+credit lock. It asks for one short response in a temporary folder with tool
+calls denied. It makes no Studio claim and installs no global hooks.
+Google's [headless result](https://antigravity.google/docs/cli/headless/)
+can omit the model. The temporary [PostInvocation hook](https://antigravity.google/docs/hooks/)
+records only the model and conversation ID after each invocation. The check
+matches those records to the CLI result, reports the requested and observed
+models separately and removes the temporary folder.
+
+Record the outcome in Studio. Leave the slot off on missing or conflicting
+evidence. A pass only verifies this CLI check. Each real build still needs
+its own evidence and the independent review rules still apply.
+
 ## 3. Connect the PC slot to Studio and prove isolation (pc_claims)
 
 * Extend the shared runner and `machine_lanes.py` snapshot. Today the snapshot
