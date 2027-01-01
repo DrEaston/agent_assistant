@@ -115,10 +115,8 @@ class Studio270StopBuildTests(_Setup):
             self.builds._set(number, status=status)
         self.go_quiet(working)
         self.go_quiet(queued)
-        self.builds._set(failed, status="failed", runner_model="test-model")
-        self.builds.finalize_failure(failed, {"reason": "worker_exception", "phase": "agent",
-                                              "exception_type": "RuntimeError",
-                                              "stderr_excerpt": "Codex App Server went away token=private-value"})
+        self.builds._set(failed, status="failed", runner_model="test-model", failure_reason="nonzero_exit",
+                         failure_evidence_excerpt="error token=private-value", failure_exception_type="bad name")
         self.builds._set(other, user_id=2, status="failed")
         with mock.patch.object(connector, "_duet_builds", return_value=self.builds), \
                 mock.patch.object(self.builds, "drain") as drain:
@@ -128,12 +126,22 @@ class Studio270StopBuildTests(_Setup):
                          {queued: False, starting: False, working: True})
         self.assertEqual([f["build_id"] for f in result["recent_failures"]], [failed])
         failure = result["recent_failures"][0]
-        self.assertEqual((failure["runner_model"], failure["failure_reason"]), ("test-model", "worker_exception"))
-        self.assertEqual(failure["failure_exception_type"], "RuntimeError")
-        self.assertEqual(failure["failure_evidence_excerpt"], "Codex App Server went away [redacted]")
-        timeline = next(b for b in self.builds.timeline(1)["builds"] if b["id"] == failed)
-        for field in ("failure_exception_type", "failure_evidence_excerpt"):
-            self.assertEqual(timeline[field], failure[field])
+        self.assertEqual((failure["runner_model"], failure["failure_reason"]), ("test-model", "nonzero_exit"))
+        self.assertEqual(failure["failure_evidence_excerpt"], "error [redacted]")
+        self.assertEqual(failure["failure_exception_type"], "")
         self.assertEqual(set(result["pauses"]), {"claude", "codex", "antigravity", "deepseek"})
         self.assertEqual(result["machines"], self.builds.codex_slots(1))
         self.assertEqual(result["stuck_titles"], self.builds.stuck(1))
+
+    def test_studio_514_worker_exception_reaches_pipeline_and_timeline(self):
+        failed = self.start()["id"]
+        self.builds._set(failed, status="failed")
+        self.builds.finalize_failure(failed, {"reason": "worker_exception", "phase": "agent",
+                                              "exception_type": "RuntimeError",
+                                              "stderr_excerpt": "Codex App Server went away token=private-value"})
+        with mock.patch.object(connector, "_duet_builds", return_value=self.builds):
+            result = self.tools.tools["studio_pipeline_status"].handler({})
+        for row in (self.builds._row(failed), result["recent_failures"][0], self.builds.timeline(1)["builds"][0]):
+            self.assertEqual(row["failure_reason"], "worker_exception")
+            self.assertEqual(row["failure_exception_type"], "RuntimeError")
+            self.assertEqual(row["failure_evidence_excerpt"], "Codex App Server went away [redacted]")

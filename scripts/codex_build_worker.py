@@ -632,8 +632,9 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
 _DIAGNOSTIC = re.compile(
     r"\b(?:Codex App Server (?:went away|timed out|rejected (?:initialize|account/read|thread/start|turn/start))"
     r"|Codex turn timed out|The Dieter bridge requires a ChatGPT sign-in|Codex could not accept the redirect"
-    r"|HTTP (?:Error )?\d{3}|(?:WinError|Errno|os error) -?\d{1,6}|permission denied|access is denied"
-    r"|no such file or directory|no space left on device|broken pipe|connection (?:reset(?: by peer)?|refused|closed)"
+    r"|HTTP (?:Error )?\d{3}|(?:WinError|Errno|os error) -?\d{1,6}|permission denied|access (?:is )?denied"
+    r"|no such file or directory|no space left on device|disk (?:is )?full|too many open files|out of memory"
+    r"|broken pipe|connection (?:reset(?: by peer)?|refused|closed|aborted)|bad file descriptor"
     r"|the system cannot find the (?:file|path) specified|the pipe (?:has been ended|is being closed)"
     r"|remote end closed connection without response|an existing connection was forcibly closed by the remote host"
     r"|getaddrinfo failed|certificate verify failed|bad gateway|gateway timeout|invalid argument"
