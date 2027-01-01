@@ -401,3 +401,17 @@ cannot clear a commitment or undo revocation.
 This is a storage contract only. Connecting authenticated owner decisions
 and dependency edits to these writes, enforcing storage access and rollback
 protection, and proving recovery remain prerequisites for live use.
+
+### Closing a stopped attempt after revocation
+
+After permanent withdrawal, a committed stage can still be marked cancelled
+or failed in the simulation. The trusted lookup must also confirm revocation
+and explicitly allow reporting that exit with `allow_revoked_exit=True`.
+Another app can supply this decision for the original owner and paired
+device without granting registration or launch permission. The journal
+must have a verified outcome for the same directive, stage and reservation.
+
+The conditional write keeps revocation permanent. A lost acknowledgement
+can be repeated for that outcome only. Completion, checkpoints and missing
+exit evidence leave the revoked commitment unresolved. No live decision
+source, process signal or launch is enabled.

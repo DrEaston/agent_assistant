@@ -676,6 +676,8 @@ class ResearchClearance(unittest.TestCase):
         self.current = original
         self.assertTrue(store.revoke(self.spec))
         self.assertNotIn("research_recorded", self.send(self.check))
+        self.current = replace(original, revoked=True, allow_revoked_exit=True)
+        self.assertNotIn("research_recorded", self.send(self.check))
         self.assertEqual(json.loads(self.bucket.data)["stages"][0]["state"], "committed")
         self.assertNotIn("research_accepted", self.send(ClearanceCheck(self.spec, "train")))
 
@@ -702,6 +704,56 @@ class ResearchClearance(unittest.TestCase):
         self.assertNotIn("research_accepted", self.send(self.new_check(token)))
         self.assertNotIn("research_registered", self.send(self.registration(token)))
         self.assertNotIn("research_accepted", self.send(ClearanceCheck(self.spec, "train")))
+
+    def test_revoked_exit_requires_both_sources_and_survives_lost_reply(self):
+        for outcome in ("cancelled", "failed"):
+            self.current = Decision(self.spec, "prepare", "", True, False, True)
+            store = self.shared()
+            journal = self.journal()
+            attempt = self.start_stage(journal, "prepare")
+            if outcome == "cancelled":
+                self.assertTrue(journal.request_cancel(self.spec, "worker", self.spec.revision, attempt))
+            journal.inspect_process = lambda _: ProcessEvidence(attempt, "12:34", False)
+            self.assertTrue(journal.observe(7, "worker", attempt, "12:34", "running"))
+            journal.inspect_process = lambda _: ProcessEvidence(attempt, "12:34", True)
+            if outcome == "cancelled":
+                journal.inspect_artifact = lambda *_: Artifact(7, attempt, "12:34", "dataset", "completed", b"data")
+                self.assertTrue(journal.observe(7, "worker", attempt, "12:34", "completed", output="dataset"))
+            else:
+                self.assertTrue(journal.observe(7, "worker", attempt, "12:34", "failed"))
+            self.check = StageReceipt(journal, self.spec, "prepare")
+            message = self.check.request()
+            self.assertEqual(message["outcome"], outcome)
+            previous = self.current
+            stopped = Decision(self.spec, "prepare", "", False, True, False, allow_revoked_exit=True)
+            self.current = stopped
+            self.assertFalse(answer(1, "paired", self.pin, store, message))
+            self.assertTrue(store.revoke(self.spec))
+            for denied in (previous, replace(stopped, allow_revoked_exit=False),
+                           replace(stopped, directive=replace(self.spec, report=99))):
+                self.current = denied
+                self.assertFalse(answer(1, "paired", self.pin, store, message))
+            self.current = stopped
+            self.assertFalse(answer(1, "paired", Mock(side_effect=["paired", None]), store, message))
+            self.assertFalse(answer(1, "paired", self.pin, store, dict(message, scope="0" * 64)))
+            self.assertTrue(store.revoke(self.spec))
+            self.bucket.lose_reply = True
+            self.poll()
+            self.assertFalse(self.check.acknowledged)
+            self.bucket.lose_reply = False
+            generation = self.bucket.generation
+            restarted = SharedSequence(self.bucket, self.lookup)
+            with patch.object(routes, "_research_decision", restarted):
+                self.poll()
+                self.assertTrue(self.check.acknowledged)
+                self.assertFalse(restarted.revoke(self.spec))
+                self.current = previous
+                for stage, *_ in STAGES:
+                    self.assertNotIn("research_accepted", self.send(ClearanceCheck(self.spec, stage)))
+            self.assertEqual(self.bucket.generation, generation)
+            record = json.loads(self.bucket.data)
+            self.assertTrue(record["revoked"])
+            self.assertEqual(record["stages"][0]["state"], outcome)
 
     def test_stop_or_failure_records_exit_without_authorizing_next_stage(self):
         for outcome in ("failed", "cancelled"):
