@@ -388,6 +388,9 @@ class StudioStore:
             if report["status"] == "waiting" and not report["open_questions"]:
                 decisions.append({"title": report["title"], "detail": "This report is blocked and needs attention.",
                                   "url": f"/apps/issues/{report['id']}"})
+            elif report["status"] == "ready_for_review":
+                decisions.append({"title": report["title"], "detail": "Ready for you to look over.",
+                                  "url": f"/apps/issues/{report['id']}"})
         try:
             rows = conn.execute(
                 "SELECT b.*,f.title AS report_title,f.area AS report_area FROM dieter_chat_builds b "
@@ -416,7 +419,56 @@ class StudioStore:
                  {"value": len(items), "label": "overnight"},
                  {"value": active_builds, "label": "build queue"},
                  {"value": "Local", "label": "data pulse"}]
-        return {"decisions": decisions, "items": items, "groups": groups, "checkins": checkins, "pulse": pulse}
+        return {"decisions": decisions, "items": items, "groups": groups, "checkins": checkins, "pulse": pulse,
+                "in_flight": self._morning_in_flight(conn, user_id), "learn": self._morning_learn(conn, user_id)}
+
+    def _morning_in_flight(self, conn, user_id):
+        """Builds running or waiting now, named by their report or project (Studio #505)."""
+        if not self._table(conn, "dieter_chat_builds"):
+            return []
+        rows = conn.execute(
+            "SELECT b.*,f.title AS report_title FROM dieter_chat_builds b LEFT JOIN app_feedback_reports f "
+            "ON f.id=b.report_id WHERE b.user_id=? AND b.status IN ('queued','starting','working') "
+            "ORDER BY b.status='queued', b.created_at", (int(user_id),)).fetchall()
+        rows = [dict(r) for r in rows]
+        names = {}
+        projects = sorted({r["project_id"] for r in rows if r.get("project_id")})
+        if projects and self._table(conn, "projects"):
+            marks = ",".join("?" * len(projects))
+            names = {r[0]: r[1] for r in conn.execute(f"SELECT id,name FROM projects WHERE id IN ({marks})", projects)}
+        items = []
+        for row in rows:
+            name = row.get("report_title") or names.get(row.get("project_id")) or \
+                (f"Project #{row['project_id']}" if row.get("project_id") else "Coding work")
+            waiting = row["status"] == "queued"
+            blocked = _plain_summary(row.get("blocked_on") or "", limit=120)
+            items.append({"title": name, "state": "Waiting its turn" if waiting else "Building now",
+                          "tone": None if waiting else "info",
+                          "detail": blocked or _plain_summary(row.get("progress") or "", limit=160),
+                          "url": f"/apps/issues/{row['report_id']}" if row.get("report_id") else
+                                 f"/projects/{int(row['project_id'])}" if row.get("project_id") else "/apps/issues/now"})
+        return items
+
+    def _morning_learn(self, conn, user_id):
+        """Academy work he could pick up: active campaigns and self-paced lessons (Studio #505)."""
+        items = []
+        if self._table(conn, "academy_campaigns"):
+            for row in conn.execute("SELECT id,title,summary FROM academy_campaigns WHERE user_id=? "
+                                    "AND status NOT IN ('archived','done','complete','completed') ORDER BY id DESC LIMIT 4",
+                                    (int(user_id),)):
+                items.append({"title": row["title"],
+                              "detail": _plain_summary(row["summary"] or "", limit=160) or "Academy campaign",
+                              "url": f"/academy/{int(row['id'])}"})
+        try:
+            from core.notify.store import clean_url, optional_learning
+            for row in self.db.get_scheduler_items(status="open", limit=100):
+                task = dict(row)
+                if task.get("user_id") == int(user_id) and optional_learning(task) and len(items) < 8:
+                    items.append({"title": task["title"], "detail": "Self-paced lesson",
+                                  "url": clean_url(task.get("url")) or "/academy"})
+        except Exception:
+            pass
+        return items
 
     @staticmethod
     def _table(conn, name):

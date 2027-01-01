@@ -163,8 +163,28 @@ class MorningReviewTests(unittest.TestCase):
         self.assertEqual(item["headline"], "Bertha can now run Claude builds.")
         self.assertEqual(item["detail"], "Codex keeps the GPU work, and Claude picks up the rest when Codex is busy.")
         page = self.client.get("/apps/issues/morning").text
+        for section in ("Needs you", "Progress in the last day", "In flight", "Learn in Academy"):
+            self.assertIn(section, page)
         self.assertIn("Merged", page)
         self.assertIn("Bertha can now run Claude builds.", page)
+
+
+    def test_in_flight_and_learn_sections_use_live_data(self):
+        pid = self._insert_project("Kiwi")
+        self.db.connect().execute(
+            "INSERT INTO dieter_chat_builds (id,user_id,report_id,status,outcome,updated_at,area,request,project_id,"
+            "created_at) VALUES (990,7,NULL,'working','',?,'', ?, ?, ?)", (time.time(), self.PROMPT, pid, time.time()))
+        self.db.connect().execute("CREATE TABLE IF NOT EXISTS academy_campaigns (id INTEGER PRIMARY KEY, user_id INTEGER, "
+                                  "title TEXT, status TEXT, summary TEXT)")
+        self.db.connect().execute("INSERT INTO academy_campaigns VALUES (3, 7, 'Model 1: denoiser', 'draft', '')")
+        self.db._commit()
+        morning = self.store.morning_review(7)
+        self.assertEqual([(i["title"], i["state"]) for i in morning["in_flight"]], [("Kiwi", "Building now")])
+        self.assertEqual(morning["learn"][0], {"title": "Model 1: denoiser", "detail": "Academy campaign",
+                                               "url": "/academy/3"})
+        page = self.client.get("/apps/issues/morning").text
+        self.assertIn("Model 1: denoiser", page)
+        self.assertNotIn("Work on project", page)
 
 
 if __name__ == "__main__":
