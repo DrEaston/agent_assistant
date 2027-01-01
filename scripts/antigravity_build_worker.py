@@ -8,21 +8,20 @@ Before claiming work, it reads `agy usage --json` and picks a model without spen
   subscription quota (`DIETER_AGY_FALLBACK_MODEL`, default `claude-sonnet-5-5-high`) while both 3P windows stay
   at or above `DIETER_AGY_FALLBACK_FLOOR` (default 15%).
 - When both pools are below their floors (or `agy usage` cannot be read), it idles without claiming a build.
-- Every `agy` invocation passes `--settings` with `{"useG1Credits": false, "artifactReviewPolicy": "always-proceed"}`
-  by default so background builds never burn paid AI credit overages or block on interactive artifact reviews.
-  Set `DIETER_AGY_USE_G1_CREDITS=1` explicitly to opt in to spending Google AI / G1 credits when subscription pools
-  are below their reserve floors.
+- Only a signed-in CLI with an available model may claim. Every invocation uses a private
+  session with subscription overages disabled, including non-generating preflight commands.
 
 Settings (environment): DIETER_BUILD_TOKEN (required), DIETER_URL, DIETER_REPO (owner/name),
 DIETER_LOCAL_REPOS (JSON map of approved slug to checkout), DIETER_DEVICE_TOKEN (optional connector credential),
 DIETER_WORKER_HOME (default %LOCALAPPDATA%/Dieter), DIETER_WORKER_GPU (1 on a GPU worker),
 DIETER_AGY (path to agy binary), DIETER_AGY_MINUTES (time limit per build, default 60),
 DIETER_AGY_GEMINI_MODEL, DIETER_AGY_FALLBACK_MODEL, DIETER_AGY_GEMINI_RESERVE, DIETER_AGY_FALLBACK_FLOOR,
-DIETER_AGY_PREFER_FALLBACK (1 to prefer the Claude/GPT 3P pool first),
-DIETER_AGY_USE_G1_CREDITS (1 to opt in to paid G1 credits; default off).
+DIETER_AGY_PREFER_FALLBACK (1 to prefer the Claude/GPT 3P pool first).
 """
 
+from datetime import datetime
 import json
+import math
 import os
 import re
 import shutil
@@ -123,7 +122,7 @@ def capabilities(model=""):
         "attempts": True,
     }
     if model:
-        reported["model"] = str(model)[:100]
+        reported["model"] = str(model)[:47] + " (configured)"
     return reported
 
 
@@ -131,145 +130,160 @@ def run(cmd, cwd, env=None, **kw):
     return subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True, errors="replace", **kw)
 
 
-def parse_usage(raw_text):
-    """Parse `agy usage --json` (or fallback tab text) into remaining percentages per pool.
+# Only forward OS, toolchain and per-attempt worker variables. A denylist misses
+# new API keys, ADC, gateway overrides and inherited provider settings.
+_SYSTEM_ENV = {
+    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TMP", "TEMP", "TMPDIR",
+    "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "USERNAME", "USERDOMAIN",
+    "LANG", "LC_ALL", "PSMODULEPATH", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+}
+SESSION_SETTINGS = {"useG1Credits": False, "modelProvider": "", "artifactReviewPolicy": "always-proceed",
+                    "allowNonWorkspaceAccess": False}
+MAX_USAGE_AGE = 90
 
-    Returns dict like:
-      {"gemini": {"weekly": 32.0, "5h": 75.3, "min": 32.0},
-       "3p": {"weekly": 100.0, "5h": 100.0, "min": 100.0}}
-    or None if unreadable.
-    """
-    text = (raw_text or "").strip()
-    if not text:
-        return None
-    pools = {}
+
+def system_env():
+    return {k: v for k, v in os.environ.items() if k.upper() in _SYSTEM_ENV}
+
+
+def agy_session():
+    # Inline JSON avoids trusting a settings file writable by a previous build.
+    return [agy_exe(), "--no-server", "--settings", json.dumps(SESSION_SETTINGS)]
+
+
+def _timestamp(value):
+    if type(value) in (int, float):
+        stamp = float(value)
+    else:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("missing timezone")
+        stamp = parsed.timestamp()
+    if not math.isfinite(stamp):
+        raise ValueError("invalid time")
+    return stamp
+
+
+def _fresh_until(source, now, expires):
+    for key in ("as_of", "fetched_at", "updated_at", "timestamp"):
+        if key in source:
+            stamp = _timestamp(source[key])
+            if stamp > now:
+                raise ValueError("future reading")
+            expires = min(expires, stamp + MAX_USAGE_AGE)
+    return expires
+
+
+def parse_usage(raw_text, *, started=None):
+    """Only structured, complete remaining fractions can authorize a claim."""
+    now = time.time()
     try:
-        parsed = json.loads(text)
-    except ValueError:
-        parsed = None
-
-    if isinstance(parsed, dict):
-        groups = (((parsed.get("command") or {}).get("data") or {}).get("groups")) or []
+        data = json.loads(raw_text)
+        if not isinstance(data, dict) or data.get("status") != "SUCCESS":
+            return None
+        command = data["command"]
+        if command["name"] != "usage":
+            return None
+        quota = command["data"]
+        groups = quota["groups"]
+        if not isinstance(groups, list):
+            return None
+        expires = (now if started is None else started) + MAX_USAGE_AGE
+        expires = _fresh_until(data, now, expires)
+        expires = _fresh_until(quota, now, expires)
+        pools = {}
         for group in groups:
-            if not isinstance(group, dict):
+            name = group["name"].strip().lower()
+            key = {"gemini models": "gemini", "claude and gpt models": "3p"}.get(name)
+            if not key:
                 continue
-            name = str(group.get("name") or "").lower()
-            pool_key = "gemini" if "gemini" in name else ("3p" if ("claude" in name or "gpt" in name) else "")
-            if not pool_key:
-                continue
-            bucket_values = {}
-            for bucket in group.get("buckets") or []:
-                if not isinstance(bucket, dict):
-                    continue
-                window = str(bucket.get("window") or bucket.get("id") or "").lower()
-                frac = bucket.get("remaining_fraction")
-                if isinstance(frac, (int, float)) and not isinstance(frac, bool):
-                    pct = max(0.0, min(100.0, float(frac) * 100.0))
-                    if "weekly" in window:
-                        bucket_values["weekly"] = pct
-                    elif "5h" in window:
-                        bucket_values["5h"] = pct
-            if bucket_values:
-                bucket_values["min"] = min(bucket_values.values())
-                pools[pool_key] = bucket_values
-        if pools:
-            return pools
-        # Fall through to parsing `response` field if groups were absent.
-        text = str(parsed.get("response") or "")
-
-    for line in text.splitlines():
-        parts = [p.strip() for p in line.split("\t") if p.strip()]
-        if len(parts) < 3:
-            continue
-        group_name, window_name, pct_str = parts[0].lower(), parts[1].lower(), parts[2]
-        match = re.search(r"(\d+(?:\.\d+)?)\s*%", pct_str)
-        if not match:
-            continue
-        pct = max(0.0, min(100.0, float(match.group(1))))
-        pool_key = "gemini" if "gemini" in group_name else ("3p" if ("claude" in group_name or "gpt" in group_name) else "")
-        if not pool_key:
-            continue
-        entry = pools.setdefault(pool_key, {})
-        if "weekly" in window_name:
-            entry["weekly"] = pct
-        elif "five" in window_name or "5h" in window_name:
-            entry["5h"] = pct
-    for entry in pools.values():
-        if entry:
-            entry["min"] = min(entry.values())
-    return pools or None
-
-
-def read_usage(runner=run):
-    """Query `agy usage --json` and return parsed remaining percentages per pool, or None on error."""
-    HOME.mkdir(parents=True, exist_ok=True)
-    try:
-        res = runner([agy_exe(), "usage", "--json"], HOME, timeout=45)
-    except Exception:
+            if key in pools or not isinstance(group["buckets"], list):
+                return None
+            expires = _fresh_until(group, now, expires)
+            values = {}
+            for bucket in group["buckets"]:
+                window = bucket["window"].lower()
+                fraction = bucket["remaining_fraction"]
+                if (window not in {"weekly", "5h"} or window in values
+                        or type(fraction) not in (float, int) or not 0 <= fraction <= 1):
+                    return None
+                expires = _fresh_until(bucket, now, expires)
+                for field in ("reset_time", "reset_at", "resets_at"):
+                    if field in bucket and bucket[field] not in (None, ""):
+                        expires = min(expires, _timestamp(bucket[field]))
+                values[window] = fraction * 100
+            if set(values) != {"weekly", "5h"}:
+                return None
+            pools[key] = values
+        if "gemini" not in pools or expires <= now:
+            return None
+        return {**pools, "expires": expires}
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError, RecursionError):
         return None
-    if getattr(res, "returncode", 1) != 0:
-        return None
-    return parse_usage(getattr(res, "stdout", "") or "")
 
 
 def _float_env(name, default):
     try:
-        return float(os.environ.get(name) or default)
+        value = float(os.environ.get(name) or default)
+        return value if math.isfinite(value) else default
     except ValueError:
         return float(default)
 
 
-def _use_g1_credits():
-    return os.environ.get("DIETER_AGY_USE_G1_CREDITS", "").strip().lower() in {"1", "true", "yes"}
+def model_company(model):
+    if not isinstance(model, str) or len(model) > 47 or not re.fullmatch(r"[a-z]+-[a-z0-9][a-z0-9.-]*", model):
+        return ""
+    return {"gemini": "google", "claude": "anthropic", "gpt": "openai"}.get(model.partition("-")[0], "")
 
 
-def select_model(usage):
-    """Choose `(model_id, pool_name)` from `parse_usage` output, or `(None, reason)` if quota is too low.
-
-    Preserves Gemini quota at or above `DIETER_AGY_GEMINI_RESERVE` for interactive chats and automatically
-    falls back to the `Claude and GPT models` 3P subscription pool when Gemini drops below reserve.
-    When `DIETER_AGY_USE_G1_CREDITS=1` is explicitly set, falls through to the `g1-credits` pool instead of idling.
-    """
-    if not isinstance(usage, dict):
+def select_model(usage, available):
+    if not usage or usage.get("expires", 0) <= time.time():
         return None, "usage-unavailable"
-    gemini_model = (os.environ.get("DIETER_AGY_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
-    fallback_model = (os.environ.get("DIETER_AGY_FALLBACK_MODEL") or DEFAULT_FALLBACK_MODEL).strip()
-    gemini_reserve = _float_env("DIETER_AGY_GEMINI_RESERVE", DEFAULT_GEMINI_RESERVE)
-    fallback_floor = _float_env("DIETER_AGY_FALLBACK_FLOOR", DEFAULT_FALLBACK_FLOOR)
-    prefer_fallback = os.environ.get("DIETER_AGY_PREFER_FALLBACK", "").strip().lower() in {"1", "true", "yes"}
-    use_g1_credits = _use_g1_credits()
-
-    gemini_min = (usage.get("gemini") or {}).get("min")
-    third_party_min = (usage.get("3p") or {}).get("min")
-    gemini_ok = isinstance(gemini_min, (int, float)) and gemini_min >= gemini_reserve
-    third_party_ok = isinstance(third_party_min, (int, float)) and third_party_min >= fallback_floor
-
-    if prefer_fallback:
-        if third_party_ok:
-            return fallback_model, "3p"
-        if gemini_ok:
-            return gemini_model, "gemini"
-        if use_g1_credits:
-            return fallback_model, "g1-credits"
-        return None, "quota-low"
-
-    if gemini_ok:
-        return gemini_model, "gemini"
-    if third_party_ok:
-        return fallback_model, "3p"
-    if use_g1_credits:
-        return gemini_model, "g1-credits"
-    return None, "quota-low"
+    choices = [
+        ("gemini", os.environ.get("DIETER_AGY_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL,
+         max(DEFAULT_GEMINI_RESERVE, _float_env("DIETER_AGY_GEMINI_RESERVE", DEFAULT_GEMINI_RESERVE))),
+        ("3p", os.environ.get("DIETER_AGY_FALLBACK_MODEL") or DEFAULT_FALLBACK_MODEL,
+         max(DEFAULT_FALLBACK_FLOOR, _float_env("DIETER_AGY_FALLBACK_FLOOR", DEFAULT_FALLBACK_FLOOR))),
+    ]
+    if os.environ.get("DIETER_AGY_PREFER_FALLBACK", "").strip().lower() in {"1", "true", "yes"}:
+        choices.reverse()
+    reason = "quota-low"
+    for pool, model, floor in choices:
+        windows = usage.get(pool, {})
+        if min(windows.get("weekly", -1), windows.get("5h", -1)) < floor:
+            continue
+        company = model_company(model)
+        if model not in available or not company or (pool == "gemini") != (company == "google"):
+            reason = "model-unavailable"
+            continue
+        return model, pool
+    return None, reason
 
 
-def ensure_headless_settings():
-    """Write a session-only settings file controlling G1 credit overages (off by default) and artifact reviews."""
-    HOME.mkdir(parents=True, exist_ok=True)
-    path = HOME / "antigravity-headless-settings.json"
-    content = json.dumps({"useG1Credits": _use_g1_credits(), "artifactReviewPolicy": "always-proceed"}, indent=2) + "\n"
-    if not path.exists() or path.read_text(encoding="utf-8") != content:
-        path.write_text(content, encoding="utf-8")
-    return path
+def preflight(runner=run):
+    """Check sign-in and model access without a turn. Fetch quota last, immediately before claim."""
+    def probe_cli(*args):
+        return runner([*agy_session(), *args], HOME, env=system_env(), timeout=45, stdin=subprocess.DEVNULL)
+
+    try:
+        auth = probe_cli("login", "--status")
+        if auth.returncode:
+            if auth.returncode == 1 and "not signed in" in (auth.stdout + auth.stderr).lower():
+                return None, "sign-in-required"
+            return None, "sign-in-unverified"
+        models = probe_cli("models")
+        if models.returncode:
+            return None, "model-unavailable"
+        available = set(re.findall(r"[a-zA-Z0-9_.-]+", models.stdout))
+        started = time.time()
+        result = probe_cli("usage", "--json")
+        usage = parse_usage(result.stdout, started=started) if not result.returncode else None
+        return select_model(usage, available)
+    except FileNotFoundError:
+        return None, "cli-missing"
+    except (OSError, subprocess.SubprocessError):
+        return None, "cli-unavailable"
 
 
 def checkin(model=""):
@@ -406,57 +420,52 @@ def prompt_text(worktree):
     return text.split("\n---\n", 1)[-1].strip()
 
 
-def agy_command(prompt, model, minutes, settings_path):
+def agy_command(prompt, model, minutes):
     timeout_minutes = max(1, int(round(minutes)))
     return [
-        agy_exe(),
+        *agy_session(),
         "-p",
         prompt,
         "--model",
         model,
-        "--dangerously-skip-permissions",
+        "--sandbox",
         "--disable-slash-commands",
-        "--no-server",
         "--output-format",
         "json",
         "--print-timeout",
         f"{timeout_minutes}m",
-        "--settings",
-        str(settings_path),
     ]
 
 
 def parse_agy_json(stdout_text):
-    """Extract the terminal JSON envelope printed by `agy -p ... --output-format json`, or {}."""
-    text = (stdout_text or "").strip()
-    if not text:
-        return {}
+    """Never interpret prose, model output or an embedded JSON line as CLI metadata."""
     try:
-        parsed = json.loads(text)
-        return parsed if isinstance(parsed, dict) else {}
-    except ValueError:
-        for line in reversed(text.splitlines()):
-            line = line.strip()
-            if line.startswith("{") and line.endswith("}"):
-                try:
-                    parsed = json.loads(line)
-                    if isinstance(parsed, dict):
-                        return parsed
-                except ValueError:
-                    continue
-    return {}
+        result = json.loads(stdout_text)
+    except (TypeError, ValueError):
+        return {}
+    return result if isinstance(result, dict) else {}
 
 
-def token_usage_payload(result_json, model, pool, outcome, started_at, ended_at=None):
-    usage = result_json.get("usage") if isinstance(result_json, dict) else None
-    provider = "google" if pool == "gemini" else "anthropic"
+def observed_model(result):
+    """Only accept an unambiguous CLI model ID. Missing evidence cannot clear review."""
+    ids = [result[k] for k in ("model_id", "model") if k in result]
+    if ids and all(m == ids[0] and model_company(m) for m in ids):
+        return ids[0]
+    return ""
+
+
+def token_usage_payload(result_json, requested, outcome, started_at, ended_at=None):
+    usage = result_json.get("usage")
+    model = observed_model(result_json)
+    provider = model_company(model) or "unknown"
     payload = {
         "provider": provider,
         "runner": "antigravity_local",
         "session_id": str((result_json or {}).get("conversation_id") or "")[:100],
         "source_kind": "agy_cli_json",
         "availability": "current" if isinstance(usage, dict) and usage else "unavailable",
-        "model": str(model or "")[:100],
+        "model": model,
+        "requested_model": requested,
         "started_at": started_at,
         "ended_at": ended_at or time.time(),
         "outcome": outcome,
@@ -494,13 +503,17 @@ def strip_echoed_prompt(output, prompt=""):
                      if not ("usage limit" in line.lower() and "hard run cap" in line.lower()))
 
 
-def report_failure(number, tail, token, post=None, worker=None, attempt="", runner_model="",
-                   reason="", exit_code=None, exception_type=""):
+def classify_failure(tail):
     words = ("usage limit", "rate limit", "limit reached", "hit your limit", "plan limit",
              "quota exceeded", "quota exhausted", "insufficient quota", "resource_exhausted")
     tail = strip_echoed_prompt(tail)
     unsupported = MODEL_UNSUPPORTED_RE.search(tail)
-    hit = not unsupported and any(w in tail.lower() for w in words)
+    return bool(unsupported), not unsupported and any(w in tail.lower() for w in words)
+
+
+def report_failure(number, tail, token, post=None, worker=None, attempt="", runner_model="",
+                   reason="", exit_code=None, exception_type=""):
+    unsupported, hit = classify_failure(tail)
     if unsupported:
         reason = "nonzero_exit"
     body = {
@@ -508,10 +521,7 @@ def report_failure(number, tail, token, post=None, worker=None, attempt="", runn
         "run_url": "",
         "plan_limit": hit,
         "limit_reset": None,
-        "reply": "Antigravity didn't finish this one"
-                 + (" (quota was reached; handing it back to the queue)" if hit
-                    else " (it ran out of time or hit an error)")
-                 + ". Nothing was merged. Send it again, or say what to change.",
+        "reply": "Antigravity stopped before it could confirm the result.",
         "worker_id": worker or worker_id(),
         "failure": {
             "reason": reason or ("provider_quota" if hit else
@@ -519,10 +529,12 @@ def report_failure(number, tail, token, post=None, worker=None, attempt="", runn
             "phase": "agent",
             "exit_code": exit_code,
             "exception_type": exception_type,
-            "stderr_excerpt": (tail or "")[-500:],
+            "stderr_excerpt": "",  # CLI output can include private prompts and tool results.
             "recovery_disposition": "retry_scheduled" if hit else "intervention_required",
         },
     }
+    if hit:
+        body["reply"] = "Antigravity reached its subscription limit. Dieter will requeue this build."
     if unsupported:
         body["reply"] = ("The configured model isn't supported. Check the worker model setting and, for Codex, "
                          "~/.codex/config.toml and retry the build.")
@@ -568,16 +580,17 @@ def build(number, model, pool="gemini", runner=run, token=None, repo="", local_r
 
     worktree = HOME / f"antigravity-build-{number}"
     env = {
-        **{k: v for k, v in os.environ.items() if not k.upper().endswith("_API_KEY")},
+        **system_env(),
         "BUILD_ID": str(number),
         "DIETER_BUILD_TOKEN": token,
         "DIETER_URL": DIETER,
         "GITHUB_REPOSITORY": repo or REPO,
         "DIETER_WORKER_ID": me,
-        "DIETER_RUNNER_MODEL": model,
+        "DIETER_RUNNER_MODEL_CONFIGURED": model,
         "DIETER_RUNNER_PROVIDER": "antigravity",
     }
-    env.pop("DIETER_ATTEMPT", None)
+    if os.environ.get("DIETER_DEVICE_TOKEN"):
+        env["DIETER_DEVICE_TOKEN"] = os.environ["DIETER_DEVICE_TOKEN"]
     if attempt:
         env["DIETER_ATTEMPT"] = attempt
 
@@ -617,7 +630,6 @@ def build(number, model, pool="gemini", runner=run, token=None, repo="", local_r
 
         env["RUN_URL"] = ""
         minutes = _float_env("DIETER_AGY_MINUTES", 60.0)
-        settings_path = ensure_headless_settings()
         base_prompt = (
             prompt_text(worktree)
             if not (repo or local_repo)
@@ -625,7 +637,10 @@ def build(number, model, pool="gemini", runner=run, token=None, repo="", local_r
         )
         full_prompt = (
             f"You are running as Antigravity (model: {model}) on the PC build worker for Dieter build #{number}. "
-            f"Follow every instruction below (branch, tests, PR, CI, merge rules, and writing .dieter-reply.json).\n\n"
+            "Use a standalone Built by: Antigravity line in the PR body even on a fallback model. "
+            "Where independent review is required, leave the PR held for a fresh review of the current head. "
+            "Exclude Antigravity and every actual builder company. Unknown model identity blocks clearance. "
+            "Follow every instruction below (branch, tests, PR, CI, merge rules, and writing .dieter-reply.json).\n\n"
             + base_prompt
         )
         if len(full_prompt) > MAX_INLINE_PROMPT_CHARS:
@@ -639,7 +654,7 @@ def build(number, model, pool="gemini", runner=run, token=None, repo="", local_r
         result_json = {}
         exit_code = None
         try:
-            cmd = agy_command(cli_prompt, model, minutes, settings_path)
+            cmd = agy_command(cli_prompt, model, minutes)
             if runner is run:
                 out = run_watched(cmd, worktree, env, timeout=minutes * 60 + 60, lost=lost)
             else:
@@ -647,16 +662,21 @@ def build(number, model, pool="gemini", runner=run, token=None, repo="", local_r
             exit_code = getattr(out, "returncode", None)
             result_json = parse_agy_json(getattr(out, "stdout", "") or "")
             error_text = str(result_json.get("error") or "")
-            output = "\n".join((out.stdout or "", out.stderr or "", error_text))
+            # A response discussing rate limits is not itself a provider limit.
+            error_output = result_json.get("response") if result_json.get("status") == "ERROR" else ""
+            output = "\n".join((out.stderr or "", error_text, str(error_output or ""),
+                                "" if result_json else out.stdout or ""))
             tail = strip_echoed_prompt(output, full_prompt)[-3000:]
         except subprocess.TimeoutExpired:
-            report_failure(number, "", token, worker=me, attempt=attempt, runner_model=model,
+            if lost.is_set():
+                return "lease-lost"
+            report_failure(number, "", token, worker=me, attempt=attempt, runner_model="not reported",
                            reason="worker_timeout", exception_type="TimeoutExpired")
             return "failed"
         except (OSError, RuntimeError) as exc:
             if lost.is_set():
                 return "lease-lost"
-            report_failure(number, "", token, worker=me, attempt=attempt, runner_model=model,
+            report_failure(number, "", token, worker=me, attempt=attempt, runner_model="not reported",
                            exception_type=type(exc).__name__)
             return "failed"
 
@@ -664,23 +684,30 @@ def build(number, model, pool="gemini", runner=run, token=None, repo="", local_r
             return "lease-lost"
 
         reply_file = Path(worktree) / ".dieter-reply.json"
-        outcome_label = "completed" if reply_file.exists() else "failed"
+        actual = observed_model(result_json)
+        log(f"build {number}: requested {model}, observed {actual or 'unknown'}")
+        succeeded = exit_code == 0 and result_json.get("status") == "SUCCESS" and not error_text
+        outcome_label = "completed" if succeeded and reply_file.exists() else "failed"
         try:
-            payload = token_usage_payload(result_json, model, pool, outcome_label, started_at)
+            payload = token_usage_payload(result_json, model, outcome_label, started_at)
             build_api(number, token, "/token-usage", payload, worker=me, attempt=attempt)
         except Exception:
             pass
 
-        if reply_file.exists():
-            env["DIETER_RUNNER_MODEL"] = model
-            env["DIETER_RUNNER_PROVIDER"] = "antigravity"
-            reply = runner([sys.executable, script, "reply"], worktree, env)
+        if lost.is_set():
+            return "lease-lost"
+        if outcome_label == "completed":
+            reply_env = {**env, "DIETER_RUNNER_MODEL": actual or "not reported"}
+            reply = runner([sys.executable, script, "reply"], worktree, reply_env)
             if reply.returncode != 0:
                 time.sleep(5)
-                reply = runner([sys.executable, script, "reply"], worktree, env)
+                if lost.is_set():
+                    return "lease-lost"
+                reply = runner([sys.executable, script, "reply"], worktree, reply_env)
             return "replied" if reply.returncode == 0 else "reply-failed"
 
-        report_failure(number, tail, token, worker=me, attempt=attempt, runner_model=model, exit_code=exit_code)
+        report_failure(number, tail, token, worker=me, attempt=attempt,
+                       runner_model=actual or "not reported", exit_code=exit_code)
         return "failed"
     finally:
         marker.unlink(missing_ok=True)
@@ -702,8 +729,8 @@ def probe():
         got = json.loads(response.read() or b"{}")
     if not got.get("ok"):
         return False
-    if not got.get("dry_run_claim"):
-        return True
+    if got.get("dry_run_claim") is not True:
+        return False
     req = urllib.request.Request(
         f"{DIETER}/chat/api/runners/antigravity/claim",
         method="POST",
@@ -712,16 +739,17 @@ def probe():
     )
     with urllib.request.urlopen(req, timeout=60) as response:
         claimed = json.loads(response.read() or b"{}")
-    return bool(claimed.get("dry_run")) and not claimed.get("build")
+    return claimed.get("dry_run") is True and not claimed.get("build")
 
 
 def self_test(runner=run):
     """Verify agy, sign-in, quota reading, git, gh, repo access, and DIETER_BUILD_TOKEN without taking a build."""
     if not os.environ.get("DIETER_BUILD_TOKEN"):
         return "failed: DIETER_BUILD_TOKEN isn't set"
+    model, pool = preflight(runner)
+    if not model and pool != "quota-low":
+        return f"failed: {pool}"
     checks = [
-        ("agy", [agy_exe(), "--version"]),
-        ("agy sign-in", [agy_exe(), "login", "--status"]),
         ("git", ["git", "--version"]),
         ("gh", ["gh", "--version"]),
         ("gh sign-in", ["gh", "auth", "status"]),
@@ -734,10 +762,6 @@ def self_test(runner=run):
             ok = False
         if not ok:
             return f"failed: {name}"
-    usage = read_usage(runner)
-    if not usage:
-        return "failed: agy usage"
-    model, pool = select_model(usage)
     if model:
         return f"ok (selected {model} [{pool}])"
     return f"ok (idle: {pool})"
@@ -746,13 +770,12 @@ def self_test(runner=run):
 _LAST_QUOTA_NOTE = {"state": ""}
 
 
-def loop_once(usage_reader=read_usage):
+def loop_once(check=preflight):
     """Check quota, pick a model (Gemini or Claude/GPT 3P fallback), and claim/run at most one build."""
-    usage = usage_reader()
-    model, pool = select_model(usage)
+    model, pool = check()
     if not model:
         if _LAST_QUOTA_NOTE["state"] != pool:
-            log(f"quota guard: skipping claim ({pool})")
+            log(f"preflight: skipping claim ({pool})")
             _LAST_QUOTA_NOTE["state"] = pool
         return None
     _LAST_QUOTA_NOTE["state"] = ""
@@ -780,6 +803,11 @@ def main():
             ok = False
             print(f"probe: {type(exc).__name__}")
         sys.exit(0 if ok else 1)
+    if "--preflight" in sys.argv:
+        # No Dieter token, claim, log writes or model turn needed for installation checks.
+        model, reason = preflight()
+        print("preflight:", "ready" if model else reason)
+        sys.exit(0 if model or reason == "quota-low" else 1)
     if "--self-test" in sys.argv:
         HOME.mkdir(parents=True, exist_ok=True)
         result = self_test()

@@ -63,51 +63,111 @@ class AntigravityWorkerTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_parse_usage_json_and_text_fallback(self):
-        parsed = worker.parse_usage(SAMPLE_USAGE_JSON)
-        self.assertAlmostEqual(parsed["gemini"]["weekly"], 32.0)
-        self.assertAlmostEqual(parsed["gemini"]["5h"], 75.0)
-        self.assertAlmostEqual(parsed["gemini"]["min"], 32.0)
-        self.assertAlmostEqual(parsed["3p"]["min"], 100.0)
+    models = {worker.DEFAULT_GEMINI_MODEL, worker.DEFAULT_FALLBACK_MODEL}
 
-        tab_text = (
-            "Gemini Models\tWeekly Limit Remaining\t50%\t2026-12-24T18:44:38Z\n"
-            "Gemini Models\tFive Hour Limit Remaining\t80%\t2026-12-20T00:08:35Z\n"
-            "Claude and GPT models\tWeekly Limit Remaining\t90%\t\n"
-            "Claude and GPT models\tFive Hour Limit Remaining\t100%\t\n"
-        )
-        parsed_text = worker.parse_usage(tab_text)
-        self.assertEqual(parsed_text["gemini"]["min"], 50.0)
-        self.assertEqual(parsed_text["3p"]["min"], 90.0)
+    def usage(self, gemini=.32, fallback=1.0):
+        data = json.loads(SAMPLE_USAGE_JSON)
+        groups = data["command"]["data"]["groups"]
+        groups[0]["buckets"][0]["remaining_fraction"] = gemini
+        groups[1]["buckets"][1]["remaining_fraction"] = fallback
+        return worker.parse_usage(json.dumps(data))
 
-    def test_select_model_routes_to_3p_pool_when_gemini_below_reserve(self):
-        usage = worker.parse_usage(SAMPLE_USAGE_JSON)  # gemini min 32%, 3p min 100%
-        with mock.patch.dict(os.environ, {"DIETER_AGY_GEMINI_RESERVE": "35", "DIETER_AGY_FALLBACK_FLOOR": "15"}):
-            self.assertEqual(worker.select_model(usage), ("claude-sonnet-5-5-high", "3p"))
+    def test_both_windows_and_floors_are_mandatory_even_with_legacy_opt_in(self):
+        with mock.patch.dict(os.environ, {"DIETER_AGY_USE_G1_CREDITS": "1",
+                                          "DIETER_AGY_GEMINI_RESERVE": "25",
+                                          "DIETER_AGY_FALLBACK_FLOOR": "0"}):
+            for first, second, expected in [
+                (.35, .15, (worker.DEFAULT_GEMINI_MODEL, "gemini")),
+                (.349, .15, (worker.DEFAULT_FALLBACK_MODEL, "3p")),
+                (.349, .149, (None, "quota-low")),
+            ]:
+                self.assertEqual(worker.select_model(self.usage(first, second), self.models), expected)
+            with mock.patch.dict(os.environ, {"DIETER_AGY_PREFER_FALLBACK": "1"}):
+                self.assertEqual(worker.select_model(self.usage(.1, .1), self.models), (None, "quota-low"))
 
-        with mock.patch.dict(os.environ, {"DIETER_AGY_GEMINI_RESERVE": "25"}):
-            self.assertEqual(worker.select_model(usage), ("gemini-4-neon-high", "gemini"))
+    def test_incomplete_duplicate_invalid_and_unstructured_usage_cannot_authorize(self):
+        for bad in [True, None, -1, 1.01, "0.5", float("nan"), float("inf")]:
+            self.assertIsNone(self.usage(bad))
+        for text in ["", "{}", "null", '{"command":[]}', "Gemini Models\tweekly\t80%",
+                     SAMPLE_USAGE_JSON.replace("SUCCESS", "ERROR")]:
+            self.assertIsNone(worker.parse_usage(text))
+        for index in range(2):
+            for change in ("missing", "duplicate", "expired", "bad-reset"):
+                data = json.loads(SAMPLE_USAGE_JSON)
+                buckets = data["command"]["data"]["groups"][index]["buckets"]
+                if change == "missing":
+                    buckets.pop()
+                elif change == "duplicate":
+                    buckets.append(buckets[0])
+                else:
+                    buckets[0]["reset_time"] = "2001-01-01T00:00:00Z" if change == "expired" else "?"
+                self.assertIsNone(worker.parse_usage(json.dumps(data)))
 
-        low_both = {"gemini": {"min": 10.0}, "3p": {"min": 10.0}}
-        self.assertEqual(worker.select_model(low_both), (None, "quota-low"))
-        self.assertEqual(worker.select_model(None), (None, "usage-unavailable"))
+    def test_expired_snapshot_or_reset_requires_a_fresh_read(self):
+        with mock.patch.object(worker.time, "time", return_value=1000) as clock:
+            data = json.loads(SAMPLE_USAGE_JSON)
+            data["command"]["data"]["groups"][1]["buckets"][0]["reset_at"] = 1010
+            usage = worker.parse_usage(json.dumps(data))
+            self.assertEqual(worker.select_model(usage, self.models)[1], "3p")
+            clock.return_value = 1010
+            self.assertEqual(worker.select_model(usage, self.models), (None, "usage-unavailable"))
+            self.assertIsNone(worker.parse_usage(SAMPLE_USAGE_JSON, started=900))
+            data["timestamp"] = 800
+            self.assertIsNone(worker.parse_usage(json.dumps(data)))
+            self.assertEqual(worker.select_model(self.usage(.8), self.models)[1], "gemini")
 
-    def test_headless_settings_always_disables_paid_ai_credits(self):
-        path = worker.ensure_headless_settings()
-        data = json.loads(path.read_text(encoding="utf-8"))
-        self.assertIs(data["useG1Credits"], False)
-        self.assertEqual(data["artifactReviewPolicy"], "always-proceed")
+    def test_probes_use_private_session_and_only_available_models(self):
+        overrides = {"DIETER_AGY_USE_G1_CREDITS": "yes", "GOOGLE_GEMINI_BASE_URL": "test",
+                     "GOOGLE_APPLICATION_CREDENTIALS": "test", "GEMINI_API_KEY": "test",
+                     "GOOGLE_GENAI_USE_VERTEXAI": "true", "ANTHROPIC_AUTH_TOKEN": "test",
+                     "AGY_MODEL_PROVIDER": "gemini", "DIETER_BUILD_TOKEN": "test", "GH_TOKEN": "test"}
+        runner = mock.Mock(side_effect=[Done(), Done(out="\n".join(self.models)), Done(out=SAMPLE_USAGE_JSON)])
+        with mock.patch.dict(os.environ, overrides):
+            self.assertEqual(worker.preflight(runner), (worker.DEFAULT_FALLBACK_MODEL, "3p"))
+        for call, args in zip(runner.call_args_list, [["login", "--status"], ["models"], ["usage", "--json"]]):
+            self.assertFalse(overrides.keys() & call.kwargs["env"].keys())
+            cmd = call.args[0]
+            self.assertEqual(cmd[-len(args):], args)
+            self.assertIn("--no-server", cmd)
+            self.assertNotIn("-p", cmd)
+            settings = json.loads(cmd[cmd.index("--settings") + 1])
+            self.assertIs(settings["useG1Credits"], False)
+            self.assertEqual(settings["modelProvider"], "")
+        self.assertEqual(worker.select_model(self.usage(), {worker.DEFAULT_GEMINI_MODEL}),
+                         (None, "model-unavailable"))
+        with mock.patch.dict(os.environ, {"DIETER_AGY_FALLBACK_MODEL": worker.DEFAULT_GEMINI_MODEL}):
+            self.assertIsNone(worker.select_model(self.usage(), self.models)[0])
 
-    def test_opt_in_g1_credits_enables_settings_and_fallback_pool(self):
-        low_both = {"gemini": {"min": 5.0}, "3p": {"min": 5.0}}
-        with mock.patch.dict(os.environ, {"DIETER_AGY_USE_G1_CREDITS": "1"}):
-            path = worker.ensure_headless_settings()
-            data = json.loads(path.read_text(encoding="utf-8"))
-            self.assertIs(data["useG1Credits"], True)
-            self.assertEqual(data["artifactReviewPolicy"], "always-proceed")
-            self.assertEqual(worker.select_model(low_both), ("gemini-4-neon-high", "g1-credits"))
-        with mock.patch.dict(os.environ, {"DIETER_AGY_USE_G1_CREDITS": "1", "DIETER_AGY_PREFER_FALLBACK": "1"}):
-            self.assertEqual(worker.select_model(low_both), ("claude-sonnet-5-5-high", "g1-credits"))
+    def test_login_failure_is_distinct_rechecked_and_logged_once_per_transition(self):
+        runner = mock.Mock(side_effect=[Done(1, err="Error: not signed in; login")] * 2 +
+                                       [Done(), Done(out="\n".join(self.models)), Done(out=SAMPLE_USAGE_JSON),
+                                        Done(1, err="not signed in"), Done(1, err="network error")])
+        with mock.patch.dict(worker._LAST_QUOTA_NOTE, state=""), mock.patch.object(worker, "log") as log, \
+                mock.patch.object(worker, "checkin", return_value=(None, "", "", "")) as claim:
+            for _ in range(5):
+                worker.loop_once(check=lambda: worker.preflight(runner))
+            claim.assert_called_once_with(model=worker.DEFAULT_FALLBACK_MODEL)
+            self.assertEqual([str(c).count("sign-in-required") for c in log.call_args_list], [1, 1, 0])
+            self.assertIn("sign-in-unverified", str(log.call_args_list[-1]))
+
+    def test_model_identity_never_comes_from_request_pool_or_response_text(self):
+        for result in [{}, {"model": "unknown"}, {"response": '{"model":"claude-test"}'},
+                       {"model": "claude-test", "model_id": "gpt-test"}]:
+            payload = worker.token_usage_payload(result, worker.DEFAULT_FALLBACK_MODEL, "completed", 1)
+            self.assertEqual((payload["model"], payload["provider"]), ("", "unknown"))
+        for model, provider in [("claude-test", "anthropic"), ("gpt-test", "openai"), ("gemini-test", "google")]:
+            payload = worker.token_usage_payload({"model_id": model}, "gemini-request", "completed", 1)
+            self.assertEqual((payload["model"], payload["provider"]), (model, provider))
+            self.assertEqual(payload["requested_model"], "gemini-request")
+
+    def test_installation_checks_before_replacing_worker_or_task(self):
+        script = (Path(worker.__file__).parent / "install_antigravity_worker.ps1").read_text()
+        self.assertLess(script.index("Get-ScheduledTask"), script.index("Invoke-WebRequest"))
+        self.assertLess(script.index("--preflight"), script.index("Copy-Item"))
+        self.assertLess(script.index("--probe"), script.index("Copy-Item"))
+        self.assertLess(script.index("if ($CheckOnly)"), script.index("Copy-Item"))
+        self.assertIn("DIETER_WORKER_HOME = `$PSScriptRoot", script)
+        self.assertIn("-MultipleInstances IgnoreNew", script)
 
     def test_capabilities_advertises_on_pc_and_allowlisted_slugs_only(self):
         value = json.dumps({"dieter-research": "C:/private/path", "unapproved": "C:/secret"})
@@ -120,7 +180,7 @@ class AntigravityWorkerTests(unittest.TestCase):
         self.assertTrue(caps["gpu"])
         self.assertTrue(caps["dieter_connector"])
         self.assertEqual(caps["local_repos"], ["dieter-research"])
-        self.assertEqual(caps["model"], "claude-sonnet-5-5-high")
+        self.assertEqual(caps["model"], "claude-sonnet-5-5-high (configured)")
         self.assertNotIn("private", json.dumps(caps))
 
     def test_build_runs_agy_with_overage_lock_and_sends_reply_and_usage(self):
@@ -139,6 +199,7 @@ class AntigravityWorkerTests(unittest.TestCase):
                 (Path(cwd) / ".dieter-reply.json").write_text('{"reply":"done"}', encoding="utf-8")
                 return Done(out=json.dumps({
                     "conversation_id": "conv-123",
+                    "model_id": "claude-test",
                     "status": "SUCCESS",
                     "usage": {"input_tokens": 500, "cache_read_tokens": 300,
                               "output_tokens": 50, "thinking_tokens": 20},
@@ -151,6 +212,8 @@ class AntigravityWorkerTests(unittest.TestCase):
             return {}
 
         with mock.patch.dict(os.environ, {
+            "DIETER_AGY_USE_G1_CREDITS": "1",
+            "GOOGLE_GEMINI_BASE_URL": "test",
             "OPENAI_API_KEY": "sk-test-openai",
             "ANTHROPIC_API_KEY": "sk-test-anthropic",
             "GEMINI_API_KEY": "AIza-test-gemini",
@@ -168,19 +231,54 @@ class AntigravityWorkerTests(unittest.TestCase):
         self.assertIn("--model", agy_cmd)
         self.assertEqual(agy_cmd[agy_cmd.index("--model") + 1], "claude-sonnet-5-5-high")
         self.assertIn("--settings", agy_cmd)
-        self.assertIn("--dangerously-skip-permissions", agy_cmd)
+        self.assertNotIn("--dangerously-skip-permissions", agy_cmd)
+        self.assertNotIn("GOOGLE_GEMINI_BASE_URL", agy_env)
+        self.assertNotIn("DIETER_AGY_USE_G1_CREDITS", agy_env)
+        self.assertIs(json.loads(agy_cmd[agy_cmd.index("--settings") + 1])["useG1Credits"], False)
         self.assertEqual(len(posted_usage), 1)
         self.assertEqual((posted_usage[0]["provider"], posted_usage[0]["input_tokens"],
                           posted_usage[0]["cached_input_tokens"]), ("anthropic", 500, 300))
         reply_calls = [c for c in calls if len(c[0]) >= 3 and c[0][2] == "reply"]
         self.assertEqual(len(reply_calls), 1)
+        self.assertEqual(reply_calls[0][2]["DIETER_RUNNER_MODEL"], "claude-test")
         self.assertEqual(reply_calls[0][2]["DIETER_RUNNER_PROVIDER"], "antigravity")
         self.assertTrue(any(c[0] == ["git", "reset", "--hard", "origin/main"] for c in calls))
         self.assertFalse(worker.build_marker().exists())
 
+    def test_mid_run_limit_with_partial_reply_returns_one_fenced_failure(self):
+        def fake_runner(cmd, cwd, env=None, **kwargs):
+            if cmd[:3] == ["git", "worktree", "add"]:
+                docs = Path(cmd[-2]) / "docs"
+                docs.mkdir(parents=True)
+                (docs / "build_prompt.md").write_text("Test only.")
+            if cmd[0] == "agy":
+                (Path(cwd) / ".dieter-reply.json").write_text('{"reply":"partial"}')
+                return Done(1, json.dumps({"status": "ERROR", "error": "private: RESOURCE_EXHAUSTED"}))
+            self.assertNotIn("reply", cmd)
+            return Done()
+
+        with mock.patch.object(worker, "build_api"), mock.patch.object(worker.urllib.request, "urlopen") as post:
+            outcome = worker.build(77, model=worker.DEFAULT_GEMINI_MODEL, runner=fake_runner, attempt="one")
+        self.assertEqual(outcome, "failed")
+        post.assert_called_once()
+        body = json.loads(post.call_args.args[0].data)
+        self.assertTrue(body["plan_limit"])
+        self.assertEqual(body["attempt"], "one")
+        self.assertEqual(body["runner_model"], "not reported")
+        self.assertNotIn("private", str(body))
+
+    def test_probe_requires_explicit_dry_run_support(self):
+        for advertised in (None, False, "false"):
+            response = mock.MagicMock()
+            response.__enter__.return_value.read.return_value = json.dumps(
+                {"ok": True, "dry_run_claim": advertised}).encode()
+            with mock.patch.object(worker.urllib.request, "urlopen", return_value=response) as post:
+                self.assertFalse(worker.probe())
+                post.assert_called_once()
+
     def test_loop_once_skips_checkin_when_quota_low(self):
         with mock.patch.object(worker, "checkin") as mock_checkin:
-            got = worker.loop_once(usage_reader=lambda: {"gemini": {"min": 10.0}, "3p": {"min": 10.0}})
+            got = worker.loop_once(check=lambda: worker.select_model(self.usage(.1, .1), self.models))
         self.assertIsNone(got)
         mock_checkin.assert_not_called()
 
