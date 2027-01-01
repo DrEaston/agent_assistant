@@ -40,6 +40,18 @@ def _clean(text, limit):
     return " ".join(str(text or "").split())[:limit]
 
 
+def _question_text(question):
+    """A plain question for For you. Builds may send Studio's shape, {"question", "options", ...} (Studio #506)."""
+    if isinstance(question, dict):
+        text = _clean(question.get("question"), 500)
+        options = [_clean(o, 80) for o in list(question.get("options") or [])[:4]
+                   if isinstance(o, str) and _clean(o, 80)]
+        if text and options:
+            text = f"{text} Options: {'; '.join(options)}."
+        return _clean(text, 500)
+    return _clean(question, 500) if isinstance(question, str) else ""
+
+
 def apply_reply(db, board, notify, project_id, reply, failed=False, source_build_id=None):
     """A project build's reply, applied to the project (step 2): a note on what Claude did, next actions to add or
     tick off, and who the project waits on now. reply is the reply file's "project" part:
@@ -60,7 +72,7 @@ def apply_reply(db, board, notify, project_id, reply, failed=False, source_build
         text = _clean(text, 300)
         if text and not db.find_recommended_action(project_id, text):
             db.add_recommended_action(project_id, text)
-    question = _clean(reply.get("question"), 500)
+    question = _question_text(reply.get("question"))
     if question:
         board.ask(notify, project_id, question, reply.get("minutes"))
     elif str(reply.get("waiting_on") or "") == "you":
