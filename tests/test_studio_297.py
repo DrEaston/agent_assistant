@@ -57,7 +57,12 @@ class GenericRunnerClaimTests(unittest.TestCase):
 
         self.assertEqual(claimed["id"], build["id"])
         self.assertEqual((claimed["builder_lane"], claimed["runner_model"]),
-                         (lanes.ANTIGRAVITY, "gemini-test"))
+                         (lanes.ANTIGRAVITY, "gemini-test (configured)"))
+        # A claim happens before the CLI runs, even for legacy workers sending a bare model ID.
+        attempt = self.builds._conn().execute(
+            "SELECT requested_model,observed_model FROM dieter_build_executions WHERE build_id=?",
+            (build["id"],)).fetchone()
+        self.assertEqual(tuple(attempt), ("gemini-test", None))
 
     def test_codex_can_claim_the_same_unassigned_generic_queue(self):
         build = self.queued_report()
@@ -91,7 +96,7 @@ class GenericRunnerClaimTests(unittest.TestCase):
         self.assertTrue(got["attempt"])
         row = self.builds._row(build["id"])
         self.assertEqual((row["status"], row["model"], row["builder_lane"], row["runner_model"]),
-                         ("working", lanes.ANTIGRAVITY, lanes.ANTIGRAVITY, "claude-sonnet-5-5-high"))
+                         ("working", lanes.ANTIGRAVITY, lanes.ANTIGRAVITY, "claude-sonnet-5-5-high (configured)"))
 
     def test_auto_assigned_report_lane_does_not_pin_generic_pull_work(self):
         report = self.report()
