@@ -3,6 +3,8 @@
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -165,9 +167,52 @@ class AntigravityWorkerTests(unittest.TestCase):
         self.assertLess(script.index("Get-ScheduledTask"), script.index("Invoke-WebRequest"))
         self.assertLess(script.index("--preflight"), script.index("Copy-Item"))
         self.assertLess(script.index("--probe"), script.index("Copy-Item"))
-        self.assertLess(script.index("if ($CheckOnly)"), script.index("Copy-Item"))
+        self.assertLess(script.index("if ($checksOnly)"), script.index("Copy-Item"))
         self.assertIn("DIETER_WORKER_HOME = `$PSScriptRoot", script)
         self.assertIn("-MultipleInstances IgnoreNew", script)
+
+    @unittest.skipUnless(os.name == "nt", "Windows scheduled task installer")
+    def test_prepare_missing_cli_without_installing_worker(self):
+        root = worker.HOME
+        home = root / "worker home"
+        home.mkdir()
+        (home / "read_token.ps1").write_text("'fixture'")
+        shutil.copy(Path(worker.__file__).with_name("install_antigravity_worker.ps1"), root)
+        (root / "antigravity_build_worker.py").write_text(
+            "import sys\nwith open('checks', 'a') as f: print(sys.argv[1], file=f)\n")
+        (root / "exercise.ps1").write_text(r"""
+$ErrorActionPreference = 'Stop'
+$env:LOCALAPPDATA = $PSScriptRoot
+$homeDir = Join-Path $PSScriptRoot 'worker home'
+function Get-ScheduledTask($TaskPath) {
+    [pscustomobject]@{TaskName='Dieter Antigravity worker'; State='Disabled'
+        Actions=@([pscustomobject]@{Arguments=('-File "' + $homeDir + '\run_antigravity_worker.ps1"')})}
+}
+function Get-Command($Name) {
+    if ($Name -eq 'python.exe') { Microsoft.PowerShell.Core\Get-Command python.exe }
+}
+function Invoke-WebRequest([switch]$UseBasicParsing, $Uri, $OutFile) {
+    Set-Content -LiteralPath $OutFile -Value @'
+New-Item -ItemType Directory -Path "$env:LOCALAPPDATA\agy\bin" | Out-Null
+New-Item -ItemType File -Path "$env:LOCALAPPDATA\agy\bin\agy.exe" | Out-Null
+'@
+}
+function Register-ScheduledTask { throw 'Unexpected registration' }
+try {
+    & .\install_antigravity_worker.ps1 -WorkerHome $PSScriptRoot -PrepareOnly -InstallCli
+    throw 'Accepted mismatched task'
+} catch { if ($_.Exception.Message -notlike '*different launcher*') { throw } }
+try {
+    & .\install_antigravity_worker.ps1 -WorkerHome $homeDir -CheckOnly -InstallCli
+    throw 'CheckOnly installed CLI'
+} catch { if ($_.Exception.Message -notlike '*CLI missing*') { throw } }
+& .\install_antigravity_worker.ps1 -WorkerHome $homeDir -PrepareOnly -InstallCli
+""")
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                                 "-File", "exercise.ps1"], cwd=root, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((root / "checks").read_text().splitlines(), ["--preflight", "--probe"])
+        self.assertEqual([p.name for p in home.iterdir()], ["read_token.ps1"])
 
     def test_capabilities_advertises_on_pc_and_allowlisted_slugs_only(self):
         value = json.dumps({"dieter-research": "C:/private/path", "unapproved": "C:/secret"})
