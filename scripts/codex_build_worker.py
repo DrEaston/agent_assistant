@@ -48,6 +48,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from pathlib import Path
 
 DIETER = os.environ.get("DIETER_URL", "https://askdieter.ai").rstrip("/")
@@ -609,6 +610,7 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
             continue
         if pending is not None and event.get("id") == pending and "method" not in event:
             if "error" in event:
+                see_error(event["error"])
                 raise RuntimeError("Codex could not accept the redirect")
             pending = None
         params = event.get("params") or {}
@@ -625,14 +627,53 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
     raise TimeoutError("Codex turn timed out")
 
 
+# App Server can include prompts, filenames and credentials even in a diagnostic. Keep only
+# recognized fragments, never arbitrary log lines, JSON events or exception arguments.
+_DIAGNOSTIC = re.compile(
+    r"\b(?:Codex App Server (?:went away|timed out|rejected (?:initialize|account/read|thread/start|turn/start))"
+    r"|Codex turn timed out|The Dieter bridge requires a ChatGPT sign-in|Codex could not accept the redirect"
+    r"|HTTP (?:Error )?\d{3}|(?:WinError|Errno|os error) -?\d{1,6}|permission denied|access is denied"
+    r"|no such file or directory|no space left on device|broken pipe|connection (?:reset(?: by peer)?|refused|closed)"
+    r"|the system cannot find the (?:file|path) specified|the pipe (?:has been ended|is being closed)"
+    r"|remote end closed connection without response|an existing connection was forcibly closed by the remote host"
+    r"|getaddrinfo failed|certificate verify failed|bad gateway|gateway timeout|invalid argument"
+    r"|(?:connection|read|operation|request) timed out|timed out|stream disconnected|unexpected (?:EOF|end of file)"
+    r"|failed to connect|error sending request|network is unreachable|service unavailable|internal server error"
+    r"|too many requests|(?:usage|rate|plan) limit|unsupported model|unauthorized|forbidden)\b", re.I)
+
+
+def diagnostic_line(line):
+    return " ".join(_DIAGNOSTIC.findall(line))[:90]
+
+
+def read_diagnostics(stream, tail):
+    """Drain stderr separately from the private JSON conversation, even after the tail fills."""
+    for line in iter(lambda: stream.readline(8192), ""):
+        detail = diagnostic_line(line)
+        if detail:
+            tail.append(detail)
+
+
+def exception_excerpt(exc, observed, error):
+    detail = diagnostic_line(str(exc))
+    if not detail:
+        detail = "OS error running Codex" if isinstance(exc, OSError) else "Codex session interrupted"
+    # Leave room for the exception even when the provider's final message is very long.
+    lines = [f"{type(exc).__name__}: {detail}", diagnostic_line(error), *observed.get("diagnostics", ())]
+    return " | ".join(line for line in lines if line)[:500]
+
+
 def run_interactive(number, token, worktree, env, prompt, timeout, worker=None, attempt="", lost=None,
                     observed=None):
     child_env = {k: v for k, v in env.items() if k != "OPENAI_API_KEY"}
     with subprocess.Popen([codex_exe(), "app-server", *academy_options(child_env),
                            "-c", "sandbox_workspace_write.network_access=true"],
                           cwd=worktree, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace") as child:
+                          stderr=subprocess.PIPE, encoding="utf-8", errors="replace") as child:
         events = queue.Queue()
+        diagnostics = deque(maxlen=3)
+        stderr_reader = threading.Thread(target=read_diagnostics, args=(child.stderr, diagnostics), daemon=True)
+        stderr_reader.start()
 
         def read():
             try:
@@ -671,6 +712,9 @@ def run_interactive(number, token, worktree, env, prompt, timeout, worker=None, 
                     child.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     child.kill()
+            stderr_reader.join(timeout=1)
+            if observed is not None:
+                observed["diagnostics"] = diagnostics.copy()
 
 
 def ensure_clone(runner=run, repo="", slot=None):
@@ -791,11 +835,14 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             report_failure(number, tail, token, worker=me, attempt=attempt, reason="worker_timeout",
                            exception_type="TimeoutExpired")
             return "failed"
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as exc:
             if lost.is_set():
                 return "lease-lost"
             tail = strip_echoed_prompt(observed.get("error"), prompt)[-3000:]
-            report_failure(number, tail, token, worker=me, attempt=attempt)
+            report_failure(number, tail, token, worker=me, attempt=attempt,
+                           runner_model=failure_model(observed.get("model")), exception_type=type(exc).__name__,
+                           reason="worker_timeout" if isinstance(exc, TimeoutError) else "worker_exception",
+                           excerpt=exception_excerpt(exc, observed, tail))
             return "failed"
         if lost.is_set():
             return "lease-lost"  # another attempt or slot owns it now: no reply, no failure report
@@ -836,7 +883,7 @@ def strip_echoed_prompt(output, prompt=""):
 
 
 def report_failure(number, tail, token, post=None, worker=None, attempt="", runner_model="", reason="", exit_code=None,
-                   exception_type=""):
+                   exception_type="", excerpt=None):
     """No reply file: tell Dieter. Codex's wording for a reached limit pauses only the Codex lane."""
     words = ("usage limit", "rate limit", "limit reached", "hit your limit", "plan limit")
     tail = strip_echoed_prompt(tail)
@@ -844,16 +891,17 @@ def report_failure(number, tail, token, post=None, worker=None, attempt="", runn
     hit = not unsupported and any(w in tail.lower() for w in words)
     if unsupported:
         reason = "nonzero_exit"
+    elif hit:
+        reason = "provider_quota"
     body = {"status": "failed", "run_url": "", "plan_limit": hit, "limit_reset": None,
             "reply": "Codex didn't finish this one"
                      + (" (the ChatGPT plan's limit was reached: Codex builds pause until it resets)" if hit
                         else " (it ran out of time or hit an error)")
                      + ". Nothing was merged. Send it again, or say what to change.",
             "worker_id": worker or worker_id()}
-    body["failure"] = {"reason": reason or ("provider_quota" if hit else
-                                              ("nonzero_exit" if exit_code is not None else "unknown")),
+    body["failure"] = {"reason": reason or ("nonzero_exit" if exit_code is not None else "unknown"),
                        "phase": "agent", "exit_code": exit_code, "exception_type": exception_type,
-                       "stderr_excerpt": tail[-500:] if tail else "",
+                       "stderr_excerpt": tail[-500:] if excerpt is None else excerpt[:500],
                        "recovery_disposition": "retry_scheduled" if hit else "intervention_required"}
     if unsupported:
         body["reply"] = ("The configured model isn't supported. Choose a supported model in "
