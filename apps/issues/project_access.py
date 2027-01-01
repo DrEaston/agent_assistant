@@ -68,6 +68,14 @@ AFTER UPDATE ON project_shares WHEN OLD.permission = 'development_partner'
 BEGIN
     INSERT OR IGNORE INTO studio_retired_shares(share_id) VALUES (OLD.id);
 END;
+CREATE TRIGGER IF NOT EXISTS studio_change_account
+AFTER UPDATE OF role, status, email ON users
+WHEN NEW.role IS NOT OLD.role OR NEW.status IS NOT OLD.status OR NEW.email IS NOT OLD.email
+BEGIN
+    INSERT OR IGNORE INTO studio_retired_shares(share_id)
+    SELECT id FROM project_shares WHERE permission = 'development_partner'
+      AND (owner_user_id = OLD.id OR shared_with_user_id = OLD.id);
+END;
 CREATE TRIGGER IF NOT EXISTS studio_transfer_project
 AFTER UPDATE OF user_id ON projects WHEN NEW.user_id IS NOT OLD.user_id
 BEGIN
@@ -79,7 +87,7 @@ END;
 # Include this predicate in the actual read/write statement. A previous permission
 # check, or a workspace object handed to a different request, isn't authority.
 _SCOPE = """
-    SELECT share_id, owner_user_id FROM studio_project_spaces
+    SELECT share_id, owner_user_id FROM studio_project_spaces AS space
     WHERE share_id = :share AND project_id = :project
       AND :actor IN (owner_user_id, shared_with_user_id)
 """
@@ -104,8 +112,23 @@ class ProjectWorkspace:
             raise PermissionError("Shared project unavailable")
         return {"actor": self.actor, "project": self.project_id, "share": self.share_id}
 
+    def _scope(self):
+        # Assistant creates its home table lazily. Until then all projects are local
+        # to the site. Never authorize a PC repository through a stale site grant.
+        if self.db.connect().execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='assistant_project_home'"
+        ).fetchone():
+            return _SCOPE + """
+                AND NOT EXISTS (
+                    SELECT 1 FROM assistant_project_home h
+                    WHERE h.project_id = space.project_id AND h.user_id = space.owner_user_id
+                      AND h.lives_in LIKE 'local:%'
+                )
+            """
+        return _SCOPE
+
     def permissions(self):
-        row = self.db.connect().execute(_SCOPE, self._params()).fetchone()
+        row = self.db.connect().execute(self._scope(), self._params()).fetchone()
         if not row:
             raise PermissionError("Shared project unavailable")
         allowed = {"read", "edit", "propose", "review"}
@@ -116,7 +139,7 @@ class ProjectWorkspace:
     def items(self):
         rows = self.db.connect().execute(f"""
             SELECT i.id, i.kind, i.body, i.author_id, i.updated_by, i.revision
-            FROM ({_SCOPE}) s LEFT JOIN studio_shared_items i ON i.share_id = s.share_id
+            FROM ({self._scope()}) s LEFT JOIN studio_shared_items i ON i.share_id = s.share_id
             ORDER BY i.id
         """, self._params()).fetchall()
         if not rows:
@@ -125,10 +148,14 @@ class ProjectWorkspace:
 
     def _write(self, sql, **values):
         with self.db._write_lock:
-            rows = self.db.connect().execute(sql, {**self._params(), **values}).fetchall()
+            conn = self.db.connect()
+            pending = conn.in_transaction
+            rows = conn.execute(sql, {**self._params(), **values}).fetchall()
+            if not rows:
+                if not pending:
+                    conn.rollback()
+                raise PermissionError("Shared project unavailable or changed")
             self.db._commit()
-        if not rows:
-            raise PermissionError("Shared project unavailable or changed")
         return rows[0][0]
 
     def add(self, kind, body):
@@ -136,7 +163,7 @@ class ProjectWorkspace:
             raise ValueError("Unknown shared item kind")
         return self._write(f"""
             INSERT INTO studio_shared_items(share_id, kind, body, author_id, updated_by)
-            SELECT share_id, :kind, :body, :actor, :actor FROM ({_SCOPE})
+            SELECT share_id, :kind, :body, :actor, :actor FROM ({self._scope()})
             RETURNING id
         """, kind=kind, body=body)
 
@@ -146,7 +173,7 @@ class ProjectWorkspace:
             UPDATE studio_shared_items SET body = :body, updated_by = :actor, revision = revision + 1
             WHERE id = :item AND revision = :revision
               AND (kind NOT IN ('review', 'comment') OR author_id = :actor)
-              AND share_id IN (SELECT share_id FROM ({_SCOPE}))
+              AND share_id IN (SELECT share_id FROM ({self._scope()}))
             RETURNING revision
         """, item=item_id, revision=revision, body=body)
 

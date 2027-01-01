@@ -3,6 +3,7 @@
 import unittest
 from contextlib import contextmanager
 
+from apps.assistant.repos import Repos
 from apps.issues.store import StudioStore
 from core.invitations import Invitations
 from database import Database, reset_current_user_id, set_current_user_id
@@ -194,3 +195,31 @@ class ProjectAccessTests(unittest.TestCase):
             for owner in (self.outsider, self.owner):
                 self.conn.execute("UPDATE projects SET user_id=? WHERE id=?", (owner, self.project))
                 self.assert_denied(space)
+
+    def test_moving_to_a_pc_closes_shared_access_but_owner_can_still_revoke(self):
+        self.enroll(self.partner)
+        grant = self.grant()
+        with signed_in(self.partner):
+            space = self.space(grant)
+            space.add("task", "Shared before moving")
+        with signed_in(self.owner):
+            Repos(self.db).set_lives_in(self.project, "local:synthetic")
+        with signed_in(self.partner):
+            self.assert_denied(space)
+        with signed_in(self.owner):
+            self.space(grant).revoke()
+
+    def test_reactivated_account_cannot_recover_old_items_or_trigger_backup(self):
+        self.enroll(self.partner)
+        grant = self.grant()
+        with signed_in(self.partner):
+            space = self.space(grant)
+            space.add("comment", "Before deactivation")
+            for status in ("disabled", "active"):
+                self.conn.execute("UPDATE users SET status=? WHERE id=?", (status, self.partner))
+                self.db._commit()
+            backups = []
+            self.db.after_commit = lambda: backups.append(True)
+            self.assert_denied(space)
+            self.assertEqual([], backups)
+            self.assertFalse(self.conn.in_transaction)
