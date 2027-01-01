@@ -1062,10 +1062,9 @@ class StudioStore:
         """Record capabilities an agent needs. This is scheduling data, never a Curtis task."""
         if not self.report(report_id):
             raise Invalid(f"There's no report {report_id}.")
-        allowed = {"pc_repo", "dieter_connector", "needs_gpu"}
-        requirements = sorted(set(requirements or ()))
-        if any(r not in allowed for r in requirements):
-            raise Invalid("requirements can contain pc_repo, dieter_connector, and needs_gpu.")
+        from core.chat.machine_lanes import validated_requirements
+
+        requirements = validated_requirements(self._conn(), requirements, Invalid)
         self._conn().execute(
             "INSERT INTO studio_execution_requirements (report_id, requirements_json, updated_at) "
             "VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "

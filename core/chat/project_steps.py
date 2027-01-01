@@ -105,7 +105,8 @@ def verified(builds, build):
     if not project or not report or project[1] != item["repo"]:
         return None
     required = project[0] | report[0] | {"pc_repo"}
-    if required - {"pc_repo", "dieter_connector"}:
+    machines = {r for r in required if r.startswith("machine:")}
+    if len(machines) > 1 or required - machines - {"pc_repo", "dieter_connector"}:
         return None
     return item, (required, item["repo"])
 
