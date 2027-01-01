@@ -3,9 +3,10 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
-from tempfile import TemporaryDirectory
+import shutil
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 import threading
 import time
 
@@ -202,6 +203,85 @@ class Drive:
             _, done = download.next_chunk(num_retries=2)
 
 
+class FolderDrive:
+    """A dedicated, already mounted folder. Never recreate a missing mount."""
+    def __init__(self, root, state):
+        self.root = Path(root).absolute()
+        self.state = state.resolve()
+        self._check_root()
+
+    def _check_root(self):
+        root = self.root
+        if (".." in root.parts or not root.is_dir()
+                or any(not unlinked(p) for p in (root, *root.parents))
+                or root.resolve().is_relative_to(self.state)):
+            raise Pause("unsafe")
+        try:
+            outside_git(root)
+        except ValueError:
+            raise Pause("unsafe") from None
+
+    def available(self):
+        self._check_root()
+        return shutil.disk_usage(self.root).free
+
+    def _path(self, name):
+        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_. -]+", name)
+                or name.endswith((" ", ".")) or PureWindowsPath(name).is_reserved()):
+            raise Pause("unsafe")
+        self._check_root()
+        return self.root / name
+
+    def find(self, name):
+        path = self._path(name)
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            # archive reserves immediately after a miss, before writing its manifest.
+            self._missing = name
+            return None
+        if not regular(path):
+            raise Pause("unsafe")
+        return dict(id=name, size=path.stat().st_size, sha256Checksum=digest(path))
+
+    def reserve(self):
+        return self._missing
+
+    def put(self, name, path, object_id):
+        target = self._path(name)
+        if object_id != name:
+            raise Pause("conflict")
+        expected = dict(id=name, size=path.stat().st_size, sha256Checksum=digest(path))
+        temp = NamedTemporaryFile(dir=self.root, delete=False)
+        staged = Path(temp.name)
+        try:
+            with temp, path.open("rb") as source:
+                shutil.copyfileobj(source, temp)
+            if (not regular(staged) or staged.stat().st_size != expected["size"]
+                    or digest(staged) != expected["sha256Checksum"]):
+                raise Pause("corrupt")
+            self._check_root()
+            try:
+                # Windows rename and POSIX link both fail if another writer won.
+                if os.name == "nt":
+                    staged.rename(target)
+                else:
+                    os.link(staged, target)
+            except FileExistsError:
+                if self.find(name) != expected:
+                    raise Pause("conflict")
+            return expected
+        finally:
+            staged.unlink(missing_ok=True)
+
+    def download(self, object_id, stream):
+        path = self._path(object_id)
+        if not regular(path):
+            raise Pause("unsafe")
+        with path.open("rb") as source:
+            shutil.copyfileobj(source, stream)
+
+
 def prefix(track, run):
     if track not in ("kiwi", "calcium") or not RUN.fullmatch(run):
         raise Pause("unsafe")
@@ -308,11 +388,18 @@ def restore(drive, track, run, name, destination):
 
 
 def authorized(state):
+    settings = json.loads((state / "drive.json").read_text(encoding="utf8"))
+    if settings.get("enabled") is not True:
+        raise Pause("authorization")
+    if settings.get("mode") == "folder":
+        folder = Path(settings["folder"])
+        if not folder.is_absolute():
+            raise Pause("unsafe")
+        return FolderDrive(folder, state)
+    if settings.get("mode", "oauth") != "oauth" or not regular(state / "drive-credentials.json"):
+        raise Pause("authorization")
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
-    settings = json.loads((state / "drive.json").read_text(encoding="utf8"))
-    if settings.get("enabled") is not True or not regular(state / "drive-credentials.json"):
-        raise Pause("authorization")
     credentials = Credentials.from_authorized_user_file(str(state / "drive-credentials.json"))
     if set(credentials.scopes or ()) != {SCOPE}:
         raise Pause("authorization")
@@ -368,11 +455,14 @@ def schedule(runner):
     threading.Thread(target=work, daemon=True).start()
 
 
-def choose_client():
+def choose_client(folder=False):
     from tkinter import Tk, filedialog
     window = Tk()
     window.withdraw()
     try:
+        if folder:
+            selected = filedialog.askdirectory(parent=window, title="Choose a private Drive folder", mustexist=True)
+            return Path(selected) if selected else None
         selected = filedialog.askopenfilename(
             parent=window, title="Choose your Google Desktop app client file",
             filetypes=[("Google client file", "*.json")])
@@ -425,13 +515,33 @@ def connect_drive(state, path, flow_class, build):
     print("Private backups enabled. Lab will check eligible runs automatically.")
 
 
+def connect_folder(state, folder):
+    if any(os.path.lexists(state / name) for name in ("drive.json", "drive-credentials.json")):
+        raise SystemExit("A Drive setup already exists. Run the check command before reconnecting.")
+    folder = folder or choose_client(folder=True)
+    if not folder:
+        print("Cancelled. Backups remain off.")
+        return
+    drive = FolderDrive(folder, state)
+    print(f"Folder checked. {drive.available():,} bytes available.")
+    print("Confirm this folder is private and syncing to the intended account. Lab cannot check sharing or sync.")
+    if input("Enable backups to this folder? Type ENABLE: ") != "ENABLE":
+        print("Cancelled. Backups remain off.")
+        return
+    with (state / "drive.json").open("x", encoding="utf8") as stream:
+        json.dump(dict(enabled=True, mode="folder", folder=str(drive.root)), stream)
+    print("Backups enabled. Lab will check eligible runs automatically.")
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     connect = sub.add_parser("connect", help="Authorize the intended account on this workstation")
     connect.add_argument("client", type=Path, nargs="?", help="Google Desktop app JSON file, or choose interactively")
-    sub.add_parser("check", help="Verify account, privacy and available space without uploading")
+    folder = sub.add_parser("connect-folder", help="Use an existing private Drive for Desktop folder")
+    folder.add_argument("folder", type=Path, nargs="?")
+    sub.add_parser("check", help="Check the destination and available space without uploading")
     recover = sub.add_parser("restore", help="Recover one file to a new folder")
     for arg in ("track", "run", "name", "destination"):
         recover.add_argument(arg)
@@ -445,8 +555,12 @@ def main():
             raise SystemExit("Install the optional Drive packages first. Run "
                              "python -m pip install --user google-api-python-client google-auth-oauthlib") from None
         connect_drive(state, args.client, InstalledAppFlow, build)
+    elif args.action == "connect-folder":
+        connect_folder(state, args.folder)
     elif args.action == "check":
-        print(f"Private account checked. {authorized(state).available():,} bytes available.")
+        drive = authorized(state)
+        label = "Folder checked" if isinstance(drive, FolderDrive) else "Private account checked"
+        print(f"{label}. {drive.available():,} bytes available.")
     else:
         restore(authorized(state), args.track, args.run, args.name, args.destination)
         print("Restored and verified.")
