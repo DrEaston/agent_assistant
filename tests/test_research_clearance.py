@@ -3,13 +3,16 @@
 import hashlib
 import json
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import unittest
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from apps.issues.research_clearance import ClearanceCheck, Decision, reservation_ref
+from apps.issues.research_clearance import ClearanceCheck, Decision, Reservations, answer, reservation_ref
 from apps.issues.research_jobs import Checkout, Directive, Journal, Sample
 from core.chat import routes
 
@@ -84,7 +87,10 @@ class ResearchClearance(unittest.TestCase):
         self.lookup.return_value = replace(self.current, reservation_ref=reservation_ref(token))
         request = self.check.request()
         self.assertEqual(set(request), {"build", "nonce", "scope"})
-        reply = routes.ask_companion_heartbeat({"research_check": request}, "token")
+        body = {"research_check": request}
+        self.assertNotIn("research_accepted", routes.ask_companion_heartbeat(body, "token"))
+        self.assertTrue(self.durable().bind(self.lookup.return_value))
+        reply = routes.ask_companion_heartbeat(body, "token")
         self.assertEqual(reply["research_accepted"], request["nonce"])
         for value in (token, "paired", "worker", self.spec.revision, self.spec.source_digest, reservation_ref(token)):
             self.assertNotIn(value, str((request, reply, self.check, self.lookup.return_value)))
@@ -174,7 +180,83 @@ class ResearchClearance(unittest.TestCase):
             self.assertTrue(self.poll())
         self.assertIsNone(self.grant())
 
+    def durable(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(folder) / "studio.sqlite"
+        store = Reservations(self.path, self.lookup)
+        self.enterContext(patch.object(routes, "_research_decision", store))
+        return store
+
+    def test_lost_launch_response_blocks_replay_and_new_claim_after_restart(self):
+        store = self.durable()
+        token = "a" * 48
+        self.check = self.new_check(token)
+        decision = replace(self.current, reservation_ref=reservation_ref(token))
+        self.lookup.return_value = decision
+        self.poll()
+        self.assertIsNone(self.grant(token))
+        self.assertTrue(store.bind(decision))
+        self.assertTrue(store.bind(decision))
+        changed = replace(decision, directive=replace(self.spec, reserve_cpu=9))
+        self.assertFalse(store.bind(changed))
+        self.lookup.return_value = changed
+        self.check = ClearanceCheck(changed.directive, "prepare", token, clock=lambda: self.now)
+        self.poll()
+        self.assertIsNone(self.grant(token))
+        self.lookup.return_value = decision
+        self.check = self.new_check(token)
+        self.pin.side_effect = ["paired", None]
+        self.poll()
+        self.assertIsNone(self.grant(token))
+        self.pin.side_effect = None
+        body = {"research_check": self.check.request(), "wait_seconds": 0}
+        self.assertIn("research_accepted", self.wait(None, "/ask/api/companion/wait", "token", body))
+        restarted = Reservations(self.path, self.lookup)
+        with patch.object(routes, "_research_decision", restarted):
+            self.assertNotIn("research_accepted", self.wait(None, "/ask/api/companion/wait", "token", body))
+            self.poll()
+            self.assertIsNone(self.grant(token))
+            self.assertFalse(restarted.bind(decision))
+            self.lookup.return_value = self.current
+            self.check = self.new_check()
+            self.poll()
+            self.assertIsNone(self.grant())
+            self.assertTrue(restarted.revoke(self.spec, "prepare"))
+
+    def test_revocation_before_binding_is_durable_and_scoped(self):
+        store = self.durable()
+        self.assertFalse(store.revoke(self.spec, "prepare"))
+        self.poll()
+        self.assertIsNone(self.grant())
+        decision = replace(self.current, reservation_ref=reservation_ref("a" * 48))
+        restarted = Reservations(self.path, self.lookup)
+        self.assertFalse(restarted.bind(decision))
+        self.assertTrue(restarted.bind(replace(decision, directive=replace(self.spec, owner=2))))
+
+    def test_two_connections_race_revocation_and_two_launches(self):
+        store = self.durable()
+        other = Reservations(self.path, self.lookup)
+        token = "b" * 48
+        self.lookup.return_value = replace(self.current, reservation_ref=reservation_ref(token))
+        self.assertTrue(store.bind(self.lookup.return_value))
+        gate = Barrier(3, timeout=5)
+
+        def launch(source):
+            request = self.new_check(token).request()
+            gate.wait()
+            return bool(answer(1, "paired", self.pin, source, request))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(launch, source) for source in (store, other)]
+            gate.wait()
+            committed = store.revoke(self.spec, "prepare")
+            self.assertEqual(sum(task.result() for task in attempts), int(committed))
+        self.check = self.new_check(token)
+        self.poll()
+        self.assertIsNone(self.grant(token))
+
     def test_reserve_then_reauthorize_the_exact_launch_outside_local_transaction(self):
+        store = self.durable()
         args = self.spec, self.spec.worker, self.spec.revision
         journal = Journal(":memory:", binding=lambda: (1, "paired", "paired"), clearance=None,
                           clock=lambda: self.now, measure=lambda *_: Sample(self.now, 50, 100, None, None),
@@ -200,6 +282,8 @@ class ResearchClearance(unittest.TestCase):
             self.poll()
             self.assertIsNone(self.grant(reservation))
             self.current = replace(self.current, reservation_ref=reservation_ref(reservation), revoked=revoked)
+            if not revoked:
+                self.assertTrue(store.bind(self.current))
             self.poll()
             with self.check.admission() as read:
                 journal.clearance = read

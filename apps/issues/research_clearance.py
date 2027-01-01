@@ -8,8 +8,9 @@ import hashlib
 import json
 import re
 import secrets
+import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 
 from .research_jobs import Clearance, Directive, FRESH_SECONDS, STAGES, positive
@@ -43,6 +44,71 @@ class Decision:
     dependencies_met: bool
 
 
+def eligible(decision):
+    return (type(decision) is Decision and decision.approved is True
+            and decision.revoked is False and decision.dependencies_met is True)
+
+
+class Reservations:
+    """Wrap a current Studio decision source. Never infer approval from a stored row."""
+
+    def __init__(self, path, lookup):
+        self.path = path
+        self.lookup = lookup
+        with self._write() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS research_reservation (
+                owner INTEGER NOT NULL, build INTEGER NOT NULL, stage TEXT NOT NULL,
+                scope TEXT NOT NULL, committed INTEGER NOT NULL DEFAULT 0,
+                revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner, build, stage))""")
+
+    @contextmanager
+    def _write(self):
+        with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def bind(self, decision):
+        """Trusted fixture supplies the exact local claim independently of the request."""
+        if not eligible(decision) or not decision.reservation_ref:
+            return False
+        spec = decision.directive
+        scope = _scope(spec, decision.stage, decision.reservation_ref)
+        with self._write() as db:
+            key = spec.owner, spec.build, decision.stage
+            db.execute("""INSERT INTO research_reservation(owner, build, stage, scope)
+                          VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING""", (*key, scope))
+            return self._row(db, key) == (scope, 0, 0)
+
+    @staticmethod
+    def _row(db, key):
+        return db.execute("""SELECT scope, committed, revoked FROM research_reservation
+                             WHERE owner=? AND build=? AND stage=?""", key).fetchone()
+
+    def revoke(self, spec, stage):
+        """Fence even a late bind. Return whether a launch may already be in flight."""
+        _scope(spec, stage, "")
+        key = spec.owner, spec.build, stage
+        with self._write() as db:
+            db.execute("""INSERT INTO research_reservation(owner, build, stage, scope, revoked)
+                          VALUES (?, ?, ?, '', 1) ON CONFLICT(owner, build, stage)
+                          DO UPDATE SET revoked=1""", key)
+            return bool(self._row(db, key)[1])
+
+    def admit(self, owner, device, build, verify):
+        """Commit before returning permission. Lost replies leave the stage fenced."""
+        with self._write() as db:
+            decision = self.lookup(owner, device, build)
+            scope = verify(decision)
+            if not scope:
+                return False
+            key = owner, build, decision.stage
+            if not decision.reservation_ref:
+                return self._row(db, key) is None
+            return db.execute("""UPDATE research_reservation SET committed=1
+                                 WHERE owner=? AND build=? AND stage=? AND scope=?
+                                 AND committed=0 AND revoked=0""", (*key, scope)).rowcount == 1
+
+
 def answer(owner, device, pinned, lookup, request):
     """Called under Studio's reservation lock. Nothing in the request selects an identity."""
     if (not positive(owner) or type(device) is not str or not device
@@ -54,15 +120,24 @@ def answer(owner, device, pinned, lookup, request):
     if pinned() != device:
         return {}
     build = request["build"]
-    decision = lookup(owner, device, build)
-    if (type(decision) is not Decision or decision.approved is not True
-            or decision.revoked is not False or decision.dependencies_met is not True):
-        return {}
-    spec = decision.directive
-    if (type(spec) is not Directive or (spec.owner, spec.device, spec.build) != (owner, device, build)
-            or _scope(spec, decision.stage, decision.reservation_ref) != request["scope"]
-            or pinned() != device):
-        return {}
+
+    def verify(decision):
+        if not eligible(decision):
+            return None
+        spec = decision.directive
+        if (type(spec) is Directive and (spec.owner, spec.device, spec.build) == (owner, device, build)
+                and _scope(spec, decision.stage, decision.reservation_ref) == request["scope"]
+                and pinned() == device):
+            return request["scope"]
+
+    if isinstance(lookup, Reservations):
+        if not lookup.admit(owner, device, build, verify):
+            return {}
+    else:
+        # A snapshot alone can check eligibility but cannot commit a launch.
+        decision = lookup(owner, device, build)
+        if not verify(decision) or decision.reservation_ref:
+            return {}
     return {"research_accepted": request["nonce"]}
 
 
