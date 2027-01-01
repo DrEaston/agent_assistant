@@ -212,7 +212,7 @@ def start_now(args):
     """Only when he asks: hand a report to Claude Code now (Studio's Start now button)."""
     _admin()
     report = _report(args.get("report_id"))
-    result = _store_call(lambda: routes.start_report(report["id"]))
+    result = _store_call(lambda: routes.start_report(report["id"], manual=True))
     if result.get("chat_id"):
         result["conversation"] = site_url(f"/chat/{result['chat_id']}")
     return dict(result, report=_brief(routes.store().report(report["id"])))

@@ -115,6 +115,25 @@
 
 <details class="gap-above"><summary>Build controls and details</summary><div class="stack gap-above"><div class="card stack">
 <form method="post" action="/apps/issues/now/keep-working" class="row"><input type="hidden" name="on" value="{{ '0' if always_on.on else '1' }}"><div class="grow small muted">Keep Claude working: {{ "on" if always_on.on else "off" }}</div><button type="submit">{{ "Turn off" if always_on.on else "Turn on" }}</button></form>
+{% if daily_caps %}
+<form method="post" action="/apps/issues/now/daily-caps" class="stack">
+  <strong>Daily automatic builds ? {{ 'On' if daily_caps.active else 'Off' }}</strong>
+  <div class="small muted">Resets at midnight in Phoenix. Start now skips the daily count. DeepSeek trials stay separate.</div>
+  <label>Schedule
+    <select name="mode">
+      {% for key, label in [('scheduled', 'Starting Jan 9, 2027'), ('on', 'On now'), ('off', 'Off')] %}
+      <option value="{{ key }}"{% if key == daily_caps.mode %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% for key, label in [('codex','Codex'), ('antigravity','Antigravity'), ('claude','Claude Code'), ('deepseek','DeepSeek')] %}
+  <label class="row"><span class="grow">{{ label }}</span>
+    <input type="number" min="0" required name="{{ key }}" value="{{ daily_caps.limits[key] }}">
+  </label>
+  {% endfor %}
+  <button type="submit">Save daily limits</button>
+</form>
+{% endif %}
 {% if codex_slots %}<form method="post" action="/apps/issues/now/codex-slots" class="row"><input type="hidden" name="slots" value="{{ 1 if codex_slots.setting > 1 else codex_slots.max }}"><div class="grow stack"><div class="small muted">Codex slots per PC: {{ codex_slots.setting }}</div>{% for m in codex_slots.machines %}<div class="small muted">{{ m.machine }}: runs {{ m.capacity }}{% if m.limit_reason %} ({{ m.limit_reason }}){% endif %}{% for sl in m.slots %}{% if sl.build_id %} · slot {{ sl.slot }} building #{{ sl.build_id }}{% elif sl.idle_reason %} · slot {{ sl.slot }} idle: {{ sl.idle_reason }}{% endif %}{% endfor %}</div>{% else %}<div class="small muted">No PC has checked in lately.</div>{% endfor %}</div><button type="submit">Use {{ 1 if codex_slots.setting > 1 else codex_slots.max }}</button></form>{% endif %}
 {% if always_on.paused %}<div class="small">{{ always_on.paused }}</div>{% endif %}{% if stuck %}<form method="post" action="/apps/issues/now/unstick" class="row"><div class="grow small">Skipped until you look (failed twice): {{ stuck|join(", ") }}</div><button type="submit" class="quiet">Try again</button></form>{% endif %}</div>
 <form method="post" action="/apps/issues/now/codex-handoff" class="row"><div class="grow small muted">Claude out of usage? Codex on your PC can carry on.</div><button type="submit">Hand everything to Codex</button></form>
