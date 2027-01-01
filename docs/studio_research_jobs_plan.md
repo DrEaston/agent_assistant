@@ -433,9 +433,26 @@ After a prerequisite changes, call `sync()` to update the shared fence.
 Repeat it after a lost reply. Withdrawal is permanent. A failed shared
 write leaves withdrawal unconfirmed until the fence is verified.
 
-The adapter runs in disposable tests only. No owner route, cloud storage
-or live training is configured. Before enabling it, bind the owner actions
-to the protected Studio UI, coordinate all prerequisite edits with the
+The adapter runs in disposable tests only. No production owner route, cloud
+storage or live training is configured. Before enabling it, bind the owner
+actions to the protected Studio UI, coordinate all prerequisite edits with the
 shared fence before acknowledging them, and protect against stale storage
 and restored copies. A local database read cannot serialize cloud writers.
 Recovery, Now links and GPU coverage still need verification.
+
+### Protected simulation actions
+
+Another app can mount `owner_router(authority, origin)` behind Studio's
+signed-in session middleware for one server-selected simulation. Use a fixed
+trusted HTTPS origin from configuration. Never infer it from request headers.
+POST to `/apps/issues/research/{question_id}/{action}` with the exact
+`X-Research-Binding` from the displayed question and browser Origin.
+Use `approve` or `decline` for the pending question and `withdraw` to
+revoke permission. Withdrawal fences future launches even if the question
+is still open. It does not prove an existing process exited. Check
+`launch_pending_exit` and reconcile that attempt separately.
+
+Retry the identical action after an uncertain reply. A recorded answer
+confirms the decision only. Admission still checks prerequisites. A retry
+can synchronize a durable direct decision but cannot promote a generic
+answer or undo withdrawal. A conflict requires checking Studio again.

@@ -5,6 +5,9 @@ The companion has access to the sequence check only, never the owner methods.
 """
 
 import json
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, HTTPException, Request
 
 from . import routes
 from .research_clearance import Decision, _scope
@@ -26,6 +29,41 @@ CREATE TABLE IF NOT EXISTS studio_research_decisions (
 
 APPROVE = "Approve this simulation once"
 DECLINE = "Keep it blocked"
+
+
+def owner_router(authority, origin):
+    """Opt-in for a single server-selected simulation behind Studio sign-in."""
+    parsed = urlsplit(origin)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or origin != f"https://{parsed.netloc}"):
+        raise ValueError("Expected a trusted HTTPS origin")
+    router = APIRouter()
+
+    @router.post(routes.BASE + "/research/{question_id}/{action}")
+    def decide(request: Request, question_id: int, action: str):
+        if (request.headers.getlist("origin") != [origin]
+                or request.headers.getlist("x-research-binding") != [authority.binding]):
+            raise HTTPException(403, "Invalid research request")
+        try:
+            authority._owner(request)
+            row = authority._row()
+            if not row or row["question_id"] != question_id:
+                raise HTTPException(404, "Unknown research question")
+            if action == "withdraw":
+                committed = authority.revoke(request)
+                return {"withdrawn": True, "launch_pending_exit": committed}
+            if action not in ("approve", "decline"):
+                raise HTTPException(404, "Unknown research action")
+            authority.answer(request, question_id, APPROVE if action == "approve" else DECLINE)
+            return {"recorded": action}
+        except PermissionError:
+            raise HTTPException(403, "Owner required") from None
+        except ValueError:
+            raise HTTPException(409, "Research decision changed") from None
+        except OSError:
+            raise HTTPException(503, "Decision unconfirmed. Retry the same action.") from None
+
+    return router
 
 
 class StudioAuthority:
@@ -111,20 +149,38 @@ class StudioAuthority:
         self._owner(request)
         row = self._row()
         if (not row or not positive(question_id) or row["question_id"] != question_id
-                or row["state"] != "pending" or choice not in (APPROVE, DECLINE)
-                or not self._report() or not self._matches(self.studio.question(question_id))):
+                or choice not in (APPROVE, DECLINE) or not self._report()):
             raise ValueError("Invalid research decision")
+        question = self.studio.question(question_id)
+        if not self._matches(question):
+            raise ValueError("Invalid research question")
+        state = "approved" if choice == APPROVE else "revoked"
+        if row["state"] != "pending":
+            # Only resume a durable direct decision, never promote an ordinary answer.
+            if (row["state"] != state or question["open"] or question["answered_by"] != "curtis"
+                    or question["answer"] != choice):
+                raise ValueError("Research decision changed")
+            self._confirm(state)
+            return
         # Studio accepts just one answer. A relayed answer or a crash before
         # the conditional update below can never be promoted by a later sync.
         self.studio.answer(question_id, choice, by="curtis")
         changed = self._conn().execute("""
             UPDATE studio_research_decisions SET state = ?
             WHERE question_id = ? AND binding = ? AND state = 'pending'
-        """, ("approved" if choice == APPROVE else "revoked", question_id, self.binding)).rowcount
+        """, (state, question_id, self.binding)).rowcount
         self.studio.db._commit()
         if changed != 1:
             raise ValueError("Research decision changed")
+        self._confirm(state)
+
+    def _confirm(self, state):
         self.sync()
+        _, approved, _, revoked = self.sequence.authority_snapshot(self.spec)
+        row = self._row()
+        confirmed = approved and not revoked if state == "approved" else revoked
+        if not row or row["state"] != state or not confirmed:
+            raise ValueError("Research decision changed")
 
     def revoke(self, request):
         """Do not acknowledge withdrawal until the shared launch fence is durable."""
