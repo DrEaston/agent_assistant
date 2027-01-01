@@ -380,3 +380,24 @@ coordinate approval and dependency changes with the same generation, and
 keep storage latency outside the ordinary build reservation lock. Recovery
 for checkpoints and uncertain launches, signed-in status and result links,
 and the existing GPU coverage and rollout checks are still required.
+
+### Integration checkpoint for shared approval and dependency changes
+
+In the simulation, a new sequence denies all work. A trusted Studio writer
+reads authority_snapshot before checking an existing owner approval for the
+exact directive. It records that approval once, then independently checks
+and records the sequence's prerequisites. The companion cannot set either
+field. An independent current decision and the paired device are still
+required. Older records without both fields fail closed. Never replace
+an unreadable record with an empty sequence.
+
+Commit a dependency block or permanent revocation to this same object before
+acknowledging a withdrawal. A stale launch then loses its conditional write.
+On conflict or lost reply, reread and recheck the source. Never retry a
+positive decision with a fresh generation alone. If commitment won first,
+treat the job as potentially running until reconciled. Restoring prerequisites
+cannot clear a commitment or undo revocation.
+
+This is a storage contract only. Connecting authenticated owner decisions
+and dependency edits to these writes, enforcing storage access and rollback
+protection, and proving recovery remain prerequisites for live use.
