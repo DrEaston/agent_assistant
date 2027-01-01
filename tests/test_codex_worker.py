@@ -127,6 +127,8 @@ class GpuTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.TestCase):
+    _interactive = staticmethod(worker.run_interactive)
+
     def test_app_server_turn_steers_same_build(self):
         sent = []
         events = iter([
@@ -409,6 +411,79 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(worker.build(9, self.runner(), "t"), "stopped")
             interactive.assert_called_once()
         self.assertEqual(os.environ["DIETER_CODEX_INTERACTIVE"], "0")
+
+    def test_studio_514_interrupted_session_reports_only_recent_safe_diagnostics(self):
+        child = mock.MagicMock()
+        child.stdin = io.StringIO()
+        child.stdout = io.StringIO(
+            '{"id":1,"result":{}}' "\n"
+            '{"id":2,"result":{"account":{"type":"chatgpt"}}}' "\n"
+            '{"id":3,"result":{"thread":{"id":"private-session"},"model":"gpt-test"}}' "\n"
+            '{"id":4,"result":{"turn":{"id":"turn"}}}' "\n"
+            '{"method":"item/agentMessage/delta","params":{"delta":"private answer usage limit"}}\n')
+        child.stderr = io.StringIO(
+            "permission denied\nWARN connection reset by peer token=private\n"
+            "ERROR stream disconnected at /home/private: " + "X" * 800 + "\n"
+            "ERROR broken pipe Authorization: Bearer private\nDo the build.\n")
+        with mock.patch.dict(os.environ, DIETER_CODEX_INTERACTIVE="1"), \
+                mock.patch.object(worker, "run_interactive", self._interactive), \
+                mock.patch.object(worker.subprocess, "Popen") as launch, \
+                mock.patch.object(worker, "build_api", return_value={}), \
+                mock.patch.object(worker.urllib.request, "urlopen") as post:
+            launch.return_value.__enter__.return_value = child
+            self.assertEqual(worker.build(9, self.runner(), "t", attempt="attempt"), "failed")
+        self.assertEqual(launch.call_args.kwargs["stderr"], worker.subprocess.PIPE)
+        body = json.loads(post.call_args.args[0].data)
+        self.assertEqual((body["attempt"], body["runner_model"], body["plan_limit"]), ("attempt", "gpt-test", False))
+        failure = body["failure"]
+        self.assertEqual((failure["reason"], failure["exception_type"]), ("worker_exception", "RuntimeError"))
+        self.assertEqual(failure["stderr_excerpt"], "RuntimeError: Codex App Server went away | "
+                         "connection reset by peer | stream disconnected | broken pipe")
+
+    def test_studio_514_launch_error_without_session_evidence_keeps_type_and_message(self):
+        ordinary = self.runner()
+
+        def run(cmd, *args, **kwargs):
+            if cmd[0] == "codex":
+                raise PermissionError(13, "Permission denied token=secret", r"C:\Users\private\file")
+            return ordinary(cmd, *args, **kwargs)
+
+        with mock.patch.object(worker.urllib.request, "urlopen") as post:
+            self.assertEqual(worker.build(9, run, "t"), "failed")
+        failure = json.loads(post.call_args.args[0].data)["failure"]
+        self.assertEqual(failure["exception_type"], "PermissionError")
+        self.assertEqual(failure["stderr_excerpt"], "PermissionError: Errno 13 Permission denied")
+
+    def test_studio_514_unknown_text_and_long_diagnostics_cannot_displace_the_exception(self):
+        self.assertEqual(worker.exception_excerpt(RuntimeError("private input"), {}, ""),
+                         "RuntimeError: Codex session interrupted")
+        error = OSError("HTTP Error 502: Bad Gateway https://example.test/?token=private")
+        tail = {"diagnostics": ["broken pipe " * 7] * 3}
+        excerpt = worker.exception_excerpt(error, tail, "stream disconnected " * 500)
+        self.assertTrue(excerpt.startswith("OSError: HTTP Error 502 Bad Gateway"))
+        self.assertNotIn("private", excerpt)
+        self.assertLessEqual(len(excerpt), 500)
+
+    def test_studio_514_exception_preserves_quota_detection_and_lease_fence(self):
+        def fail(*args, **kwargs):
+            kwargs["observed"]["error"] = "usage limit token=private"
+            if lost:
+                kwargs["lost"].set()
+            raise RuntimeError("Codex App Server rejected turn/start")
+
+        with mock.patch.dict(os.environ, DIETER_CODEX_INTERACTIVE="1"), \
+                mock.patch.object(worker, "run_interactive", side_effect=fail), \
+                mock.patch.object(worker.urllib.request, "urlopen") as post:
+            lost = False
+            self.assertEqual(worker.build(9, self.runner(), "t"), "failed")
+            lost = True
+            self.assertEqual(worker.build(10, self.runner(), "t"), "lease-lost")
+        post.assert_called_once()
+        body = json.loads(post.call_args.args[0].data)
+        self.assertTrue(body["plan_limit"])
+        self.assertEqual(body["failure"]["reason"], "provider_quota")
+        self.assertEqual(body["failure"]["stderr_excerpt"],
+                         "RuntimeError: Codex App Server rejected turn/start | usage limit")
 
     def test_prompt_removed_before_taking_failure_tail_and_real_exit_code_reported(self):
         prompt = "instructions " * 400 + "rate limit example"
