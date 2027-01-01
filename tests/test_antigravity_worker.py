@@ -144,11 +144,14 @@ class AntigravityWorkerTests(unittest.TestCase):
         runner = mock.Mock(side_effect=[Done(1, err="Error: not signed in; login")] * 2 +
                                        [Done(), Done(out="\n".join(self.models)), Done(out=SAMPLE_USAGE_JSON),
                                         Done(1, err="not signed in"), Done(1, err="network error")])
-        with mock.patch.dict(worker._LAST_QUOTA_NOTE, state=""), mock.patch.object(worker, "log") as log, \
+        with mock.patch.object(worker, "report_idle") as idle, \
+                mock.patch.dict(worker._LAST_QUOTA_NOTE, state=""), mock.patch.object(worker, "log") as log, \
                 mock.patch.object(worker, "checkin", return_value=(None, "", "", "")) as claim:
             for _ in range(5):
                 worker.loop_once(check=lambda: worker.preflight(runner))
             claim.assert_called_once_with(model=worker.DEFAULT_FALLBACK_MODEL)
+            self.assertEqual(idle.call_args_list, [mock.call("sign-in-required")] * 3 +
+                             [mock.call("sign-in-unverified")])
             self.assertEqual([str(c).count("sign-in-required") for c in log.call_args_list], [1, 1, 0])
             self.assertIn("sign-in-unverified", str(log.call_args_list[-1]))
 
@@ -322,8 +325,13 @@ try {
                 post.assert_called_once()
 
     def test_loop_once_skips_checkin_when_quota_low(self):
-        with mock.patch.object(worker, "checkin") as mock_checkin:
+        with mock.patch.object(worker, "checkin") as mock_checkin, \
+                mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "test"}), \
+                mock.patch.object(worker.urllib.request, "urlopen", side_effect=OSError) as post:
             got = worker.loop_once(check=lambda: worker.select_model(self.usage(.1, .1), self.models))
+        request = post.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/antigravity/heartbeat"))
+        self.assertEqual(json.loads(request.data), {"reason": "quota-low"})
         self.assertIsNone(got)
         mock_checkin.assert_not_called()
 

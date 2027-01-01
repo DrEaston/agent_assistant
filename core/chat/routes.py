@@ -1128,6 +1128,18 @@ def runner_claim(provider: str, capabilities: dict = Body(default={}), x_dieter_
     return builds().runner_work(provider, capabilities)
 
 
+@router.post("/chat/api/runners/antigravity/heartbeat")
+def antigravity_heartbeat(body: dict = Body(...), x_dieter_build: str = Header("")):
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    reason = body.get("reason")
+    if reason not in ("quota-low", "usage-unavailable", "sign-in-required", "sign-in-unverified",
+                      "model-unavailable", "cli-missing", "cli-unavailable"):
+        return JSONResponse({"error": "Unknown idle reason."}, status_code=422)
+    builds().antigravity_idle(reason)
+    return {"ok": True}
+
+
 @router.post("/chat/api/runners/{provider}/finish/{build_id}")
 def runner_finish(provider: str, build_id: int, body: dict = Body(default={}),
                   x_dieter_build: str = Header(""), x_dieter_worker: str = Header(""),
