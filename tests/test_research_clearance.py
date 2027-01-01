@@ -42,6 +42,9 @@ class GenerationBucket:
         def download(*, if_generation_match, raw_download, timeout, retry):
             if if_generation_match != blob.generation:
                 raise RuntimeError("wrong read generation")
+            # The SDK clears Blob.generation when the response lacks that header.
+            # Every subsequent write must still target the original generation.
+            blob.generation = None
             return data
 
         def upload(value, *, content_type, if_generation_match, timeout, retry):

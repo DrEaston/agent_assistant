@@ -58,18 +58,21 @@ class SharedSequence(ReservationStore):
         if (blob is None or type(blob.generation) is not int or blob.generation <= 0
                 or type(blob.size) is not int or not 0 < blob.size <= MAX_BYTES):
             raise ValueError("Missing research sequence")
-        data = blob.download_as_bytes(if_generation_match=blob.generation, raw_download=True, **IO)
-        if len(data) != blob.size:
+        # The storage SDK refreshes mutable Blob metadata from download headers.
+        # A missing generation header must never turn a write into an unconditional one.
+        generation, size = blob.generation, blob.size
+        data = blob.download_as_bytes(if_generation_match=generation, raw_download=True, **IO)
+        if len(data) != size or blob.generation not in (None, generation):
             raise ValueError("Incomplete research sequence")
         record = json.loads(data)
         _validate(record)
-        return blob, record
+        return blob, generation, record
 
     @staticmethod
-    def _write(blob, record):
+    def _write(blob, generation, record):
         _validate(record)
         blob.upload_from_string(json.dumps(record, sort_keys=True), content_type="application/json",
-                                if_generation_match=blob.generation, **IO)
+                                if_generation_match=generation, **IO)
 
     def _check(self, record, owner, device, build, stage, reference, verify):
         if record["revoked"]:
@@ -81,7 +84,7 @@ class SharedSequence(ReservationStore):
                 and verify(replace(decision, reservation_ref=reference)))
 
     def admit(self, owner, device, build, verify, *, register=None):
-        blob, record = self._read(owner, build)
+        blob, generation, record = self._read(owner, build)
         stages = record["stages"]
         pending = stages[-1] if stages and stages[-1]["state"] != "completed" else None
         index = len(stages) - int(pending is not None)
@@ -100,11 +103,11 @@ class SharedSequence(ReservationStore):
             pending["state"] = "committed"
         else:
             return True  # An empty reference checks local claim eligibility only.
-        self._write(blob, record)
+        self._write(blob, generation, record)
         return True
 
     def reconcile(self, owner, device, build, verify, stage, outcome):
-        blob, record = self._read(owner, build)
+        blob, generation, record = self._read(owner, build)
         index = NAMES.index(stage)
         if index >= len(record["stages"]):
             return False
@@ -114,15 +117,15 @@ class SharedSequence(ReservationStore):
             return False
         if entry["state"] == "committed":
             entry["state"] = outcome
-            self._write(blob, record)
+            self._write(blob, generation, record)
         return True
 
     def revoke(self, spec):
         """Fence the entire sequence. Exceptions mean revocation is unconfirmed."""
-        blob, record = self._read(spec.owner, spec.build)
+        blob, generation, record = self._read(spec.owner, spec.build)
         if record["binding"] != _scope(spec, NAMES[0], ""):
             raise ValueError("Different research sequence")
         if not record["revoked"]:
             record["revoked"] = True
-            self._write(blob, record)
+            self._write(blob, generation, record)
         return any(item["state"] == "committed" for item in record["stages"])
