@@ -39,7 +39,15 @@ PROVIDERS = {
 }
 
 
+import re
 import time
+
+
+def antigravity_company(model):
+    """Match the standalone worker's CLI IDs. Never classify display or configured labels."""
+    if not isinstance(model, str) or len(model) > 47 or not re.fullmatch(r"[a-z]+-[a-z0-9][a-z0-9.-]*", model):
+        return ""
+    return {"gemini": "google", "claude": "anthropic", "gpt": "openai"}.get(model.partition("-")[0], "")
 
 
 def label(key):

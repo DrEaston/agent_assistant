@@ -59,6 +59,51 @@ class Studio218RunnerPathTests(unittest.TestCase):
         self.assertEqual(claimed["id"], build["id"])
         self.assertEqual(claimed["builder_lane"], lanes.ANTIGRAVITY)
 
+    def report_model(self, claim, requested, actual, company, **changes):
+        from tests.test_antigravity_worker import worker
+
+        data = worker.token_usage_payload({"model_id": actual}, requested, "completed", 1)
+        self.assertEqual(data["provider"], company)
+        data.update(changes)
+        with mock.patch.object(chat_routes, "builds", return_value=self.builds), \
+                mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "token"}):
+            return chat_routes.build_token_usage(claim["id"], data, "token", claim["claimed_by_worker"],
+                                                 claim["lease_token"])
+
+    def test_antigravity_identity_follows_the_attempt_even_across_retries(self):
+        build = self.queued()
+        first = self.builds.runner_claim("antigravity", "one", "gemini-test (configured)")
+        self.assertTrue(self.report_model(first, "gemini-test", "claude-test", "anthropic")["saved"])
+        self.assertFalse(self.report_model(first, "gemini-test", "claude-test", "anthropic")["saved"])
+        self.assertTrue(self.builds.runner_release("antigravity", build["id"], first["lease_token"], "one"))
+        second = self.builds.runner_claim("antigravity", "two", "claude-test (configured)")
+        self.assertEqual(self.report_model(first, "gemini-test", "gemini-test", "google").status_code, 409)
+        self.assertTrue(self.report_model(second, "claude-test", "gpt-test", "openai")["saved"])
+        self.builds.record_runner(build["id"], "antigravity", "reply-guess")
+        bars = self.builds.timeline(1)["builds"]
+        self.assertCountEqual([(b["builder"], b["requested_model"], b["runner_model"]) for b in bars],
+                              [("antigravity", "gemini-test", "claude-test"),
+                               ("antigravity", "claude-test", "gpt-test")])
+        self.assertNotIn(first["lease_token"], str(bars))
+
+    def test_antigravity_rejects_mismatched_stale_and_ambiguous_evidence(self):
+        build = self.queued()
+        claim = self.builds.runner_claim("antigravity", "one", "gemini-test (configured)")
+        args = ("gemini-test", "claude-test", "anthropic")
+        self.assertEqual(self.report_model(dict(claim, claimed_by_worker="two"), *args).status_code, 409)
+        for override in ({"source_kind": "response"}, {"requested_model": "gemini-other"},
+                         {"runner": "other"}):
+            self.assertFalse(self.report_model(claim, *args, **override)["saved"])
+        self.builds._set(build["id"], lease_until=time.time() - 5)
+        self.assertFalse(self.report_model(claim, *args)["saved"])
+        self.builds._set(build["id"], lease_until=time.time() + 60)
+        self.assertTrue(self.report_model(claim, *args)["saved"])
+        self.report_model(claim, "gemini-test", "gpt-test", "openai")
+        self.report_model(claim, *args)
+        self.builds._finish_execution(build["id"], "completed")
+        self.assertFalse(self.report_model(claim, *args)["saved"])
+        self.assertEqual(self.builds.timeline(1)["builds"][0]["runner_model"], "not reported")
+
     def test_studio_218_provider_slot_limit_is_rechecked_for_each_claim(self):
         first = self.queued()
         second = self.queued()
