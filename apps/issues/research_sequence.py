@@ -19,11 +19,22 @@ IO = dict(timeout=2, retry=None)
 
 def initial_record(spec):
     """For trusted provisioning only, once per build. The record grants no authority."""
-    return dict(version=1, binding=_scope(spec, NAMES[0], ""), revoked=False, stages=[])
+    return dict(version=1, binding=_scope(spec, NAMES[0], ""), revoked=False,
+                approved=False, dependencies_met=False, stages=[])
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Ambiguous research sequence")
+    return fields
 
 
 def _validate(record):
-    if (type(record) is not dict or set(record) != {"version", "binding", "revoked", "stages"}
+    if (type(record) is not dict
+            or set(record) != {"version", "binding", "revoked", "approved", "dependencies_met", "stages"}
+            or type(record["approved"]) is not bool or type(record["dependencies_met"]) is not bool
+            or (not record["approved"] and (record["dependencies_met"] or record["stages"]))
             or type(record["version"]) is not int or record["version"] != 1
             or type(record["binding"]) is not str or not re.fullmatch("[0-9a-f]{64}", record["binding"])
             or type(record["revoked"]) is not bool or type(record["stages"]) is not list
@@ -64,7 +75,7 @@ class SharedSequence(ReservationStore):
         data = blob.download_as_bytes(if_generation_match=generation, raw_download=True, **IO)
         if len(data) != size or blob.generation not in (None, generation):
             raise ValueError("Incomplete research sequence")
-        record = json.loads(data)
+        record = json.loads(data, object_pairs_hook=_unique_fields)
         _validate(record)
         return blob, generation, record
 
@@ -74,8 +85,42 @@ class SharedSequence(ReservationStore):
         blob.upload_from_string(json.dumps(record, sort_keys=True), content_type="application/json",
                                 if_generation_match=generation, **IO)
 
+    def _bound(self, spec):
+        binding = _scope(spec, NAMES[0], "")
+        blob, generation, record = self._read(spec.owner, spec.build)
+        if record["binding"] != binding:
+            raise ValueError("Different research sequence")
+        return blob, generation, record
+
+    def authority_snapshot(self, spec):
+        """Trusted Studio writer only. Read before evaluating the owner's decision."""
+        _, generation, record = self._bound(spec)
+        return generation, record["approved"], record["dependencies_met"], record["revoked"]
+
+    def record_approval(self, spec, generation):
+        """Mirror an existing owner approval. Dependencies remain blocked.
+
+        Never expose this to companion requests. On conflict reread and reevaluate
+        the source. Withdrawal of approval must use irreversible revoke instead.
+        """
+        blob, current, record = self._bound(spec)
+        if type(generation) is not int or current != generation or record["revoked"] or record["approved"]:
+            raise ValueError("Research authority changed")
+        record["approved"] = True
+        self._write(blob, generation, record)
+
+    def record_dependencies(self, spec, generation, *, met):
+        """Trusted writer only. Return whether launch already committed without an exit."""
+        blob, current, record = self._bound(spec)
+        if (type(generation) is not int or current != generation or type(met) is not bool
+                or record["revoked"] or not record["approved"]):
+            raise ValueError("Research authority changed")
+        record["dependencies_met"] = met
+        self._write(blob, generation, record)
+        return any(item["state"] == "committed" for item in record["stages"])
+
     def _check(self, record, owner, device, build, stage, reference, verify):
-        if record["revoked"]:
+        if record["revoked"] or not record["approved"] or not record["dependencies_met"]:
             return False
         decision = self.lookup(owner, device, build, stage)
         return (eligible(decision) and decision.stage == stage and decision.allow_registration is True
@@ -122,9 +167,7 @@ class SharedSequence(ReservationStore):
 
     def revoke(self, spec):
         """Fence the entire sequence. Exceptions mean revocation is unconfirmed."""
-        blob, generation, record = self._read(spec.owner, spec.build)
-        if record["binding"] != _scope(spec, NAMES[0], ""):
-            raise ValueError("Different research sequence")
+        blob, generation, record = self._bound(spec)
         if not record["revoked"]:
             record["revoked"] = True
             self._write(blob, generation, record)

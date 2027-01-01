@@ -478,11 +478,14 @@ class ResearchClearance(unittest.TestCase):
             self.assertFalse(answer(1, "paired", self.pin, second, self.registration(token).request()))
             self.assertFalse(answer(1, "paired", self.pin, second, self.new_check(token).request()))
 
-    def shared(self):
+    def shared(self, *, authorize=True):
         self.bucket = GenerationBucket(self.spec)
         self.current = replace(self.current, allow_registration=True)
         self.lookup.side_effect = lambda owner, device, build, stage: replace(self.current, stage=stage)
         store = SharedSequence(self.bucket, self.lookup)
+        if authorize:
+            store.record_approval(self.spec, 1)
+            store.record_dependencies(self.spec, 2, met=True)
         self.enterContext(patch.object(routes, "_research_decision", store))
         return store
 
@@ -557,11 +560,61 @@ class ResearchClearance(unittest.TestCase):
             self.assertEqual(self.bucket.generation, generation)
             for private in (attempt, "12:34", self.spec.device, self.spec.revision, "local only"):
                 self.assertNotIn(private, str((message, self.bucket.data)))
-        self.assertEqual(self.bucket.generation, 10)
+        self.assertEqual(self.bucket.generation, 12)
         self.assertEqual([s["state"] for s in json.loads(self.bucket.data)["stages"]], ["completed"] * 3)
         self.assertEqual(journal.summary(7)["state"], "completed")
         for stage, *_ in STAGES:
             self.assertNotIn("research_accepted", self.send(ClearanceCheck(self.spec, stage)))
+
+    def test_independent_approval_and_dependencies_are_both_required(self):
+        store = self.shared(authorize=False)
+        self.assertEqual(store.authority_snapshot(self.spec), (1, False, False, False))
+        token = "a" * 48
+        self.assertNotIn("research_registered", self.send(self.registration(token)))
+        with self.assertRaises(ValueError):
+            store.record_dependencies(self.spec, 1, met=True)
+        for change in (dict(device="other"), dict(project=91), dict(reserve_ram=99)):
+            with self.assertRaises(ValueError):
+                store.record_approval(replace(self.spec, **change), 1)
+        self.bucket.lose_reply = True
+        with self.assertRaises(TimeoutError):
+            store.record_approval(self.spec, 1)
+        self.bucket.lose_reply = False
+        store = SharedSequence(self.bucket, self.lookup)
+        self.assertEqual(store.authority_snapshot(self.spec), (2, True, False, False))
+        self.assertNotIn("research_accepted", self.send(self.new_check()))
+        with self.assertRaises(ValueError):
+            store.record_approval(self.spec, 2)
+        with self.assertRaises(ValueError):
+            store.record_dependencies(self.spec, 2, met=1)
+        store.record_dependencies(self.spec, 2, met=True)
+        self.current = replace(self.current, dependencies_met=False)
+        self.assertNotIn("research_registered", self.send(self.registration(token)))
+        store.revoke(self.spec)
+        with self.assertRaises(ValueError):
+            store.record_dependencies(self.spec, 4, met=True)
+
+    def test_dependency_loss_fences_launch_and_stale_restoration(self):
+        store = self.shared()
+        other = SharedSequence(self.bucket, self.lookup)
+        token = "a" * 48
+        self.assertIn("research_registered", self.send(self.registration(token)))
+        generation = store.authority_snapshot(self.spec)[0]
+
+        def block():
+            self.bucket.before_write = None
+            self.assertFalse(other.record_dependencies(self.spec, generation, met=False))
+
+        self.bucket.before_write = block
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+        with self.assertRaises(ValueError):
+            store.record_dependencies(self.spec, generation, met=True)
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+        store.record_dependencies(self.spec, generation + 1, met=True)
+        self.assertIn("research_accepted", self.send(self.new_check(token)))
+        self.assertTrue(other.record_dependencies(self.spec, generation + 3, met=False))
+        store.record_dependencies(self.spec, generation + 4, met=True)
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
 
     def test_two_instances_commit_once_and_revocation_wins_over_stale_writer(self):
         first = self.shared()
@@ -630,12 +683,14 @@ class ResearchClearance(unittest.TestCase):
         self.shared()
         original = self.bucket.data
         for invalid in (None, b"{", b"{}", b"a" * 2049, b"null",
+                        original.replace(b'"approved": true', b'"approved": false, "approved": true'),
+                        original.replace(b'"dependencies_met": true', b'"dependencies_met": 1'),
                         json.dumps(dict(initial_record(self.spec), revoked=0)).encode(),
                         json.dumps(initial_record(replace(self.spec, reserve_ram=10))).encode()):
             self.bucket.data = invalid
             self.poll()
             self.assertIsNone(self.grant())
-            self.assertEqual(self.bucket.generation, 1)
+            self.assertEqual(self.bucket.generation, 3)
         self.bucket.data = original
         self.assertNotIn("research_accepted", self.send(ClearanceCheck(self.spec, "train")))
         token = "a" * 48
