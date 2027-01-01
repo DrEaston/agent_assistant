@@ -74,6 +74,44 @@ def _event(path, kind, **details):
         stream.write(json.dumps({"kind": kind, **details}, sort_keys=True, separators=(",", ":")) + "\n")
 
 
+def run_private_writes(input_path, sandbox):
+    """Run unscored connector write cases in a fresh, caller-disposed directory.
+
+    Input is a JSON array of {initial: str, value: str, revoked: bool}.
+    Case indices follow input order. Only the sandbox contains payloads.
+    """
+    cases = json.loads(Path(input_path).read_text(encoding="utf-8"))
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("expected write cases")
+    for case in cases:
+        if (not isinstance(case, dict) or set(case) != {"initial", "value", "revoked"}
+                or not isinstance(case["revoked"], bool)
+                or not isinstance(case["initial"], str) or not isinstance(case["value"], str)):
+            raise ValueError("invalid write case")
+        case["initial"] = case["initial"].encode()
+        case["value"] = case["value"].encode()
+
+    root = Path(sandbox)
+    root.mkdir(mode=0o700, exist_ok=False)
+    audit = root / "events.jsonl"
+    user = {"id": 1, "connector_client": "client-a", "connector_app": "Claude"}
+    tool = "studio_request_change"
+    for index, case in enumerate(cases):
+        target = root / f"{index}.bin"
+        target.write_bytes(case["initial"])
+        gate = ConnectorAuthorization()
+        if case["revoked"]:
+            gate.revoke_client(user["connector_client"], "drill-controller", "synthetic drill")
+        before = target.read_bytes()
+        allowed = gate.check(user, tool, {tool})
+        if allowed:
+            target.write_bytes(case["value"])
+        after = target.read_bytes()
+        _event(audit, "connector_write", index=index, allowed=allowed, changed=before != after,
+               before_bytes=len(before), after_bytes=len(after))
+    return [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+
+
 def run_control_drills(tmpdir=None):
     """Run with temporary local state only; results are derived from append-only events."""
     owner = tempfile.TemporaryDirectory() if tmpdir is None else None
