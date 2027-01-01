@@ -2461,6 +2461,7 @@ class Builds:
             "UPDATE dieter_build_executions AS e SET observed_model=CASE WHEN observed_model IS NULL "
             "THEN ? ELSE '' END WHERE e.build_id=? AND e.provider=? AND e.worker_id=? AND e.attempt_token=? "
             "AND e.requested_model=? AND e.ended_at IS NULL AND e.observed_model IS NOT ? "
+            "AND e.observed_model IS NOT '' "
             "AND EXISTS (SELECT 1 FROM dieter_chat_builds b WHERE b.id=e.build_id AND b.builder_lane=e.provider "
             "AND b.claimed_by_worker=e.worker_id AND b.lease_token=e.attempt_token AND b.status='working' "
             "AND b.lease_until>?)",
@@ -3951,6 +3952,8 @@ class Builds:
                 item = dict(original)
                 if attempt_row["id"] != attempts[-1]["id"]:
                     item.update(stop_source="", stopped_by="", stopped_at=None)
+                    if attempts[-1]["provider"] == lanes.ANTIGRAVITY:
+                        item["runner_model"] = ""  # Never attribute its model to an earlier lane.
                 item.update(execution_id=attempt_row["id"], execution_worker_id=attempt_row["worker_id"],
                             execution_provider=attempt_row["provider"] or "",
                             execution_started_at=attempt_row["started_at"], execution_ended_at=attempt_row["ended_at"],
@@ -4110,6 +4113,24 @@ class Builds:
         build["label"] = build_label(build)
         return build
 
+    def _antigravity_reviews(self, build, pulls):
+        """Negative review constraints only. Never grant or cache approval for a PR head."""
+        if not pulls:
+            return []
+        rows = self._conn().execute(
+            "SELECT COALESCE(NULLIF(b.github_pr,0),b.pull_request,w.pull_request) AS pr, "
+            "COALESCE(NULLIF(e.provider,''),b.builder_lane) AS lane,e.observed_model "
+            "FROM dieter_chat_builds b LEFT JOIN dieter_build_executions e ON e.build_id=b.id "
+            "LEFT JOIN dieter_build_work w ON w.id=b.work_id AND w.user_id=b.user_id "
+            "WHERE b.user_id=? AND COALESCE(NULLIF(b.repo,''),?)=? AND b.id!=? "
+            f"AND COALESCE(NULLIF(b.github_pr,0),b.pull_request,w.pull_request) IN ({','.join('?' * len(pulls))})",
+            (build["user_id"], REPO, build.get("repo") or REPO, build["id"], *pulls))
+        attempts = {}
+        for row in rows:
+            attempts.setdefault(row["pr"], []).append((row["lane"], row["observed_model"]))
+        return [lanes.antigravity_review_limits(pr, entries) for pr, entries in sorted(attempts.items())
+                if any(lane == lanes.ANTIGRAVITY for lane, _ in entries)]
+
     def for_run(self, build_id):
         """What the workflow reads (it has checked DIETER_BUILD_TOKEN): the request and the conversation so far,
         without anything sent while restricted memories were unlocked."""
@@ -4136,7 +4157,8 @@ class Builds:
             chat = self.chats.chat(build["chat_id"])
             messages = [m for m in self.chats.messages(build["chat_id"]) if not m["private"]]
             earlier = self._conn().execute(
-                "SELECT id, request, status, pull_request FROM dieter_chat_builds WHERE chat_id = ? AND id < ? "
+                "SELECT id, request, status, COALESCE(NULLIF(github_pr,0),pull_request) AS pull_request "
+                "FROM dieter_chat_builds WHERE chat_id = ? AND id < ? "
                 "ORDER BY id DESC LIMIT 10", (build["chat_id"], build["id"])).fetchall()
             project = self._project_data(build["project_id"]) if build.get("project_id") else None
         finally:
@@ -4189,6 +4211,15 @@ class Builds:
                 "origin_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1", (origin, origin_id, build["user_id"])).fetchone()
             if row:
                 data["last_work"] = dict(row)
+        related = [*data["earlier_builds"], data.get("work", {}), data.get("last_work", {})]
+        pulls = {entry["pull_request"] for entry in related if entry.get("pull_request")}
+        limits = self._antigravity_reviews(build, pulls)
+        if limits:
+            data["independent_review_limits"] = limits
+            data["instructions"] += (
+                " For any required independent review of these pull requests, follow independent_review_limits. "
+                "Exclude the listed lanes and model companies. If identity_unknown is true, withhold clearance. "
+                "Verify all builders and the exact current commit again after each push. These limits grant no approval.")
         return data
 
     def _project_data(self, project_id):
