@@ -13,6 +13,7 @@ from pathlib import Path
 PLACEHOLDERS = ("{PY}", "{OUT}", "{P4_MOVIE}", "{HELDOUT_DIR}", "{CASES}", "{BASE}")
 HELDOUT = "calcium_heldout_k8"
 HELDOUT_ADAPT = "calcium_heldout_adapt"
+HELDOUT_HYBRID = "calcium_heldout_hybrid_loss"
 UNSEEN_GUARD = "ask_unseen_guard"
 MAX_VRAM_GB = "20"
 
@@ -113,6 +114,14 @@ RECIPES = {
                  "--preset", "heldout_adapt", "--window", "8", "--loss", "anscombe_l1",
                  "--methods", "SUPPORT", "--out", "{OUT}"),
     },
+    HELDOUT_HYBRID: {
+        "models": (), "family": "calcium", "label": "Run Held-out Hybrid Loss (CUDA)",
+        "gpu": True, "timeout": 43200,
+        "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.run_bakeoff", "--movie", "{P4_MOVIE}",
+                 "--heldout-dir", "{HELDOUT_DIR}", "--device", "cuda", "--max-vram-gb", MAX_VRAM_GB,
+                 "--preset", "heldout_hybrid_loss", "--window", "8", "--loss", "hybrid_l1",
+                 "--methods", "SUPPORT", "--out", "{OUT}"),
+    },
     "calcium_eval_calibrate": {
         "models": (), "family": "calcium", "label": "Run Evaluation Calibration", "gpu": False, "timeout": 3600,
         "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.calibrate_eval", "--movie", "{P4_MOVIE}", "--out", "{OUT}"),
@@ -167,7 +176,7 @@ def build_argv(recipe_id, *, python, out, p4_movie="", cases="", base="", heldou
     if not spec:
         raise ValueError("unknown recipe")
     values = {"{PY}": python, "{OUT}": out, "{P4_MOVIE}": p4_movie, "{CASES}": cases, "{BASE}": base}
-    if recipe_id in (HELDOUT, HELDOUT_ADAPT):
+    if recipe_id in (HELDOUT, HELDOUT_ADAPT, HELDOUT_HYBRID):
         # Installed companions already supply the local training path.
         values["{HELDOUT_DIR}"] = str(heldout_dir or os.getenv("DIETER_CALCIUM_HELDOUT_DIR")
                                        or Path(p4_movie).parent / "heldout")

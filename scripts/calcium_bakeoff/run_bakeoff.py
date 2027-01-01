@@ -203,7 +203,7 @@ def predict_counts(movie, test, k, scale, forward):
     return result
 
 
-def fit(kind, frames, train, k, args, out, identity, *, scale=None, pretrained=None):
+def fit(kind, frames, train, k, args, out, identity, *, scale=None, pretrained=None, pool=()):
     import numpy as np
     import torch
     device = torch.device(args.device)
@@ -217,13 +217,15 @@ def fit(kind, frames, train, k, args, out, identity, *, scale=None, pretrained=N
            "DenoiseUNet": models.DenoiseUNet}[kind](k).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, args.epochs), eta_min=1e-5)
-    h, w = frames[0].shape
-    ps = min(args.patch, h, w)
-    ps -= ps % 2
-    if ps < 2:
+    # Shuffle (recording, centre) pairs together, never concatenate movies.
+    # Window, spatial crop and count normalization all belong to one recording.
+    sources = [(frames, scale)]
+    centres = [(0, t) for t in train]
+    for movie, indices in pool:
+        centres.extend((len(sources), t) for t in indices)
+        sources.append((movie, training_scale(movie, indices)))
+    if any(min(movie[0].shape) < 2 for movie, _ in sources):
         raise ValueError("Training needs at least a 2x2 patch")
-    positions = (h - ps + 1) * (w - ps + 1)
-    batch_size = min(args.batch_size, positions)
     checkpoint = out / (kind + ".pt")
     start = 0
     if args.resume and checkpoint.exists():
@@ -239,26 +241,33 @@ def fit(kind, frames, train, k, args, out, identity, *, scale=None, pretrained=N
         # Fresh optimizer and schedule for each target. Never update the P4 checkpoint.
         net.load_state_dict(torch.load(pretrained, map_location="cpu", weights_only=True)["model"])
 
-    def batch(samples):
-        return torch.from_numpy(normalized_batch(samples, scale))[:, None].to(device)
+    def batch(samples, level):
+        return torch.from_numpy(normalized_batch(samples, level))[:, None].to(device)
 
     for epoch in range(start, args.epochs):
         torch.manual_seed(args.seed + epoch)
         rng = np.random.default_rng(args.seed + epoch)
-        order = rng.permutation(train)
+        order = rng.permutation(len(centres))
         total_loss = 0.0
-        for t in order:
+        for index in order:
+            source, t = centres[index]
+            movie, level = sources[source]
+            h, w = movie[0].shape
+            ps = min(args.patch, h, w)
+            ps -= ps % 2
+            positions = (h - ps + 1) * (w - ps + 1)
+            batch_size = min(args.batch_size, positions)
             # The missing centre frame is the blind spot. Keep every neighbouring pixel.
-            idx = models.window_indices(int(t), k, len(frames))
+            idx = models.window_indices(int(t), k, len(movie))
             offsets = rng.choice(positions, size=batch_size, replace=False)
             ys, xs = divmod(offsets, w - ps + 1)
             boxes = [np.s_[y:y + ps, x:x + ps] for y, x in zip(ys, xs)]
-            inp = batch([frames[i][box] for box in boxes for i in idx]).reshape(batch_size, 1, 2 * k, ps, ps)
-            target = batch([frames[t][box] for box in boxes])
+            inp = batch([movie[i][box] for box in boxes for i in idx], level).reshape(batch_size, 1, 2 * k, ps, ps)
+            target = batch([movie[t][box] for box in boxes], level)
             prev = inp[:, :, k - 1]
             pred = net(inp)
             objective = args.loss or ("l1" if kind == "SUPPORT" else "jump_l1")
-            loss = models.objective(objective, pred, target, prev, scale, args.temporal_weight)
+            loss = models.objective(objective, pred, target, prev, level, args.temporal_weight)
             if not torch.isfinite(loss):
                 raise ValueError("Non-finite training loss")
             opt.zero_grad()
@@ -289,11 +298,18 @@ def fit(kind, frames, train, k, args, out, identity, *, scale=None, pretrained=N
 def adapted_models(p4, target, train, path, args, folder, p4_identity):
     """Use only the training block for scale and fits, including the k=8 input windows."""
     scale = training_scale(target, train)
-    nets = {"ZeroShotAnscombe": partial(p4, movie_scale=scale)}
     stat = path.stat()
     tune = argparse.Namespace(**{**vars(args), "epochs": 3, "lr": args.lr / 10})
-    for name, settings, initial in (("SelfSupTarget", args, None),
-                                    ("P4Finetune", tune, folder.parent / "SUPPORT.pt")):
+    checkpoint = folder.parent / "SUPPORT.pt"
+    if args.preset == "heldout_hybrid_loss":
+        nets = {}
+        jump = argparse.Namespace(**{**vars(args), "loss": "jump_l1"})
+        arms = (("JumpL1Target", jump, None), ("HybridLossTarget", args, None),
+                ("PooledHybrid", tune, checkpoint))
+    else:
+        nets = {"ZeroShotAnscombe": partial(p4, movie_scale=scale)}
+        arms = (("SelfSupTarget", args, None), ("P4Finetune", tune, checkpoint))
+    for name, settings, initial in arms:
         dest = folder / name
         dest.mkdir(parents=True, exist_ok=True)
         identity = fingerprint([p4_identity, path, stat.st_size, stat.st_mtime_ns, name,
@@ -304,7 +320,7 @@ def adapted_models(p4, target, train, path, args, folder, p4_identity):
 
 
 LOSS_SWEEP = ("mse", "l1", "jump_l1", "anscombe_l1")
-LOSSES = (*LOSS_SWEEP, "anscombe_mse", "charbonnier_jump")
+LOSSES = (*LOSS_SWEEP, "anscombe_mse", "charbonnier_jump", "hybrid_l1")
 METHODS = ("SUPPORT", "ConvAttn", "DenoiseUNet")
 
 
@@ -363,7 +379,7 @@ def main(argv=None, *, calibration=False):
     p.add_argument("--out", default=Path.home() / "bakeoff_out")
     p.add_argument("--methods", help="comma list or empty for baselines only")
     p.add_argument("--preset", choices=("single", "context_sweep", "loss_sweep", "support_deep_sweep",
-                                        "v2_bakeoff", "heldout_adapt"), default="single")
+                                        "v2_bakeoff", "heldout_adapt", "heldout_hybrid_loss"), default="single")
     p.add_argument("--iteration", type=int)
     p.add_argument("--loss", choices=LOSSES)
     p.add_argument("--resume", action="store_true")
@@ -393,12 +409,13 @@ def main(argv=None, *, calibration=False):
         wanted = [name for name in args.methods.split(",") if name]
     if set(wanted) - set(METHODS):
         p.error("Unknown method")
-    adapt = args.preset == "heldout_adapt"
+    hybrid = args.preset == "heldout_hybrid_loss"
+    adapt = args.preset == "heldout_adapt" or hybrid
     if args.heldout_dir or adapt:
         transfer = args.preset == "context_sweep" and args.iteration == 3 and configs[2] == (8, None)
         if (not args.movie or not args.heldout_dir or args.movies_dir or calibration
                 or wanted != ["SUPPORT"] or not models.TORCH_AVAILABLE
-                or not (transfer or (adapt and configs == [(8, "anscombe_l1")]))):
+                or not (transfer or (adapt and configs == [(8, "hybrid_l1" if hybrid else "anscombe_l1")]))):
             p.error("Held-out scoring requires the fixed k8 SUPPORT transfer or adaptation recipe")
     if wanted and not models.TORCH_AVAILABLE:
         print("torch not found: running the baselines only", file=sys.stderr)
@@ -431,9 +448,15 @@ def main(argv=None, *, calibration=False):
     out = outside_git(args.out)
     gap = 16 if adapt else max(2, max(k for k, _ in configs))
     train, test = split_blocks(len(frames), gap)
+    pool, pool_keys = [], []
     if args.heldout_dir:
-        from scripts.calcium_bakeoff.heldout import recordings
-        extra = recordings(args.heldout_dir, frames)
+        from scripts.calcium_bakeoff.heldout import staged_movies
+        pool_dir = os.getenv("DIETER_CALCIUM_POOL_DIR") if hybrid else None
+        extra, staged = staged_movies(args.heldout_dir, frames, pool_dir)
+        for movie, digest in staged:
+            before, after = split_blocks(len(movie), gap)
+            pool.append((movie[:after[0] - gap], before))
+            pool_keys.append(digest)
         for other in extra:
             split_blocks(len(load_movie(other)), gap)
     elif not args.synthetic:
@@ -452,7 +475,12 @@ def main(argv=None, *, calibration=False):
         folder.mkdir(exist_ok=True)
         identity = fingerprint([source, k, gap, loss, args.seed, args.lr, args.patch, args.temporal_weight,
                                 args.batch_size, args.epochs])
-        nets = {name: fit(name, frames, train, k, args, folder, identity) for name in wanted}
+        if hybrid:
+            identity = fingerprint([identity, pool_keys])
+            fit("SUPPORT", frames[:test[0] - gap], train, k, args, folder, identity, pool=pool)
+            nets = {}
+        else:
+            nets = {name: fit(name, frames, train, k, args, folder, identity) for name in wanted}
         cards = [] if args.heldout_dir else [evaluate(frames, test, nets, rois, truth, folder, args)]
         for i, other in enumerate(extra, 1):
             movie = load_movie(other)
@@ -460,21 +488,23 @@ def main(argv=None, *, calibration=False):
             recording = folder / f"recording-{i}"
             predictors = nets
             if adapt:
-                predictors = adapted_models(nets["SUPPORT"], movie[:after[0] - gap], before,
+                predictors = adapted_models(nets.get("SUPPORT"), movie[:after[0] - gap], before,
                                             other, args, recording, identity)
             cards.append(evaluate(movie, after, predictors, tile_rois(movie, before), None, recording, args))
             del predictors, movie
         del nets
         if args.heldout_dir:
-            from core.chat.lab_recipes import HELDOUT, HELDOUT_ADAPT
+            from core.chat.lab_recipes import HELDOUT, HELDOUT_ADAPT, HELDOUT_HYBRID
             from core.chat.lab_scoring import HELDOUT_GROUPS, HELDOUT_FIELDS, clean_scorecard
-            rid = HELDOUT_ADAPT if adapt else HELDOUT
+            rid = HELDOUT_HYBRID if hybrid else HELDOUT_ADAPT if adapt else HELDOUT
             summary = clean_scorecard({
                 f"R{i}-{name}": {field: card[name].get(field) for field in HELDOUT_FIELDS}
                 for i, card in enumerate(cards, 1) for name in HELDOUT_GROUPS[rid]
             }, rid)
             if not summary:
                 raise ValueError("Incomplete held-out measurements")
+            if hybrid:
+                summary["R1-PooledHybrid"]["pool_recordings"] = len(pool)
             break
         if len(configs) == 1 and not extra:
             args.comparison.save(out)

@@ -1,13 +1,16 @@
 """Numeric Lab exports and conservative comparisons within a campaign."""
 import math
 
-from .lab_recipes import HELDOUT, HELDOUT_ADAPT, RECIPES, RULES, UNSEEN_GUARD
+from .lab_recipes import HELDOUT, HELDOUT_ADAPT, HELDOUT_HYBRID, RECIPES, RULES, UNSEEN_GUARD
 
 HELDOUT_METHODS = ("SUPPORT", "Mean4", "Median4")
 ADAPT_ARMS = ("ZeroShotAnscombe", "SelfSupTarget", "P4Finetune")
-HELDOUT_GROUPS = {HELDOUT: HELDOUT_METHODS, HELDOUT_ADAPT: (*ADAPT_ARMS, "Mean4", "Median4")}
+HYBRID_ARMS = ("JumpL1Target", "HybridLossTarget", "PooledHybrid")
+HELDOUT_GROUPS = {HELDOUT: HELDOUT_METHODS, HELDOUT_ADAPT: (*ADAPT_ARMS, "Mean4", "Median4"),
+                  HELDOUT_HYBRID: (*HYBRID_ARMS, "Mean4", "Median4")}
 HELDOUT_ROWS = tuple(f"R{i}-{method}" for i in (1, 2, 3) for method in HELDOUT_METHODS)
 ADAPT_ROWS = tuple(f"R{i}-{method}" for i in (1, 2, 3) for method in HELDOUT_GROUPS[HELDOUT_ADAPT])
+HYBRID_ROWS = tuple(f"R{i}-{method}" for i in (1, 2, 3) for method in HELDOUT_GROUPS[HELDOUT_HYBRID])
 HELDOUT_FIELDS = ("dff_snr_gain", "abs_peak_shift", "spike_correlation", "false_activity_rate")
 
 TRAINED = ("SUPPORT", "ConvAttn", "DenoiseUNet")
@@ -23,7 +26,7 @@ SUPPORT_DEEP = tuple(f"k{k}-{loss}-SUPPORT" for k in (2, 3) for loss in ("anscom
 ABLATION = ("text_tfidf", "text_bm25_char", "trained_fast_router", "cascade_10", "cascade_20", "kiwi_only", "kiwi_topk")
 SECTIONS = {"baseline", "a", "b", "dev", "blind", "unseen", "Raw", "Mean4", "Median4",
             *CALIBRATION_ROWS, *TRAINED, *CONTEXT, *LOSS, *SUPPORT_DEEP, *ABLATION, *HELDOUT_ROWS,
-            *ADAPT_ROWS, *RECIPES["ask_semantic_router"]["models"], *RECIPES[UNSEEN_GUARD]["models"]}
+            *ADAPT_ROWS, *HYBRID_ROWS, *RECIPES["ask_semantic_router"]["models"], *RECIPES[UNSEEN_GUARD]["models"]}
 METRICS = set("""first top3 args ask-P ask-R escalate invalid p50-ms p95-ms clarify_precision clarify_recall
     unwanted_write_rate unwanted_read_rate escalation_rate cases server_calls pair_accuracy p50_ms p95_ms
     server_p50_ms server_p95_ms mse psnr dff_snr_gain quiet_snr_gain abs_peak_shift amplitude_ratio trace_correlation
@@ -32,6 +35,8 @@ METRICS = set("""first top3 args ask-P ask-R escalate invalid p50-ms p95-ms clar
 
 
 def sections(rid):
+    if rid == HELDOUT_HYBRID:
+        return HYBRID_ROWS
     if rid == HELDOUT_ADAPT:
         return ADAPT_ROWS
     if rid == HELDOUT:
@@ -62,6 +67,11 @@ def clean_scorecard(card, rid=None):
                 continue
             row = {key: round(float(v), 6) for key, v in values.items()
                    if key in METRICS and type(v) in (int, float) and abs(v) < 1e100 and math.isfinite(v)}
+            # One run-level count, kept apart from the four biological measurements.
+            if name == "R1-PooledHybrid" and rid in (None, HELDOUT_HYBRID):
+                size = values.get("pool_recordings")
+                if type(size) is int and 0 <= size <= 10**6:
+                    row["pool_recordings"] = size
             if row:
                 result[name] = row
     if rid == UNSEEN_GUARD:
@@ -74,7 +84,10 @@ def clean_scorecard(card, rid=None):
             if not (row.keys() >= set(HELDOUT_FIELDS) and -1 <= row["spike_correlation"] <= 1
                     and row["abs_peak_shift"] >= 0 and 0 <= row["false_activity_rate"] <= 1):
                 return {}
-        return {name: {key: row[key] for key in HELDOUT_FIELDS} for name, row in result.items()}
+        clean = {name: {key: row[key] for key in HELDOUT_FIELDS} for name, row in result.items()}
+        if rid == HELDOUT_HYBRID and "pool_recordings" in result["R1-PooledHybrid"]:
+            clean["R1-PooledHybrid"]["pool_recordings"] = result["R1-PooledHybrid"]["pool_recordings"]
+        return clean
     return result
 
 

@@ -202,6 +202,42 @@ class LabNotebookTests(unittest.TestCase):
             self.assertIn("Fail — lower spike correlation", output)
             self.assertIn("16-frame gap", output)
 
+    def test_hybrid_uses_each_recordings_controls_and_reports_pool_fallback(self):
+        from pathlib import Path
+        from core import ui
+        from core.chat.lab_scoring import HYBRID_ROWS
+        from apps.issues.lab_summary import summarize
+
+        run = self.store.request_run(1, lab_recipes.HELDOUT_HYBRID)
+        card = {name: dict(dff_snr_gain=.9, abs_peak_shift=1, spike_correlation=.6, false_activity_rate=.05)
+                for name in HYBRID_ROWS[:10]}
+        card["R1-PooledHybrid"]["pool_recordings"] = 0
+        card["R1-Mean4"]["dff_snr_gain"] = .7
+        card["R1-Median4"]["dff_snr_gain"] = .8
+        card["R1-JumpL1Target"]["spike_correlation"] = .4
+        card["R1-HybridLossTarget"]["false_activity_rate"] = .1
+        card["R2-Mean4"]["abs_peak_shift"] = .5
+        card["R2-HybridLossTarget"].update(dff_snr_gain=1, abs_peak_shift=.5)
+        self.store.report(1, dict(run=run, state="completed", scorecard=card))
+        self.notebooks.ensure_synced(1)
+        notebook = self.notebooks.get(1, 18, notebook_slug("calcium"))
+        payload = notebook["payload"]
+        self.assertFalse(payload["champions"])
+        self.assertIsNone(payload["attempts"][0]["score"])
+        self.assertFalse(summarize(lab_recipes.FAMILIES[1], card)["highlights"])
+        self.assertEqual([r["outcome"] for r in payload["comparisons"][0]["recordings"]], [
+            "Fail — lower spike correlation", "Fail — more silent false activity", "Pass",
+            "Fail — no clear SNR gain over both, larger peak shift", "Pass",
+            "Fail — no clear SNR gain over both, larger peak shift"])
+        templates = ui.templates(Path(__file__).resolve().parents[1] / "apps/issues/templates")
+        html = templates.get_template("studio_notebook.html").render(notebook=notebook)
+        for output in (html, notebook["content_markdown"]):
+            self.assertIn("JumpL1Target 0 of 2, HybridLossTarget 1 of 2, PooledHybrid 1 of 2", output)
+            self.assertIn("P4 alone before fine-tuning", output)
+            self.assertIn("Recording 2 · HybridLossTarget", output)
+            self.assertIn("0.9 / 0.7 / 0.8", output)
+            self.assertIn("16-frame gap", output)
+
     def test_auto_generates_calcium_notebook_on_campaign_completion(self):
         cid, run_ids = self._run_calcium_campaign()
         nb = self.notebooks.get(1, 18, notebook_slug("calcium"))

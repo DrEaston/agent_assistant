@@ -24,7 +24,8 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from . import lab_sources, lab_trials
-from .lab_recipes import CALCIUM, CAMPAIGNS, FAMILIES, HELDOUT, HELDOUT_ADAPT, KIWI, RECIPES, RULES, UNSEEN_GUARD, recipe
+from .lab_recipes import (CALCIUM, CAMPAIGNS, FAMILIES, HELDOUT, HELDOUT_ADAPT, HELDOUT_HYBRID,
+                          KIWI, RECIPES, RULES, UNSEEN_GUARD, recipe)
 from .lab_scoring import HELDOUT_GROUPS, KIWI_SPLIT_RECIPES, champion, clean_scorecard
 
 LOCK = threading.RLock()
@@ -177,6 +178,9 @@ RECIPE_META = {
     HELDOUT_ADAPT: _meta(
         "Held-out SUPPORT Adapt", "Compare normalized P4 transfer, training from scratch and brief P4 fine-tuning.",
         SIGNAL_GOAL, "Check which methods pass all four tests on every recording."),
+    HELDOUT_HYBRID: _meta(
+        "Held-out Hybrid Loss", "Can SUPPORT preserve spikes and signal strength while keeping quiet regions stable?",
+        SIGNAL_GOAL, "Compare jump weighting, blended loss and pooled training against both filters on each recording."),
     "calcium_loss_sweep": _meta(
         "Loss Sweep", "Compare ways to penalize errors during training with the same frame window.",
         SIGNAL_GOAL, "Compare peak shifts across loss functions while holding the model fixed."),
@@ -427,14 +431,19 @@ def _heldout_comparison(card, rid):
                 wins[arm] += 1
             label = f"Recording {i}"
             outcome = ", ".join(reasons) or "beats both"
-            if rid == HELDOUT_ADAPT:
+            if len(arms) > 1:
                 label += f" · {arm}"
                 outcome = "Fail — " + outcome if reasons else "Pass"
             rows.append(dict(label=label, methods=[model, *controls], outcome=outcome))
-    if rid == HELDOUT_ADAPT:
+    if len(arms) > 1:
         verdict = "Recordings passing all four checks against both filters: " + ", ".join(
             f"{arm} {wins[arm]} of {count}" for arm in arms) + "."
         order = "named model / Mean4 / Median4"
+        if rid == HELDOUT_HYBRID:
+            size = card["R1-PooledHybrid"].get("pool_recordings")
+            if size is not None:
+                sources = f"P4 plus {int(size)} extra recording{'s' if size != 1 else ''}" if size else "P4 alone"
+                verdict += f" PooledHybrid used {sources} before fine-tuning."
     else:
         verdict = (f"SUPPORT k8 beat both Mean4 and Median4 on {wins['SUPPORT']} of {count} held-out recordings "
                    "with higher dF/F SNR gain and no worse peak shift, spike correlation or silent false activity.")
@@ -551,7 +560,7 @@ def _interpret_and_recommend(family, comparisons, failed_runs):
         for rid, rows in cards.items():
             if rid in HELDOUT_GROUPS:
                 lines.insert(0, _heldout_comparison(rows, rid)["verdict"])
-                if rid == HELDOUT_ADAPT:
+                if rid in (HELDOUT_ADAPT, HELDOUT_HYBRID):
                     recs.append("Keep the final 30% separate from adaptation and model selection.")
                 else:
                     recs.append("Keep these recordings separate from training and model selection.")
@@ -1095,6 +1104,15 @@ class LabNotebookStore:
                                "training from scoring on the final 30% in original units. Passing requires higher "
                                "dF/F SNR and no worse peak shift, spike correlation or silent false activity "
                                "against both filters. These scores never change campaign winners.")
+        if HELDOUT_HYBRID in latest_by_recipe:
+            methodology.append("Held-out Hybrid Loss uses eight neighbors on each side. JumpL1Target emphasizes "
+                               "abrupt changes. HybridLossTarget blends raw L1 with jump-weighted Anscombe L1, "
+                               "capping the boost at 3×. PooledHybrid starts from P4 and any separate pool movies, "
+                               "then fine-tunes on each target for three epochs at one tenth the learning rate. "
+                               "Only the first 70% supplies training, scale and regions. A 16-frame gap precedes "
+                               "scoring on the final 30%. Passing requires higher dF/F SNR and no worse peak shift, "
+                               "spike correlation or silent false activity against both filters. The clip shows "
+                               "the highest SNR model on the first recording. Campaign winners stay unchanged.")
         interpretation, recommendations = _interpret_and_recommend(
             family, comparisons, failed_runs
         )
