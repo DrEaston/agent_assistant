@@ -39,11 +39,18 @@ class Decision:
     dependencies_met: bool
     # Only the trusted source can delegate reservation binding to the paired device.
     allow_registration: bool = False
+    # Separate permission to acknowledge a stopped attempt after withdrawal.
+    allow_revoked_exit: bool = False
 
 
 def eligible(decision):
     return (type(decision) is Decision and decision.approved is True
             and decision.revoked is False and decision.dependencies_met is True)
+
+
+def revoked_exit(decision, outcome):
+    return (type(decision) is Decision and decision.revoked is True
+            and decision.allow_revoked_exit is True and outcome in ("cancelled", "failed"))
 
 
 class ReservationStore:
@@ -151,7 +158,7 @@ def answer(owner, device, pinned, lookup, request):
     build = request["build"]
 
     def verify(decision):
-        if not eligible(decision):
+        if not eligible(decision) and not revoked_exit(decision, request.get("outcome")):
             return None
         spec = decision.directive
         if (type(spec) is Directive and (spec.owner, spec.device, spec.build) == (owner, device, build)

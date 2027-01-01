@@ -8,7 +8,7 @@ import json
 import re
 from dataclasses import replace
 
-from .research_clearance import ReservationStore, _scope, eligible
+from .research_clearance import ReservationStore, _scope, eligible, revoked_exit
 from .research_jobs import OUTCOMES, STAGES
 
 
@@ -119,11 +119,20 @@ class SharedSequence(ReservationStore):
         self._write(blob, generation, record)
         return any(item["state"] == "committed" for item in record["stages"])
 
-    def _check(self, record, owner, device, build, stage, reference, verify):
-        if record["revoked"] or not record["approved"] or not record["dependencies_met"]:
+    def _check(self, record, owner, device, build, stage, reference, verify, *, outcome=None):
+        if record["revoked"]:
+            if outcome not in ("cancelled", "failed"):
+                return False
+            decision = self.lookup(owner, device, build, stage)
+            if not revoked_exit(decision, outcome):
+                return False
+        elif record["approved"] and record["dependencies_met"]:
+            decision = self.lookup(owner, device, build, stage)
+            if not eligible(decision) or decision.allow_registration is not True:
+                return False
+        else:
             return False
-        decision = self.lookup(owner, device, build, stage)
-        return (eligible(decision) and decision.stage == stage and decision.allow_registration is True
+        return (decision.stage == stage
                 and decision.reservation_ref == ""
                 and _scope(decision.directive, NAMES[0], "") == record["binding"]
                 and verify(replace(decision, reservation_ref=reference)))
@@ -158,7 +167,8 @@ class SharedSequence(ReservationStore):
             return False
         entry = record["stages"][index]
         if (entry["state"] not in ("committed", outcome)
-                or not self._check(record, owner, device, build, stage, entry["reference"], verify)):
+                or not self._check(record, owner, device, build, stage, entry["reference"], verify,
+                                   outcome=outcome)):
             return False
         if entry["state"] == "committed":
             entry["state"] = outcome
