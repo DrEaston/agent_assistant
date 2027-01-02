@@ -918,6 +918,7 @@ class Database:
         self._ensure_column(cursor, "trainer_imported_workouts", "kilojoules", "REAL")
         self._ensure_column(cursor, "trainer_imported_workouts", "suffer_score", "REAL")
         self._ensure_column(cursor, "trainer_imported_workouts", "perceived_exertion", "REAL")
+        self._ensure_column(cursor, "trainer_imported_workouts", "strava_deleted_at", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "trainer_imported_workouts", "gear_id", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "trainer_imported_workouts", "gear_name", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "trainer_imported_workouts", "start_latlng_json", "TEXT DEFAULT '[]'")
@@ -4156,6 +4157,7 @@ class Database:
                 AVG(NULLIF(perceived_exertion, 0)) AS perceived_exertion
             FROM trainer_imported_workouts
             WHERE (? IS NULL OR user_id = ?)
+              AND COALESCE(strava_deleted_at, '') = ''
               AND lower(activity_type) IN ('run', 'trailrun', 'virtualrun')
               AND started_at IS NOT NULL
               AND started_at != ''

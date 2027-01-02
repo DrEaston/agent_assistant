@@ -198,14 +198,26 @@ def _companion_enabled():
     return raw not in {"0", "false", "no", "off"}
 
 
-def subscription_turn(user_id, text):
+def dock_companion_active(user_id):
+    return bool(_companion_enabled() and _ask_companion and _ask_companion.capability(user_id, "chatgpt"))
+
+
+def subscription_turn(user_id, text, *, lane="", model=""):
     """One isolated, tool-free request for an app. Never use a metered fallback."""
     if not _companion_enabled() or not _ask_companion:
         return None
-    capability = _ask_companion.capability(user_id, "chatgpt")
-    if not capability:
+    if lane and lane not in ("chatgpt", "bertha"):
         return None
-    return _ask_companion.submit(user_id, "chatgpt", capability["models"][0],
+    if lane == "bertha":
+        worker = _ask_companion_lanes(lane, user_id) if _ask_companion_lanes else None
+        if not worker:
+            return None
+        capability = _ask_companion.capability(user_id, "chatgpt", worker)
+    else:
+        capability = _ask_companion.capability(user_id, "chatgpt")
+    if not capability or (model and model not in capability["models"]):
+        return None
+    return _ask_companion.submit(user_id, "chatgpt", model or capability["models"][0],
                                  [{"role": "user", "text": text}], worker_id=capability["worker_id"])
 
 

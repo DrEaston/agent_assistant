@@ -9,9 +9,9 @@
   {% if run.assigned %}<span class="small muted">{{ run.assigned.shoe }}</span>{% endif %}
   <div class="cols">
     <div class="field"><label for="feel-{{ run.workout_id }}">How did it feel?</label>
-      <select id="feel-{{ run.workout_id }}" name="feel"><option value="">—</option>{% for n in range(1, 11) %}<option value="{{ n }}"{% if saved and saved.feel == n %} selected{% endif %}>{{ n }}{% if feels.get(n) %} · {{ feels[n] }}{% endif %}</option>{% endfor %}</select></div>
+      <select id="feel-{{ run.workout_id }}" name="feel"><option value="{{ 'clear' if saved and saved.feel else '' }}">—</option>{% for n in range(1, 11) %}<option value="{{ n }}"{% if saved and saved.feel == n %} selected{% endif %}>{{ n }}{% if feels.get(n) %} · {{ feels[n] }}{% endif %}</option>{% endfor %}</select></div>
     <div class="field"><label for="note-{{ run.workout_id }}">Anything to note?</label>
-      <input type="text" id="note-{{ run.workout_id }}" name="note" maxlength="500" value="{{ saved.note if saved else '' }}" placeholder="Legs heavy, left calf tight…"></div>
+      <input type="text" id="note-{{ run.workout_id }}" name="note" maxlength="8000" value="{{ saved.note if saved else '' }}" placeholder="Legs heavy, left calf tight…"></div>
   </div>
   <div class="row">
     <button type="submit" class="primary">Save feedback</button>

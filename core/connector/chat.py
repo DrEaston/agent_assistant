@@ -170,6 +170,10 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
     schemas = _schemas(setup)
     names = {s["name"] for s in schemas}
     tools = _tools(setup, schemas) + list(extra.get("tools") or [])
+    # Isolated turns (including pilots) must reject unsolicited calls even if a
+    # model ignores the list of tools it was offered.
+    if "dispatch" in extra:
+        tools = extra["tools"]
     pending = []
     try:
         pending = list(setup.pending() or [])
@@ -184,6 +188,8 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
         # Count every attempt, including failed reads, writes and UI actions.
         # Only successful connector reads can replace their placeholder.
         calls.append(None)
+        if "dispatch" in extra:
+            return extra["dispatch"](name, args)
         if name in (extra.get("call") or {}):
             out = extra["call"][name](args)
             state["mutated"] = True
