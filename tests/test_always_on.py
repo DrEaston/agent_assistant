@@ -302,9 +302,14 @@ class AlwaysOnTests(unittest.TestCase):
             self.assertEqual(self.builds.paused_until(1), 0)
 
     def test_unknown_or_silly_reset_pauses_an_hour(self):
-        for reset in (None, "soon", time.time() - 5, time.time() + 90 * 86400):
-            until = self.builds.pause_for_limit(1, reset)
-            self.assertAlmostEqual(until - time.time(), chat_builds.PAUSE_DEFAULT, delta=5)
+        self.builds._conn()  # Finish first-use schema setup before timing the pause.
+        for pause in (self.builds.pause_for_limit, self.builds.pause_antigravity):
+            for reset in (None, "soon", time.time() - 5, time.time() + 90 * 86400):
+                with self.subTest(lane=pause.__name__, reset=reset):
+                    until = pause(1, reset)
+                    self.assertAlmostEqual(until - time.time(), chat_builds.PAUSE_DEFAULT, delta=5)
+            known_reset = time.time() + 900
+            self.assertEqual(pause(1, known_reset), known_reset)
 
     def test_the_off_switch_and_the_daily_cap(self):
         self.builds.set_setting(1, "keep_working", "0")
