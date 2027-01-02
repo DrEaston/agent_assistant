@@ -1,6 +1,6 @@
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from fastapi import Request
 
@@ -297,7 +297,49 @@ class HeldMergeTests(unittest.TestCase):
         self.assertTrue(merges.merge(42, request)["ok"])
         self.assertIn(("PUT", "/pulls/42/merge", {"merge_method": "squash"}), calls)
         self.assertIn(("DELETE", "/git/refs/heads/chat%2Fwork", None), calls)
-        self.assertIn(("POST", "/actions/workflows/deploy.yml/dispatches", {"ref": "main"}), calls)
+        self.assertIn(("POST", "/actions/workflows/deploy.yml/dispatches",
+                       {"ref": "main", "inputs": {"skip_eligible": "true"}}), calls)
+
+    def merge_with_deploy_checks(self, *responses):
+        request = Mock(side_effect=[
+            Response(data=held()),
+            Response(data={"workflow_runs": [{"name": "ci", "head_sha": "abc", "status": "completed",
+                                               "conclusion": "success"}]}),
+            Response(data={"merged": True, "sha": "  " + "b" * 40 + "  "}),
+            Response(204),  # branch deletion
+            *responses,
+        ])
+        with patch("time.sleep"):
+            result = merges.merge(42, request)
+        self.assertEqual(result, {"ok": True, "message": "Merged. Dieter started the deploy."})
+        self.assertEqual(request.call_args_list[3], call("DELETE", "/git/refs/heads/chat%2Fwork", repo=merges.REPO))
+        return request.call_args_list[4:]
+
+    def test_studio_522_existing_deploy_for_merge_commit_skips_dispatch(self):
+        for status in ("queued", "in_progress", "completed"):
+            with self.subTest(status=status):
+                run = {"head_sha": "b" * 40, "status": status}
+                calls = self.merge_with_deploy_checks(Response(data={"workflow_runs": [run]}))
+                self.assertEqual(calls, [
+                    call("GET", "/actions/workflows/deploy.yml/runs", repo=merges.REPO, timeout=2,
+                         params={"branch": "main", "head_sha": "b" * 40, "per_page": 1}),
+                ])
+
+    def test_studio_522_push_deploy_appears_on_retry(self):
+        calls = self.merge_with_deploy_checks(
+            Response(data={"workflow_runs": []}),
+            Response(data={"workflow_runs": [{"head_sha": "b" * 40}]}),
+        )
+        self.assertEqual([item.args[0] for item in calls], ["GET", "GET"])
+
+    def test_studio_522_missing_or_unconfirmed_deploy_dispatches_skip_eligible(self):
+        empty = Response(data={"workflow_runs": []})
+        other = Response(data={"workflow_runs": [{"head_sha": "c" * 40}]})
+        for checks in ((empty, empty), (other, other), (Response(503),), (merges.httpx.ReadTimeout("timeout"),)):
+            with self.subTest(checks=checks):
+                calls = self.merge_with_deploy_checks(*checks, Response(204))
+                self.assertEqual(calls[-1], call("POST", "/actions/workflows/deploy.yml/dispatches",
+                                 repo=merges.REPO, json={"ref": "main", "inputs": {"skip_eligible": "true"}}))
 
 
 if __name__ == "__main__":

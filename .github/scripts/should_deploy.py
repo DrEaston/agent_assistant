@@ -66,14 +66,19 @@ def main() -> None:
     args = parser.parse_args()
 
     skip_eligible = args.skip_eligible == "true"
-    paths = (
-        changed_paths(args.deployed_sha, args.sha)
-        if skip_eligible and args.deployed_sha != ZERO_SHA
-        else None
-    )
-    deploy, reason = deployment_decision(
-        args.event, args.deployed_sha, paths, skip_eligible=skip_eligible
-    )
+    # Cloud Run labels use the first 12 characters of GITHUB_SHA.
+    if (skip_eligible and len(args.sha) == 40 and args.sha != ZERO_SHA
+            and args.deployed_sha in (args.sha, args.sha[:12])):
+        deploy, reason = False, "commit already live"
+    else:
+        paths = (
+            changed_paths(args.deployed_sha, args.sha)
+            if skip_eligible and args.deployed_sha and args.deployed_sha != ZERO_SHA
+            else None
+        )
+        deploy, reason = deployment_decision(
+            args.event, args.deployed_sha, paths, skip_eligible=skip_eligible
+        )
     print(f"Cloud Run deploy: {'yes' if deploy else 'no'} — {reason}")
     output_path = os.environ.get("GITHUB_OUTPUT")
     if output_path:

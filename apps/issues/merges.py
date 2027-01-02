@@ -1,6 +1,7 @@
 """Held pull requests: notify Curtis, explain them, and merge them safely from Dieter."""
 
 import os
+import time
 from urllib.parse import quote
 
 import httpx
@@ -27,8 +28,8 @@ def _headers():
     return headers
 
 
-def _request(method, path, repo=REPO, **kwargs):
-    return httpx.request(method, f"{API}/repos/{repo}{path}", headers=_headers(), timeout=8, **kwargs)
+def _request(method, path, repo=REPO, timeout=8, **kwargs):
+    return httpx.request(method, f"{API}/repos/{repo}{path}", headers=_headers(), timeout=timeout, **kwargs)
 
 
 def _plain_words(pull):
@@ -227,6 +228,25 @@ def merge(number, request=None, repo=REPO):
         return _merge(number, send, repo)
 
 
+def _deploy_exists(merge_sha, request, repo):
+    """Give GitHub a moment to list the push run before falling back to a dispatch."""
+    if not merge_sha:
+        return False
+    try:
+        for attempt in range(2):
+            if attempt:
+                time.sleep(1)
+            response = request("GET", "/actions/workflows/deploy.yml/runs", repo=repo, timeout=2,
+                               params={"branch": "main", "head_sha": merge_sha, "per_page": 1})
+            if response.status_code != 200:
+                return False
+            if any(run["head_sha"] == merge_sha for run in response.json()["workflow_runs"]):
+                return True
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        return False
+    return False
+
+
 def _merge(number, request, repo):
     pr = detail(number, request, repo)
     if not pr or pr.get("state") != "open" or (not pr["external"] and not pr["held"]):
@@ -242,10 +262,13 @@ def _merge(number, request, repo):
         request("DELETE", f"/git/refs/heads/{quote(branch, safe='')}", repo=repo)
     message = "Merged. The project can move again."
     if not pr["external"]:
-        deploy = request("POST", "/actions/workflows/deploy.yml/dispatches", repo=repo, json={"ref": "main"})
+        merge_sha = (data.get("sha") or "").strip()
         message = "Merged. Dieter started the deploy."
-        if deploy.status_code not in (200, 201, 204):
-            message = "Merged, but GitHub did not confirm that the deploy started."
+        if not _deploy_exists(merge_sha, request, repo):
+            deploy = request("POST", "/actions/workflows/deploy.yml/dispatches", repo=repo,
+                             json={"ref": "main", "inputs": {"skip_eligible": "true"}})
+            if deploy.status_code not in (200, 201, 204):
+                message = "Merged, but GitHub did not confirm that the deploy started."
     return {"ok": True, "message": message}
 
 
