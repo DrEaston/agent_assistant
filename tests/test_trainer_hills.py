@@ -9,8 +9,11 @@ import unittest
 import zlib
 from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
-from apps.trainer import coach, speed, strava
+from fastapi import HTTPException
+
+from apps.trainer import coach, routes, runpage, speed, strava
 from database import Database
 
 REP_SPEED, REP_SECONDS = 4.92, 61       # 300 m in 61 s: 5:27/mi
@@ -45,6 +48,39 @@ def hill_session(grade=5.0, reps=10):
             "altitude": {"data": a}}
 
 
+def short_repeats(gps=True, uphill_recovery=False, return_down=True):
+    """Synthetic 5% out-and-backs with a delayed, sometimes incomplete descent."""
+    v, a, ll, d = [], [], [], []
+    distance = 0
+
+    def sample(velocity, height, offset):
+        nonlocal distance
+        v.append(velocity)
+        a.append(height)
+        ll.append([offset / 111320, 0])
+        d.append(distance)
+        distance += velocity
+
+    for i in range(720):
+        sample(2.8, 0, (i - 720) * 2.8)
+    for i, lag in enumerate((26, 11, 19, 30, 15, 24)):
+        floor = 2 if gps and i and not uphill_recovery else 0
+        for t in range(125):
+            offset = 5.2 * t if t < 25 else 130 - (t - 25) * 1.3
+            if uphill_recovery:
+                offset = i * 260 + (130 + (t - 25) * 1.3 if t >= 25 else offset)
+            rise = max(0, min(1, (t - (25 if uphill_recovery else lag)) / (lag if uphill_recovery else 25)))
+            if return_down:
+                rise = min(rise, (125 - t) / (100 - lag))
+            base = i * 6.5 if not return_down else 0
+            sample(5.2 if t < 25 else 1.3, base + max(floor, 6.5 * rise), offset)
+    streams = {"time": {"data": list(range(len(v)))}, "velocity_smooth": {"data": v},
+               "altitude": {"data": a}, "distance": {"data": d}}
+    if gps:
+        streams["latlng"] = {"data": ll}
+    return streams
+
+
 def no_altitude():
     return {k: s for k, s in hill_session().items() if k != "altitude"}
 
@@ -62,6 +98,24 @@ def summary_of(streams):
 
 
 class GradeTests(unittest.TestCase):
+    def test_late_peaks_credit_only_the_sprints(self):
+        for gps in (True, False):
+            hist, efforts = summary_of(short_repeats(gps=gps))
+            self.assertEqual(len(efforts), 6)
+            for e in efforts:
+                self.assertEqual(e["kind"], "stride")
+                self.assertAlmostEqual(e["grade"], 5, delta=0.3)
+                self.assertTrue(speed.hill_view(e, MODEL)["flat_pace"])
+            self.assertGreater(speed.run_load(hist, efforts, MODEL)[0], speed.d_prime_used(hist, MODEL["cs"]))
+
+    def test_uphill_recovery_is_not_a_hill_sprint(self):
+        # With GPS even a later descent cannot turn an onward jog into a hill sprint.
+        for gps, descent in ((False, False), (True, True)):
+            hist, efforts = summary_of(short_repeats(gps=gps, uphill_recovery=True, return_down=descent))
+            self.assertEqual(len(efforts), 6)
+            self.assertFalse(any(speed.uphill(e) for e in efforts))
+            self.assertEqual(speed.run_load(hist, efforts, MODEL)[0], speed.d_prime_used(hist, MODEL["cs"]))
+
     def test_elevation_is_kept(self):
         series = speed.unpack(speed.pack(hill_session()))
         self.assertTrue(series["alt_read"])
@@ -142,6 +196,68 @@ class ReadingTests(unittest.TestCase):
     def add(self, external_id, started_at):
         self.db.add_trainer_imported_workout(external_id=external_id, activity_type="Run", workout_category="run",
                                              title="Hill sprints", started_at=started_at, user_id=self.user)
+
+    def test_refresh_regrades_kept_series_without_fetching(self):
+        for source in ("coros", "strava"):
+            self.add(source, "2026-11-20T15:00:00Z")
+            self.db.connect().execute("UPDATE trainer_imported_workouts SET source=? WHERE external_id=?",
+                                      (source, source))
+            speed._keep(self.db, self.user, source, "2026-11-20", short_repeats(), 2.8)
+        self.db.connect().execute("UPDATE tr_run_speed SET version=14, efforts_json='[]'")
+        self.assertEqual(speed.refresh(self.db, self.user), 2)
+        self.assertEqual(speed._waiting(self.db, self.user, 10), [])
+        for source in ("coros", "strava"):
+            view = runpage.detail(self.db, self.user, source)
+            self.assertEqual(view["hill_reps"], 6)
+            self.assertTrue(all(e["hill"]["flat_pace"] for e in view["efforts"]))
+
+    def test_manual_grade_without_altitude_survives_resummary_and_can_be_cleared(self):
+        data = short_repeats()
+        del data["altitude"]
+        # A different watch lap in the middle splits these strides into separate groups.
+        data["laps"] = [{"start": 970, "seconds": 40, "metres": 200}]
+        self.add("group", "2026-11-20T15:00:00Z")
+        speed._keep(self.db, self.user, "group", "2026-11-20", data, 2.8)
+        page = lambda: runpage.detail(self.db, self.user, "group")
+        key = page()["grade_groups"][0]["key"]
+        self.assertFalse(speed.set_group_grade(self.db, self.user + 1, "group", key, 5))
+        self.assertFalse(speed.set_group_grade(self.db, self.user, "group", "unknown", 5))
+        with patch.dict(routes._state, db=self.db), patch.object(routes, "get_current_user_id", return_value=self.user):
+            for bad in ("nan", "inf", "-101", "bad"):
+                with self.assertRaises(HTTPException):
+                    routes.run_grade("group", key, bad, "")
+            token = routes._viewing.set(self.user)
+            try:
+                with self.assertRaises(HTTPException):
+                    routes.run_grade("group", key, "5", "")
+            finally:
+                routes._viewing.reset(token)
+            self.assertEqual(routes.run_grade("group", key, "5", "").status_code, 303)
+            self.db.connect().execute("UPDATE tr_run_speed SET version=14")
+            view = page()  # opening before the background refresh also preserves the override
+            self.assertEqual(view["hill_reps"], 2)
+            self.assertTrue(all(e["grade"] == 5 and e["hist"] for e in view["efforts"][:2]))
+            self.assertTrue(all("grade" not in e for e in view["efforts"][2:]))
+            self.assertGreater(speed.hill_points(view["efforts"], MODEL["cs"]), 0)
+            html = routes.render("trainer_run.html", title="Run", r=view, current=routes.BASE, page_url="x",
+                                 checkin_run=None, saved=None, shoe_list=[], feels=routes.shoes.FEELS,
+                                 run_session=None, race=None, race_here=False).body.decode()
+            self.assertIn("Use detected grade", html)
+            self.assertIn("no elevation", html)
+            self.assertIn("scored as", html)
+            routes.run_grade("group", key, "", "1")
+            self.assertTrue(all("hist" not in e and "grade" not in e for e in page()["efforts"]))
+
+    def test_zero_override_removes_credit_and_shows_original_detection(self):
+        self.add("hill", "2026-11-20T15:00:00Z")
+        speed._keep(self.db, self.user, "hill", "2026-11-20", short_repeats(), 2.8)
+        key = runpage.detail(self.db, self.user, "hill")["grade_groups"][0]["key"]
+        self.assertTrue(speed.set_group_grade(self.db, self.user, "hill", key, 0))
+        view = runpage.detail(self.db, self.user, "hill")
+        self.assertEqual(view["hill_reps"], 0)
+        self.assertTrue(all(e["detected_grade"] >= 4.5 and "hist" not in e for e in view["efforts"]))
+        self.assertTrue(speed.set_group_grade(self.db, self.user, "hill", key, None))
+        self.assertEqual(runpage.detail(self.db, self.user, "hill")["hill_reps"], 6)
 
     def test_runs_years_back_are_read(self):
         self.add("12682212748", "2024-10-17T13:00:00Z")

@@ -148,15 +148,32 @@
 
   {% if r.efforts %}
   {% call ui.section("Fast stretches") %}
-  <div class="table-scroll card"><table class="data-table">
-    <tr><th class="num">#</th><th>What</th><th class="num">Distance</th><th class="num">Time</th><th class="num">Pace</th><th class="num">Top</th><th class="num">Rest after</th>{% if r.hill_reps %}<th>Hill</th>{% endif %}</tr>
+  <div id="fast-stretches" class="table-scroll card"><table class="data-table">
+    <tr><th class="num">#</th><th>What</th><th class="num">Distance</th><th class="num">Time</th><th class="num">Pace</th><th class="num">Top</th><th class="num">Rest after</th>{% if r.grade_groups %}<th>Grade</th>{% endif %}</tr>
     {% for e in r.efforts %}
     <tr><td class="num">{% if r.samples and not e.manual %}<button type="button" class="quiet" data-at="{{ e.at }}" data-seconds="{{ e.seconds }}" aria-label="Show fast stretch {{ e.n }} on the graph">#{{ e.n }}</button>{% else %}{{ e.n }}{% endif %}</td><td>{{ e.kind }}</td><td class="num">{{ e.metres }} m</td><td class="num">{{ e.time }}</td>
       <td class="num">{{ e.pace }}/mi</td><td class="num">{{ e.top_pace }}</td><td class="num">{{ e.rest_text or "–" }}</td>
-      {% if r.hill_reps %}<td class="small">{% if e.hill and e.hill.flat_pace %}+{{ e.hill.grade }}% · scored as {{ e.hill.flat_pace }}/mi flat{% if e.hill.capped %} (your best flat){% endif %}
-        {% elif e.hill %}{{ e.hill.grade }}% · near-sprint ×{{ e.hill.near_factor }}{% else %}–{% endif %}</td>{% endif %}</tr>
+      {% if r.grade_groups %}<td class="small">{% if e.hill and e.hill.flat_pace %}+{{ e.hill.grade }}% · scored as {{ e.hill.flat_pace }}/mi flat{% if e.hill.capped %} (your best flat){% endif %}
+        {% elif e.hill %}{{ e.hill.grade }}% · near-sprint ×{{ e.hill.near_factor }}{% elif e.grade is defined %}{{ e.grade }}%{% else %}–{% endif %}
+        {% if e.detected_grade is defined %}<span class="muted">Manual · {% if e.detected_grade is none %}no elevation{% else %}detected {{ e.detected_grade }}%{% endif %}</span>{% endif %}</td>{% endif %}</tr>
     {% endfor %}
   </table></div>
+  {% if r.grade_groups and not trainer_viewing %}
+  <details class="card">
+    <summary>Correct hill grade</summary>
+    <p class="small muted">Use a positive percentage for uphill, 0 for flat or a negative percentage for downhill. This changes scoring for the selected stretches and keeps the watch data.</p>
+    {% for g in r.grade_groups %}
+    <form method="post" action="/apps/trainer/run/{{ r.id }}/grade" class="row">
+      <input type="hidden" name="group" value="{{ g.key }}">
+      <label>#{{ g.first }}{% if g.last != g.first %}–{{ g.last }}{% endif %} · {{ g.text }} · Grade (%)
+        <input type="number" name="grade" min="-100" max="100" step="0.1" required value="{{ g.value if g.value is not none else '' }}">
+      </label>
+      <button type="submit">Save grade</button>
+      {% if g.value is not none %}<button type="submit" class="quiet" name="reset" value="1" formnovalidate>Use detected grade</button>{% endif %}
+    </form>
+    {% endfor %}
+  </details>
+  {% endif %}
   {% if r.hill_reps %}<p class="small muted">Uphill reps (3% or steeper) score speed load at their flat-equivalent pace: pace ÷ (1 + 0.03 × grade), held to your best flat pace for a rep that long. Their near-sprint metres use your real speed. Downhill reps' near-sprint metres count extra (× 1 + 0.03 × grade).</p>{% endif %}
   {% endcall %}
   {% endif %}
