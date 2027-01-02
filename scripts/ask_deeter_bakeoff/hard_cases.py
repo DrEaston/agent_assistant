@@ -29,6 +29,9 @@ AMBIGUOUS_CLARIFY = (
     "Look up my notes on that subject.",
     "We're running low on milk.",
     "Check the status of the last one.",
+    "That run felt smooth. My toes were tender from dancing.",
+    "Toe pain 4/10 settled in six minutes, calf tightness 2/10.",
+    "Finished my workout comfortably. My elbow hurt 3/10 for the first mile, then settled.",
 )
 
 # A single tool cannot satisfy both steps. The expected response is clarify.

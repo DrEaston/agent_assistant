@@ -6,6 +6,8 @@ required effort score or an activity summary in the reply.
 
 ## Decision before implementation
 
+Studio #515 approved immediate saving on Send for the selected run only.
+
 [Ask Deeter #355](ask_deeter_conversation_plan.md) requires a visible preview for
 actions. [Subscription conversations #349](subscription_conversation_plan.md)
 reserves action-taking for a separate decision. Keeping the companion tool-free

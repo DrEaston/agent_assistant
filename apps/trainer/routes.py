@@ -933,7 +933,9 @@ def after_run(workout_id: int, shoe_id: str = Form(""), feel: str = Form(""), no
         _shoes(sh.skip, workout_id)        # nothing to save: stop asking about this run
         done = "skipped"
     else:
-        _shoes(sh.save, workout_id, int(shoe_id) if shoe_id.isdigit() else None, feel, note, clear=shoe_id == "none")
+        _shoes(sh.save, workout_id, int(shoe_id) if shoe_id.isdigit() else None,
+               None if feel == "clear" else feel, note, clear=shoe_id == "none",
+               clear_feel=feel == "clear")
         done = "saved"
     target = next if next.startswith("/") and not next.startswith("//") else BASE
     if target == BASE:

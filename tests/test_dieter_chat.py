@@ -351,14 +351,9 @@ class MainSiteChatTests(unittest.TestCase):
         self.assertIn("trainer.run (Run: run_id=21133954975)", claude.seen[0]["messages"][-1]["content"])
         self.assertIn("speed points", claude.seen[0]["system"][0]["text"] if isinstance(claude.seen[0]["system"], list)
                       else claude.seen[0]["system"])
-        self.assertTrue(self.api.is_trainer_question("What's my threshold pace"))
-        self.assertFalse(self.api.is_trainer_question("legs felt heavy today, rpe 7"))
-        notes = script("unused")
-        with mock.patch.object(self.api, "handle_trainer_reflection_request",
-                               return_value={"assistant_message": "Saved.", "changed_fields": []}) as reflect:
-            self.ask("legs felt heavy today, rpe 7", "/apps/trainer", notes)
-        reflect.assert_called_once()
-        self.assertEqual(notes.seen, [])
+        notes = script("Open Reflect to save a note.")
+        self.ask("legs felt heavy today, rpe 7", "/apps/trainer", notes)
+        self.assertIn("trainer_save_run_reflection", notes.seen[0]["tools"])
 
     def test_chat_reflection_reaches_injury_history_immediately(self):
         external_id = str(secrets.randbelow(10 ** 9) + 10 ** 9)
@@ -369,9 +364,17 @@ class MainSiteChatTests(unittest.TestCase):
             "VALUES ('strava',?,?,'Run','Test run','2026-12-08T08:00:00Z',5000)",
             (external_id, self.user_id)).lastrowid
         self.db._commit()
-        data = self.ask("RPE 6, my ankle felt tight near the end",
-                        f"/apps/trainer?reflection_workout_id={workout_id}", script("unused"))
-        self.assertIn("Saved reflection", data["assistant_message"])
+        url = f"/apps/trainer?reflection_workout_id={workout_id}"
+        with mock.patch("apps.trainer.source_policy.trainer_ai_access", return_value={"allowed": True}), \
+                mock.patch.object(self.api.claude_agent, "available", return_value=True), \
+                mock.patch.object(self.api.claude_agent, "create",
+                                  lambda **kw: script([("trainer_save_run_reflection", {"target": "selected"})])(
+                                      kw["system"], kw["messages"], kw["tools"], kw["effort"])):
+            token = self.client.post("/api/dieter/reflect", json={"content": "", "page_url": url}).json()["token"]
+            data = self.client.post("/api/dieter/action", json={
+                "content": "RPE 6, my ankle felt tight near the end", "reflect_thread": token,
+                "submission": uuid.uuid4().hex, "page_url": url}).json()
+        self.assertTrue(data["reflection_saved"])
         row = conn.execute(
             "SELECT source_id FROM tr_injury_observations WHERE user_id=? AND source_kind='run_reflection' "
             "ORDER BY id DESC LIMIT 1", (self.user_id,)).fetchone()
@@ -385,10 +388,6 @@ class MainSiteChatTests(unittest.TestCase):
         claude = script([("trainer_run", {"run_id": "21156284815"})], "Five 230s at 4:25 with full rest: good work.")
         data = self.ask("Analyze my run", "/apps/trainer/run/21156284815", claude)
         self.assertEqual(data["model"], "claude")
-        self.assertTrue(self.api.is_trainer_question("break down today's reps"))
-        # After a run is posted Dieter asks for shoes (?shoe_workout_id=): an answer about shoes is still a shoe log.
-        self.assertFalse(self.api.message_requests_trainer_shoe_log("Analyze my run", "/apps/trainer?shoe_workout_id=1"))
-        self.assertTrue(self.api.message_requests_trainer_shoe_log("trainers 7 miles", "/apps/trainer?shoe_workout_id=1"))
         # Every exchange is saved (core/conversations.py), with which part of Dieter answered it.
         from core import conversations
         saved = conversations.recent(self.api.db, contains="Analyze my run", limit=1)[0]

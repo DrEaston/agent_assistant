@@ -30,6 +30,8 @@ TEST = [
     ("recipe_search", "Any ideas for preparing carrots?", "carrots"),
     ("workout_history", "How have I been exercising lately?", None),
     ("clarify", "Show workouts and notes", None),
+    ("clarify", "Easy rhythm. A little heel soreness after the stairs.", None),
+    ("clarify", "Heel 2/10 until the first bend. Shoulder ache 4/10.", None),
 ]
 DEV = [
     ("project_search", "Search project plan named Atlas", "Atlas"),
@@ -49,6 +51,8 @@ TRAIN = [
     ("clarify", "Update my notes about trees", None),
     ("clarify", "Remove project Dawn", None),
     ("clarify", "Look it up", None),
+    ("clarify", "Steady jog. Slight soreness in my wrist after gardening.", None),
+    ("clarify", "Wrist pain 2/10, faded by halfway. Hip 1/10.", None),
 ]
 
 
