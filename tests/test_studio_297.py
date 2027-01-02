@@ -83,20 +83,39 @@ class GenericRunnerClaimTests(unittest.TestCase):
         self.assertIsNone(claimed)
         self.assertEqual(self.builds._row(build["id"])["status"], "queued")
 
-    def test_pc_capable_antigravity_can_claim_pc_work_via_runner_work(self):
+    def test_unverified_antigravity_flags_cannot_authorize_pc_work(self):
+        b = self.builds
         build = self.queued_report(["pc_repo"])
+        caps = {"worker_id": "desktop/antigravity-1", "machine": "desktop", "attempts": True,
+                "on_pc": True, "gpu": True, "dieter_repo": True, "dieter_connector": True,
+                "local_repos": ["dieter-research"]}
+        for requirement in ("pc_repo", "needs_gpu", "dieter_connector"):
+            with self.subTest(requirement=requirement):
+                self.studio.set_execution_requirements(build["report_id"], [requirement])
+                self.assertFalse(b.runner_may_claim(build, lanes.ANTIGRAVITY, caps))
+                self.assertIsNone(b.runner_work(lanes.ANTIGRAVITY, caps)["build"])
+                self.assertEqual(b._row(build["id"])["status"], "queued")
+        self.assertEqual(b._conn().execute("SELECT count(*) FROM dieter_daily_starts").fetchone()[0], 0)
+        self.assertTrue(b.antigravity_alive(1))
+        self.studio.set_execution_requirements(build["report_id"], ["pc_repo"])
+        self.assertFalse(b.can_run(build, lanes.ANTIGRAVITY))
+        self.assertEqual(b.runner_claim(lanes.CODEX, "desktop/slot-1")["id"], build["id"])
 
-        got = self.builds.runner_work(
-            lanes.ANTIGRAVITY,
-            {"worker_id": "laptop/antigravity-1", "model": "claude-sonnet-5-5-high",
-             "dieter_repo": True, "on_pc": True, "attempts": True},
-        )
-
-        self.assertEqual(got["build"], build["id"])
-        self.assertTrue(got["attempt"])
-        row = self.builds._row(build["id"])
-        self.assertEqual((row["status"], row["model"], row["builder_lane"], row["runner_model"]),
-                         ("working", lanes.ANTIGRAVITY, lanes.ANTIGRAVITY, "claude-sonnet-5-5-high (configured)"))
+    def test_new_local_requirement_blocks_repeat_poll_for_existing_lease(self):
+        b = self.builds
+        build = self.queued_report()
+        caps = {"worker_id": "desktop/antigravity-1", "on_pc": True, "local_repos": ["dieter-research"]}
+        claimed = b.runner_work(lanes.ANTIGRAVITY, caps)
+        self.assertEqual(claimed["build"], build["id"])
+        self.assertTrue(claimed["attempt"])
+        # A project can move after admission. Never return its slug or lease on a repeat poll.
+        b._conn().execute("CREATE TABLE IF NOT EXISTS assistant_project_home "
+                          "(user_id INTEGER, project_id INTEGER, lives_in TEXT)")
+        b._conn().execute("INSERT INTO assistant_project_home (user_id,project_id,lives_in) "
+                          "VALUES (1, 42, 'local:dieter-research')")
+        b._set(build["id"], project_id=42)
+        self.assertEqual(b.runner_work(lanes.ANTIGRAVITY, caps), {"build": None, "repo": ""})
+        self.assertFalse(b.runner_may_claim(b._row(build["id"]), lanes.ANTIGRAVITY, caps))
 
     def test_auto_assigned_report_lane_does_not_pin_generic_pull_work(self):
         report = self.report()

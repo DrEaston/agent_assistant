@@ -117,7 +117,10 @@ class AlwaysOnTests(unittest.TestCase):
 
         options = self.builds.provider_options({"report_id": report_id, "user_id": 1, "automatic": True}, 1)
         agy = next(o for o in options if o["provider"] == "antigravity")
-        self.assertTrue(agy["can_run"], agy["reasons"])
+        self.assertFalse(agy["can_run"], agy["reasons"])
+        self.assertIn("pc_repo", " ".join(agy["reasons"]))
+        # Ordinary repository work is still available when other lanes pause.
+        issues.set_execution_requirements(report_id, [])
         self.assertEqual(self.builds.preferred_provider({"report_id": report_id, "user_id": 1, "automatic": True}, 1), "antigravity")
 
         chat = self.chats.create(f"Report {report_id}")["id"]
@@ -299,9 +302,14 @@ class AlwaysOnTests(unittest.TestCase):
             self.assertEqual(self.builds.paused_until(1), 0)
 
     def test_unknown_or_silly_reset_pauses_an_hour(self):
-        for reset in (None, "soon", time.time() - 5, time.time() + 90 * 86400):
-            until = self.builds.pause_for_limit(1, reset)
-            self.assertAlmostEqual(until - time.time(), chat_builds.PAUSE_DEFAULT, delta=5)
+        self.builds._conn()  # Finish first-use schema setup before timing the pause.
+        for pause in (self.builds.pause_for_limit, self.builds.pause_antigravity):
+            for reset in (None, "soon", time.time() - 5, time.time() + 90 * 86400):
+                with self.subTest(lane=pause.__name__, reset=reset):
+                    until = pause(1, reset)
+                    self.assertAlmostEqual(until - time.time(), chat_builds.PAUSE_DEFAULT, delta=5)
+            known_reset = time.time() + 900
+            self.assertEqual(pause(1, known_reset), known_reset)
 
     def test_the_off_switch_and_the_daily_cap(self):
         self.builds.set_setting(1, "keep_working", "0")

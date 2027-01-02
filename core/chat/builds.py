@@ -1025,8 +1025,6 @@ class Builds:
 
     def _pull_claim_locked(self, user_id, provider_key, worker_id, model, capabilities):
         raw_capabilities = capabilities if isinstance(capabilities, dict) else {}
-        capabilities = (self._deepseek_capabilities(user_id) if provider_key == lanes.DEEPSEEK else
-                        self._clean_capabilities(raw_capabilities, on_pc=raw_capabilities.get("on_pc") is True))
         now = time.time()
         conn = self._conn()
         claimed_token = ""
@@ -1045,6 +1043,12 @@ class Builds:
                         and (not raw_capabilities.get("report_id")
                              or row.get("report_id") == raw_capabilities["report_id"]))
 
+            # Repeat polls skip new reservations. Recheck the current project home
+            # before returning a lease that may now refer to local work.
+            if active and provider_key == lanes.ANTIGRAVITY and not self._worker_can_run(
+                    dict(active), self._antigravity_repo_only(raw_capabilities)):
+                conn.rollback()
+                return None
             if active and not eligible(dict(active)):
                 conn.rollback()
                 return None
@@ -1108,9 +1112,12 @@ class Builds:
         user_id = int((build or {}).get("user_id") or 0)
         lane = (build or {}).get("builder_lane") or ""
         raw_caps = capabilities if isinstance(capabilities, dict) else {}
-        clean_caps = self._clean_capabilities(raw_caps, on_pc=raw_caps.get("on_pc") is True)
-        if provider_key == lanes.DEEPSEEK:
+        if provider_key == lanes.ANTIGRAVITY:
+            clean_caps = self._antigravity_repo_only(raw_caps)
+        elif provider_key == lanes.DEEPSEEK:
             clean_caps = self._deepseek_capabilities(user_id)
+        else:
+            clean_caps = self._clean_capabilities(raw_caps, on_pc=raw_caps.get("on_pc") is True)
         if (not build or build.get("status") not in ("queued", "working")
                 or (lane not in (provider_key, "", "any"))
                 or ((build.get("limit_lane") or build.get("transfer_day"))
@@ -1948,12 +1955,18 @@ class Builds:
             seen = 0
         return seen > time.time() - CODEX_ALIVE
 
+    def _antigravity_repo_only(self, reported):
+        """A provider-wide check-in cannot prove a PC slot's identity (Studio #504)."""
+        reported = reported if isinstance(reported, dict) else {}
+        return self._clean_capabilities({"dieter_repo": reported.get("dieter_repo", True) is True}, on_pc=False)
+
     def _antigravity_capabilities(self, user_id):
         try:
             saved = json.loads(self.setting(user_id, "antigravity_capabilities", "") or "{}")
         except (TypeError, ValueError):
             saved = {}
-        return self._clean_capabilities(saved) if saved else None
+        # Older check-ins stored the worker's own PC, GPU and local repository flags.
+        return self._antigravity_repo_only(saved) if saved else None
 
     def deepseek_paused_until(self, user_id):
         return self.provider_paused_until(user_id, lanes.DEEPSEEK)
@@ -2124,6 +2137,10 @@ class Builds:
         only. Codex has what its worker last reported at check-in (the Dieter repository until it has)."""
         if runner == lanes.DEEPSEEK:
             return self._deepseek_allowed(build)
+        if runner == lanes.ANTIGRAVITY:
+            uid = user_id if user_id is not None else build.get("user_id")
+            capabilities = self._antigravity_capabilities(uid) or self._antigravity_repo_only({})
+            return self._worker_can_run(build, capabilities)
         if runner == "claude":
             capabilities = self.CLAUDE_CAPABILITIES
             return self._worker_can_run(build, capabilities)
@@ -2254,8 +2271,9 @@ class Builds:
                 if key == lanes.DEEPSEEK:
                     capabilities = {"dieter_repo"}
                 elif claiming and isinstance(claiming_capabilities, dict):
-                    agy_caps = claiming_capabilities
-                    capabilities = self._capability_tokens(claiming_capabilities)
+                    agy_caps = (self._antigravity_repo_only(claiming_capabilities)
+                                if key == lanes.ANTIGRAVITY else claiming_capabilities)
+                    capabilities = self._capability_tokens(agy_caps)
                 elif agy_live:
                     agy_caps = self._antigravity_capabilities(user_id)
                     capabilities = self._capability_tokens(agy_caps) if agy_caps else set(record.get("capabilities") or ())
@@ -2621,7 +2639,7 @@ class Builds:
             worker_id = str(reported.get("worker_id") or f"{provider_key}/slot-1")[:100]
             model = str(reported.get("model") or "")[:100]
             clean_caps = (dict(self.CLAUDE_CAPABILITIES) if provider_key == lanes.DEEPSEEK
-                          else self._clean_capabilities(reported))
+                          else self._antigravity_repo_only(reported))
             for user_id in self._runner_users():
                 token = set_current_user_id(user_id)
                 try:
@@ -2637,6 +2655,8 @@ class Builds:
                         build = self.runner_claim(provider_key, worker_id, model=model, capabilities=reported)
                     if build:
                         current = self._requirements_for(build)
+                        if provider_key == lanes.ANTIGRAVITY and self._missing_capabilities(current, clean_caps):
+                            return {"build": None, "repo": ""}
                         result = {"build": build["id"], "repo": build.get("repo") or ""}
                         if current and current[1]:
                             result["local_repo"] = current[1]
