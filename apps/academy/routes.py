@@ -119,7 +119,7 @@ def _classes(request):
 
 
 def _shared_page(request, **context):
-    page = render("academy_shared.html", request=request, home=SHARED, rights=shared.RIGHTS,
+    page = render("academy_shared.html", request=request, home=SHARED, rights=shared.RIGHTS, fields=shared.FIELDS,
                   partner=request.state.current_user["role"] == PARTNER, uid=get_current_user_id(), **context)
     page.headers["Cache-Control"] = "private, no-store"
     return page
@@ -149,6 +149,20 @@ def shared_grant(request: Request, cid: int, email: str = Form(...), previous: i
                  rights: list[str] = Form([]), revoke: bool = Form(False)):
     with _classes(request) as classes:
         classes.grant(cid, email, [] if revoke else rights, previous)
+    return RedirectResponse(f"{SHARED}/{cid}", 303)
+
+
+@router.post(SHARED + "/{cid}/save")
+def shared_save(request: Request, cid: int, base: int = Form(...), unit: str = Form(""),
+                lesson: str = Form(""), assignment: str = Form(""), rubric: str = Form(""),
+                model_answer: str = Form(""), remove: bool = Form(False)):
+    fields = dict(lesson=lesson, assignment=assignment, rubric=rubric, model_answer=model_answer)
+    with _classes(request) as classes:
+        conflict = classes.save(cid, base, unit, fields, remove)
+        if conflict:
+            page = _shared_page(request, conflict=conflict, **classes.workspace(cid))
+            page.status_code = 409
+            return page
     return RedirectResponse(f"{SHARED}/{cid}", 303)
 
 

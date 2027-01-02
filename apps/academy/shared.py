@@ -3,14 +3,20 @@ import json
 from contextlib import contextmanager
 from uuid import uuid4
 
-from core.invitations import Invitations, PARTNER, normalize_email
+from core.invitations import Invitations, normalize_email
 from database import Database, get_current_user_id
 
 RIGHTS = ("learn", "edit", "review", "publish")
+FIELDS = {"lesson": 12000, "assignment": 3000, "rubric": 1600, "model_answer": 1200}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS academy_classes (
     id INTEGER PRIMARY KEY, creator INTEGER NOT NULL, title TEXT NOT NULL,
     draft INTEGER, published INTEGER);
+CREATE TABLE IF NOT EXISTS academy_class_revisions (
+    id INTEGER PRIMARY KEY, class_id INTEGER NOT NULL, parent INTEGER,
+    author INTEGER NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    unit TEXT NOT NULL, changes TEXT NOT NULL, content TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS academy_class_history ON academy_class_revisions(class_id,id);
 CREATE TABLE IF NOT EXISTS academy_class_grants (
     id INTEGER PRIMARY KEY AUTOINCREMENT, class_id INTEGER NOT NULL, member INTEGER NOT NULL,
     learn INTEGER NOT NULL, edit INTEGER NOT NULL, review INTEGER NOT NULL, publish INTEGER NOT NULL,
@@ -140,4 +146,55 @@ class Classes:
             view["members"] = self.conn.execute("""SELECT g.*, a.email, a.display_name
                 FROM academy_class_grants g JOIN academy_class_accounts a ON a.id=g.member
                 WHERE g.class_id=? ORDER BY g.id""", (cid,)).fetchall()
+        if set(course["rights"]) & {"edit", "publish", "review"}:
+            view["draft"] = self.snapshot(cid, course["draft"])
+            view["history"] = self.history(cid)
         return view
+
+    def snapshot(self, cid, revision):
+        if not revision:
+            return {}
+        row = self.conn.execute("SELECT content FROM academy_class_revisions WHERE class_id=? AND id=?",
+                                (cid, revision)).fetchone()
+        if not row:
+            raise PermissionError
+        return json.loads(row["content"])
+
+    def history(self, cid, since=0):
+        return self.conn.execute("""SELECT r.id, r.unit, r.created, r.changes, r.author, u.display_name
+            FROM academy_class_revisions r JOIN users u ON u.id=r.author
+            WHERE r.class_id=? AND r.id>? ORDER BY r.id DESC""", (cid, since)).fetchall()
+
+    def save(self, cid, base, unit, fields, remove=False):
+        course = self.access(cid, "edit")
+        content = self.snapshot(cid, base)
+        if (unit and unit not in content) or (remove and not content.get(unit)):
+            raise PermissionError
+        # A stable unit key identifies its lesson, assignment and rubric across
+        # snapshots. Keep a tombstone so a concurrent edit can restore a removal.
+        old = content.get(unit)
+        if base != (course["draft"] or 0):
+            return dict(unit=unit, submitted=fields, remove=remove)
+        if remove:
+            changes = "Removed lesson, assignment and rubric"
+            value = None
+        else:
+            value = {key: checked(fields[key], limit) for key, limit in FIELDS.items()}
+            criteria = [line.strip() for line in value["rubric"].splitlines() if line.strip()]
+            if not 2 <= len(criteria) <= 6 or len(set(criteria)) != len(criteria) or any(
+                    len(line) > 240 for line in criteria):
+                raise ValueError("Use 2 to 6 distinct rubric checks, each up to 240 characters.")
+            value["rubric"] = "\n".join(criteria)
+            changed = [key.replace("_", " ") for key in FIELDS if not old or old[key] != value[key]]
+            if not changed:
+                raise ValueError("There are no changes to save.")
+            changes = ("Edited " if old else "Added ") + ", ".join(changed)
+        unit = unit or uuid4().hex
+        content[unit] = value
+        revision = self.conn.execute("""INSERT INTO academy_class_revisions
+            (class_id,parent,author,unit,changes,content) VALUES (?,?,?,?,?,?)""",
+            (cid, course["draft"], self.uid, unit, changes, json.dumps(content))).lastrowid
+        if not self.conn.execute("UPDATE academy_classes SET draft=? WHERE id=? AND draft IS ?",
+                                 (revision, cid, course["draft"])).rowcount:
+            raise Changed
+        return None

@@ -89,3 +89,56 @@ class SharedTests(unittest.TestCase):
         self.assertEqual(404, self.editor.get(self.url).status_code)
         self.assertEqual(404, self.reader.get(other).status_code)
         self.assertEqual(200, self.editor.get(other).status_code)
+
+    def save(self, client=None, url=None, status=303, **changes):
+        data = dict(base=0, lesson="New lesson", assignment="Try this", rubric="First\nSecond",
+                    model_answer="Example", author=self.outside.uid)
+        response = (client or self.owner).post((url or self.url) + "/save", data=data | changes)
+        self.assertEqual(status, response.status_code, response.text[:250])
+        return response
+
+    def latest(self):
+        return self.conn.execute("SELECT * FROM academy_class_revisions ORDER BY id DESC LIMIT 1").fetchone()
+
+    def test_stale_edits_removals_and_retries_keep_both_versions(self):
+        self.grant(self.editor, "edit")
+        self.save()
+        first = self.latest()
+        unit = first["unit"]
+        self.save(self.editor, base=first["id"], unit=unit, lesson="Revised text")
+        second = self.latest()
+        self.assertEqual((first["id"], self.editor.uid, "Edited lesson"),
+                         (second["parent"], second["author"], second["changes"]))
+        proposed = dict(base=first["id"], unit=unit, lesson="Other </textarea><script>draft</script>")
+        conflict = self.save(status=409, **proposed)
+        for text in ("Revised text", "Other &lt;", "editor", "Save reconciled", 'name="base" value="2"'):
+            self.assertIn(text, conflict.text)
+        self.assertNotIn("<script>draft", conflict.text)
+        self.assertEqual(second["id"], self.latest()["id"])
+        self.save(self.editor, base=second["id"], unit=unit, remove=True)
+        proposed["base"] = second["id"]
+        self.assertIn("was removed", self.save(status=409, **proposed).text)
+        self.assertIn("Removed lesson", self.latest()["changes"])
+        self.save(base=self.latest()["id"], unit=unit, lesson="Combined")
+        self.assertEqual(unit, self.latest()["unit"])
+        self.assertEqual(self.owner.uid, self.latest()["author"])
+        self.assertIn("Combined", self.editor.get(self.url).text)
+        self.save(url=self.create(self.owner, "Another"), status=404, **proposed)
+        self.grant(self.editor, previous=1)
+        self.save(self.editor, status=404, **proposed)
+        self.assertEqual(4, self.latest()["id"])
+
+    def test_concurrent_writers_advance_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        self.grant(self.editor, "edit")
+        barrier = Barrier(2)
+
+        def write(client):
+            barrier.wait(timeout=5)
+            return client.post(self.url + "/save", data=dict(base=0, lesson=client.email,
+                assignment="Try", rubric="A\nB", model_answer="Example")).status_code
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual([303, 409], sorted(pool.map(write, (self.owner, self.editor))))
+        self.assertEqual(1, self.latest()["id"])
