@@ -5,6 +5,7 @@ no map service is called (the route is drawn on its own, without a street map un
 import json
 import math
 import statistics
+from bisect import bisect_left, bisect_right
 from datetime import date, timedelta
 
 from . import clock, speed
@@ -110,9 +111,8 @@ def heat_key(easy, cs, top):
             "top": speed.pace(top) + "/mi and faster", "threshold": threshold}
 
 
-def _heat(series, proj, easy, cs, top):
+def _heat(speeds, proj, easy, cs, top):
     """[{step, points}]: the route in runs of one colour, each route point coloured by the speed since the last."""
-    times, speeds = series.get("t") or [], series.get("v") or []
     keys = sorted(proj)
     out, run, current = [], [], None
     for a, b in zip(keys, keys[1:]):
@@ -130,14 +130,22 @@ def _heat(series, proj, easy, cs, top):
     return out
 
 
-def route_map(series, efforts, easy=None, cs=None, top=None):
-    """{w, h, path, fast, heat, key, start, finish} for the route: coloured by speed when his easy and top speeds
-    are known (heat, key), otherwise with the fast stretches drawn over it (fast)."""
+def route_map(series, efforts, easy=None, cs=None, top=None, *, terrain=None):
+    """Both pace layers use the same key. Without a pace range just highlight the fast stretches."""
     projected = _projection(series)
     if not projected:
         return None
     w, h, proj = projected
-    heat = _heat(series, proj, easy, cs, top) if heat_key(easy, cs, top) else []
+    key = heat_key(easy, cs, top)
+    speeds = series.get("v") or []
+    heat = _heat(speeds, proj, easy, cs, top) if key else []
+    heat_gap = []
+    if heat:
+        if terrain is None:
+            terrain = _terrain(series, efforts, {})
+        if terrain.get("adjustable"):
+            adjusted = [v * f if v is not None else None for v, f in zip(speeds, terrain["factor"])]
+            heat_gap = _heat(adjusted, proj, easy, cs, top)
     times = series.get("t") or []
     path = " ".join(f"{x},{y}" for x, y in proj.values())
     fast = []
@@ -148,22 +156,89 @@ def route_map(series, efforts, easy=None, cs=None, top=None):
             fast.append(" ".join(f"{x},{y}" for x, y in seg))
     first, last = list(proj.values())[0], list(proj.values())[-1]
     return {"w": w, "h": h, "path": path, "fast": fast, "heat": heat,
-            "key": heat_key(easy, cs, top) if heat else None, "start": first, "finish": last}
+            "heat_gap": heat_gap, "key": key if heat else None, "start": first, "finish": last}
 
 
 EXPLORE_POINTS = 2400    # samples sent to the run page's graph at most (a 2-hour run: one every 3 seconds)
 SMOOTH = 5               # pace on the run page's graph: averaged over 5 seconds (a single GPS reading jumps around)
 
 
-def explore(db, user_id, external_id, races=None):
-    """The run page's data: its numbers plus, sample by sample, time, distance, 5-second speed,
-    heart rate and the spot on the map, for the page's script to draw and follow a finger along."""
-    r = detail(db, user_id, external_id, races)
-    if not r:
-        return None
-    row = db.connect().execute("SELECT series FROM tr_run_speed WHERE user_id = ? AND external_id = ?",
-                               (user_id, str(external_id))).fetchone()
-    series = speed.unpack(row["series"] if row else "")
+def _ascent(heights):
+    """Sum climbs between turns, ignoring reversals smaller than a metre of watch noise."""
+    total = 0
+    low = high = None
+    for a in heights:
+        if a is None or low is None or high - a >= 1:
+            if low is not None and high - low >= 1:
+                total += high - low
+            low = high = a
+        else:
+            low, high = min(low, a), max(high, a)
+    return total + (high - low if low is not None and high - low >= 1 else 0)
+
+
+def _terrain(series, efforts, model):
+    """Full-resolution profile and shared map/graph multipliers. Never change the saved watch stream."""
+    times, alts = series.get("t") or [], series.get("a") or []
+    if sum(a is not None for a in alts) < 2:
+        return {}
+    heights = list(alts)
+    for i in range(1, len(alts) - 1):
+        if None not in alts[i-1:i+2]:
+            heights[i] = statistics.median(alts[i-1:i+2])
+    gain = _ascent(heights)
+    valid = [a for a in heights if a is not None]
+    if max(valid) - min(valid) < 1:
+        return {"gain": gain}
+
+    # A confirmed late peak belongs to the sprint. Bring the rise forward to
+    # the finish and avoid awarding that same climb again on the recovery.
+    delayed = speed._delayed_grades(efforts, times, series["v"], alts, series.get("ll") or [])
+    for k in delayed:
+        e = efforts[k]
+        end = e["at"] + e["seconds"]
+        start, finish = bisect_left(times, e["at"]), bisect_left(times, end)
+        stop = min(end + 35, efforts[k+1]["at"] if k+1 < len(efforts) else math.inf)
+        peak = max((i for i in range(finish, bisect_right(times, stop)) if heights[i] is not None),
+                   key=heights.__getitem__, default=None)
+        if peak is None or heights[start] is None:
+            continue
+        base, rise = heights[start], heights[peak] - heights[start]
+        for i in range(start, peak):
+            if heights[i] is not None:
+                heights[i] = base + rise * min(1, (times[i] - e["at"]) / e["seconds"])
+
+    grades = [None] * len(times)
+    factors = [1.0] * len(times)
+    distances = series.get("d") or []
+    # A centred window avoids deriving slope from single barometer steps or stops.
+    for i, t in enumerate(times):
+        left, right = bisect_left(times, t - 6), bisect_right(times, t + 6) - 1
+        if (right >= len(distances) or None in (heights[i], heights[left], heights[right],
+                                               distances[left], distances[right])):
+            continue
+        metres = distances[right] - distances[left]
+        if metres >= 10:
+            grade = round(100 * (heights[right] - heights[left]) / metres, 1)
+            grades[i] = grade
+            if grade > 0:
+                factors[i] = speed.hill_factor({"grade": grade})
+    for e in efforts:
+        if e.get("grade") is None or e.get("manual"):
+            continue
+        # Stored grades include watch lag corrections and explicit overrides.
+        factor = speed.flat_factor(e, model.get("flats"), model.get("vmax")) if speed.uphill(e) else 1.0
+        for i in range(bisect_left(times, e["at"]), bisect_left(times, e["at"] + e["seconds"])):
+            grades[i], factors[i] = e["grade"], factor
+    return {"a": heights, "g": grades, "factor": factors, "gain": gain, "adjustable": max(factors) > 1}
+
+
+def explore(db, user_id, external_id, races=None, *, pace_unit="mi"):
+    """Include the interactive graph using the same watch data and model as the map."""
+    return detail(db, user_id, external_id, races, pace_unit=pace_unit, interactive=True)
+
+
+def _explore(r, series, terrain):
     times, speeds = series.get("t") or [], series.get("v") or []
     dists, hrs = series.get("d") or [], series.get("hr") or []
     n = len(times)
@@ -184,11 +259,18 @@ def explore(db, user_id, external_id, races=None):
     keys = sorted(proj)
     step = max(1, math.ceil(n / EXPLORE_POINTS))
     out = {"t": [], "d": [], "v": [], "hr": [], "x": [], "y": []}
+    if "a" in terrain:
+        out.update(a=[], g=[], vg=[])
     k = 0
     for i in range(0, n, step):
         out["t"].append(times[i])
         out["d"].append(round(dists[i], 1) if dists[i] is not None else None)
         out["v"].append(round(min(smooth[i], 9.0), 2))
+        if "a" in terrain:
+            a = terrain["a"][i]
+            out["a"].append(round(a, 1) if a is not None else None)
+            out["g"].append(terrain["g"][i])
+            out["vg"].append(round(min(smooth[i], 9.0) * terrain["factor"][i], 2))
         out["hr"].append(hrs[i] if i < len(hrs) else None)
         if keys:
             while k + 1 < len(keys) and keys[k + 1] * speed.LL_STEP <= i:
@@ -202,7 +284,7 @@ def explore(db, user_id, external_id, races=None):
         cs = round(speed.METERS_PER_MILE / (int(minutes) * 60 + int(seconds)), 3)
     stretches = [{"n": e["n"], "at": e["at"], "seconds": e["seconds"], "label": f"{e['metres']:,} m in {e['time']}"}
                  for e in r["efforts"] if not e.get("manual")]
-    return dict(r, samples=out, cs=cs, stretches=stretches,
+    return dict(r, samples=out, cs=cs, stretches=stretches, adjustable=out.get("vg", out["v"]) != out["v"],
                 map_size=[projected[0], projected[1]] if projected else None)
 
 
@@ -219,7 +301,7 @@ def _grade_groups(efforts):
     return out
 
 
-def detail(db, user_id, external_id, races=None):
+def detail(db, user_id, external_id, races=None, *, pace_unit="mi", interactive=False):
     workout = _workout(db, user_id, external_id)
     speed.ensure(db)
     row = db.connect().execute("SELECT * FROM tr_run_speed WHERE user_id = ? AND external_id = ?",
@@ -261,7 +343,14 @@ def detail(db, user_id, external_id, races=None):
     distance += added.get("metres", 0)
     moving += added.get("seconds", 0)
     bests = json.loads(row.get("bests_json") or "{}")
-    return {
+    terrain = _terrain(series, measured, model)
+    gain = workout.get("elevation_gain_meters")
+    if gain is None:
+        gain = terrain.get("gain")
+    unit, scale = ("m", 1) if pace_unit == "km" else ("ft", 1 / 0.3048)
+    r = {
+        "elevation_gain": f"+{round(gain * scale):,} {unit}" if gain is not None else None,
+        "elevation_unit": unit,
         "id": str(external_id), "title": workout.get("title") or "Run", "day": day,
         "time": (workout.get("started_at_local") or "")[11:16],
         **stats(distance, moving), "watch": watch, "added": extra, "added_segments": added.get("segments", []),
@@ -283,10 +372,11 @@ def detail(db, user_id, external_id, races=None):
                   for d, t in sorted(bests.items(), key=lambda x: float(x[0]))],
         "chart": speed_chart(series, measured, model["cs"]),
         "map": route_map(series, measured, easy=speed.easy_speed(db, user_id, day), cs=model["cs"],
-                         top=heat_top(model["cs"], model["vmax"] or row.get("best5_mps"))),
+                         top=heat_top(model["cs"], model["vmax"] or row.get("best5_mps")), terrain=terrain),
         "has_series": bool(series),
         "pace_fit_policy": row.get("pace_fit_policy") or "auto",
         "pace_fit_excluded": speed.fit_excluded(row),
         "net_elevation_m": row.get("net_elevation_m"), "net_grade_pct": row.get("net_grade_pct"),
         "strava_url": f"https://www.strava.com/activities/{external_id}",
     }
+    return _explore(r, series, terrain) if interactive else r

@@ -390,7 +390,9 @@ def run_page(external_id: str):
         speed.read_now(sync(), get_current_user_id(), external_id)
     except Exception as exc:
         print(f"Warning: couldn't read run {external_id} now: {exc}")
-    r = runpage.explore(_state["db"], get_current_user_id(), external_id, races=plan.race_bests(s.settings()))
+    settings = s.settings()
+    r = runpage.explore(_state["db"], get_current_user_id(), external_id, races=plan.race_bests(settings),
+                        pace_unit=settings.get("pace_unit", "mi"))
     if not r:
         raise HTTPException(status_code=404, detail="That run isn't in your log.")
     sh = shoe_store()
