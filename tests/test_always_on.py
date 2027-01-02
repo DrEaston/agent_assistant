@@ -117,7 +117,10 @@ class AlwaysOnTests(unittest.TestCase):
 
         options = self.builds.provider_options({"report_id": report_id, "user_id": 1, "automatic": True}, 1)
         agy = next(o for o in options if o["provider"] == "antigravity")
-        self.assertTrue(agy["can_run"], agy["reasons"])
+        self.assertFalse(agy["can_run"], agy["reasons"])
+        self.assertIn("pc_repo", " ".join(agy["reasons"]))
+        # Ordinary repository work is still available when other lanes pause.
+        issues.set_execution_requirements(report_id, [])
         self.assertEqual(self.builds.preferred_provider({"report_id": report_id, "user_id": 1, "automatic": True}, 1), "antigravity")
 
         chat = self.chats.create(f"Report {report_id}")["id"]

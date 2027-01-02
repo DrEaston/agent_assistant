@@ -88,6 +88,13 @@ its own evidence and the independent review rules still apply.
 
 ## 3. Connect the PC slot to Studio and prove isolation (pc_claims)
 
+Until a PC slot is verified, Studio treats Antigravity as a repository-only
+runner. A worker name, reported capabilities and previously saved check-ins
+cannot grant PC, GPU, connector or local repository access. The same restriction
+applies when a worker polls again for a lease after a project changes its home.
+A successful model check alone does not lift it. Replace this restriction only
+with per-slot verification and the checks below.
+
 * Extend the shared runner and `machine_lanes.py` snapshot. Today the snapshot
   counts Codex workers and the Antigravity capability setting is provider-wide.
   Track fresh check-ins by owner, provider, trusted machine and slot. Each new
