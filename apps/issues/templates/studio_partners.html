@@ -5,6 +5,7 @@
 {% block report %}{% endblock %}
 {% block content %}
 {% call ui.page_header(title or "Shared Studio projects") %}
+  <a class="button quiet" href="/academy/shared">Shared classes</a>
   {% if url or selection or preview %}<a class="button" href="{{ home }}">All shared projects</a>{% endif %}
   {% if not owner %}<form method="post" action="/logout"><button>Log out</button></form>{% endif %}
 {% endcall %}

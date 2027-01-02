@@ -147,3 +147,21 @@ def grade(store, uid, campaign_id, evidence_id):
     except ValueError:
         # Another reviewer may have claimed this attempt while the companion was working.
         return
+
+
+def grade_shared(uid, item, answer):
+    """Only the learner's isolated grader receives the reviewed exercise and evidence."""
+    criteria = item["rubric"].splitlines()
+    context = dict(lesson=item["lesson"], challenge=item["assignment"], answer=answer,
+                   criteria=criteria, model_answer=item["model_answer"], target=3)
+    try:
+        result = subscription_turn(uid, INSTRUCTIONS + json.dumps(context, ensure_ascii=False))
+        if not result or not result.get("provider") or not result.get("model"):
+            return None
+        data = json.loads(result["text"])
+        if validate(data, criteria, 3):
+            return (f"academy-auto:{result['provider']}:{result['model']}",
+                    {key: data[key] for key in ("mastery", "reason", "rubric_results", "misconceptions")})
+    except Exception:
+        # Invalid output, unavailable companion or exhausted limits leave the attempt pending.
+        return None
