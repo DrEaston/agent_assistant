@@ -36,20 +36,41 @@ class ModelCheckTests(unittest.TestCase):
             check.install_scratch_hook(workspace, path)
             folder = workspace / ".agents"
             hooks = json.loads((folder / "hooks.json").read_text())["model-check"]
-            for name in ("PreToolUse", "PostInvocation"):
+
+            def invoke(name, number=0, raw=None):
                 event = {"hookEventName": name, "conversationId": "test-1", "modelName": "gemini-test",
-                         "lastUserInput": "private", "transcriptPath": "private"}
+                         "invocationNum": number, "lastUserInput": "private", "transcriptPath": "private"}
                 handler = hooks[name][0]
                 if name == "PreToolUse":
                     handler = handler["hooks"][0]
                 out = subprocess.run(handler["command"], shell=True, cwd=folder, capture_output=True,
+                                     input=raw or json.dumps(event).encode(), timeout=10, check=True)
+                self.assertNotIn(b"private", out.stdout + out.stderr)
+                return json.loads(out.stdout)
+
+            self.assertEqual(invoke("PreToolUse", raw=b"bad input")["decision"], "deny")
+            self.assertFalse(path.exists())
+            for name in ("PreInvocation", "PostInvocation"):
+                self.assertEqual(invoke(name), {})
+            self.assertEqual([json.loads(line) for line in path.read_text().splitlines()],
+                             [[name, "test-1", "gemini-test"] for name in ("PreInvocation", "PostInvocation")])
+            self.assertEqual(invoke("PreInvocation")["terminationBehavior"], "terminate")
+            self.assertEqual(path.read_text().splitlines()[-1], "null")
+            self.assertEqual(invoke("PostInvocation", 1)["terminationBehavior"], "terminate")
+            self.assertEqual(invoke("PreInvocation", raw=b"{")["terminationBehavior"], "terminate")
+
+    def test_invalid_initial_call_cannot_start_the_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "invocations"
+            for number in (1, -1, False, None, "0"):
+                path.unlink(missing_ok=True)
+                event = {"hookEventName": "PreInvocation", "invocationNum": number,
+                         "conversationId": "test-1", "modelName": "gemini-test"}
+                out = subprocess.run([sys.executable, check.__file__, "--record", str(path),
+                                      "--event", "PreInvocation"], capture_output=True,
                                      input=json.dumps(event).encode(), timeout=10, check=True)
-                if name == "PreToolUse":
-                    self.assertEqual(json.loads(out.stdout)["decision"], "deny")
-                    self.assertFalse(path.exists())
-                else:
-                    self.assertEqual(json.loads(out.stdout), {})
-                    self.assertEqual(json.loads(path.read_text()), ["test-1", "gemini-test"])
+                self.assertEqual(json.loads(out.stdout)["terminationBehavior"], "terminate")
+                self.assertIsNone(json.loads(path.read_text()))
 
     def run_check(self, records, *, requested="gemini-test", code=0, **metadata):
         def simulate(cmd, cwd, env, **kwargs):
@@ -79,16 +100,20 @@ class ModelCheckTests(unittest.TestCase):
 
     def test_verified_primary_and_fallback(self):
         for requested in ("gemini-test", "claude-test"):
-            ok, message = self.run_check([["test-1", requested]] * 2, requested=requested)
+            pair = [[kind, "test-1", requested] for kind in ("PreInvocation", "PostInvocation")]
+            ok, message = self.run_check(pair, requested=requested)
             self.assertTrue(ok)
             self.assertIn(f"Observed {requested}", message)
 
     def test_unknown_mixed_failed_or_unrelated_evidence_blocks_verification(self):
-        good = ["test-1", "gemini-test"]
-        other = ["test-1", "claude-test"]
-        for records in ([], [None], [good, None], [good, other], [["other", "gemini-test"]],
-                        [["test-1", "private"]], [other]):
+        before = ["PreInvocation", "test-1", "gemini-test"]
+        after = ["PostInvocation", "test-1", "gemini-test"]
+        other = ["PostInvocation", "test-1", "claude-test"]
+        for records in ([], [None], [before, None], [before, other], [before], [after], [after, after],
+                        [after, before], [before, after, after], [before, after, None],
+                        [before, ["PostInvocation", "other", "gemini-test"]],
+                        [before, ["PostInvocation", "test-1", "private"]], [["PreInvocation", *other[1:]], other]):
             self.assertFalse(self.run_check(records)[0])
         for override in ({"model_id": "claude-test"}, {"code": 1}, {"status": "ERROR"}, {"error": "private"}):
-            self.assertFalse(self.run_check([good], **override)[0])
+            self.assertFalse(self.run_check([before, after], **override)[0])
         self.assertFalse(self.run_check([], model="gemini-test", response='{"model":"gemini-test"}')[0])
