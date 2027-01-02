@@ -166,6 +166,15 @@ class ReflectTests(unittest.TestCase):
         rows = conn.execute("SELECT answer FROM tr_recovery_checkins ORDER BY id").fetchall()
         self.assertEqual([r[0] for r in rows], [TURNS[0], ""])
 
+    def test_retry_table_upgrade(self):
+        self.conn.execute("ALTER TABLE tr_reflect_sends RENAME TO old_receipts")
+        self.conn.execute("CREATE TABLE tr_reflect_sends(token TEXT, submission TEXT, PRIMARY KEY(token, submission))")
+        self.bind()
+        self.turn.return_value = {"text": json.dumps(examples()[0]["expected"])}
+        self.assertTrue(self.send().get("reflection_saved"))
+        self.assertTrue(self.send().get("reflection_saved"))
+        self.turn.assert_called_once()
+
     def test_reused_id_with_different_words_is_rejected(self):
         self.turn.return_value = {"text": json.dumps(examples()[0]["expected"])}
         self.send()

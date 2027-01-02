@@ -48,6 +48,7 @@ def open_note(db, url):
             stamp TEXT, path TEXT, expires REAL)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS tr_reflect_sends (
             token TEXT, submission TEXT, digest TEXT, PRIMARY KEY(token,submission))""")
+        db._ensure_column(conn.cursor(), "tr_reflect_sends", "digest", "TEXT DEFAULT ''")
         conn.execute("DELETE FROM tr_reflect_sends WHERE token IN "
                      "(SELECT token FROM tr_reflect_threads WHERE expires<=?)", (time.time(),))
         conn.execute("DELETE FROM tr_reflect_threads WHERE expires<=?", (time.time(),))
