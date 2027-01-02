@@ -222,13 +222,14 @@ class Backup(TestCase):
         write_json(self.parent / "drive.json", dict(mode="folder", folder=str(folder), enabled=True))
         notice = self.parent / "backup-status" / (self.manifest["run"] + ".json")
         receipt = self.root / "restore-check.json"
-        fstat = os.fstat
-
         def no_count(fd):
-            info = fstat(fd)
+            info = os.fstat(fd)
             return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size, st_nlink=0)
 
-        with patch.object(backup.os, "fstat", side_effect=no_count), \
+        # POSIX temporary directory cleanup needs real descriptor metadata.
+        mounted_os = Mock(wraps=os, fstat=no_count)
+        mounted_os.name = os.name
+        with patch.object(backup, "os", mounted_os), \
                 patch.object(backup, "_volume_excludes_hard_links", return_value=False) as check:
             backup.reconcile(self.parent)
             self.assertEqual(json.loads(notice.read_text()), backup.backup_event(self.manifest, "unsafe"))
@@ -253,7 +254,7 @@ class Backup(TestCase):
         for count, attrs, reason in [(2, 0, "opened multiple links"),
                                      (0, stat.FILE_ATTRIBUTE_REPARSE_POINT, "opened reparse point")]:
             info = SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=count, st_file_attributes=attrs)
-            with patch.object(backup.os, "fstat", return_value=info), \
+            with patch.object(backup, "os", Mock(fstat=Mock(return_value=info))), \
                     patch.object(backup, "_volume_excludes_hard_links") as check, \
                     self.assertRaises(backup.Pause) as stopped:
                 drive.find("copy")
