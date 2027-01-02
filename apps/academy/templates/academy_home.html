@@ -47,6 +47,7 @@
 {% if classes %}
 <section class="stack" aria-labelledby="academy-classes-heading">
   <h2 class="section-title" id="academy-classes-heading">Classes (assignment mockups)</h2>
+  {% if can_share %}<a class="button quiet" href="/academy/shared">Shared classes</a>{% endif %}
   <p class="small muted">Syllabus previews framed as structured assignments. Open any assignment and use the lesson chat to file executable Studio improvement reports.</p>
   <div class="academy-grid">
   {% for course in classes %}

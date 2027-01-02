@@ -1,0 +1,210 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Shared classes{% endblock %}
+{% block dock %}{% if not partner %}{{ super() }}{% endif %}{% endblock %}
+{% block report %}{% endblock %}
+{% block content %}
+{% autoescape true %}
+{% macro editor(unit, data, compare=false) %}
+  <form class="stack" method="post" action="{{ home }}/{{ course.id }}/save">
+    <input type="hidden" name="base" value="{{ course.draft or 0 }}">
+    <input type="hidden" name="unit" value="{{ unit }}">
+    {% for key, limit in fields.items() %}
+      <div>{{ key|replace("_", " ")|capitalize }}
+        {% if key == "rubric" %}<span class="small muted">2–6 checks, one per line, up to 240 characters each</span>{% endif %}
+        {% if compare %}<div class="tiles">
+          {% set latest = unit or history[0].unit %}
+          <label>Latest saved<textarea readonly rows="6">{{ draft[latest][key] if draft.get(latest) else "" }}</textarea></label>
+          <label>Your version
+        {% endif %}
+        <textarea aria-label="{{ key|replace('_', ' ')|capitalize }}" name="{{ key }}" maxlength="{{ limit }}" required rows="{{ 6 if compare else 4 }}">{{ data.get(key, "") }}</textarea>
+        {% if compare %}</label></div>{% endif %}
+      </div>
+    {% endfor %}
+    <div class="row">
+      <button>{{ "Save reconciled version" if compare else "Save draft" }}</button>
+      {% if unit and draft.get(unit) %}<button class="quiet" formnovalidate name="remove" value="1">Remove lesson and assignment</button>{% endif %}
+    </div>
+  </form>
+{% endmacro %}
+{% macro material(data) %}
+  {% for key in fields %}
+    <strong>{{ key|replace("_", " ")|capitalize }}</strong>
+    {% for line in data[key].splitlines() %}<div>{{ line }}</div>{% endfor %}
+  {% endfor %}
+{% endmacro %}
+{% call ui.page_header("Shared classes") %}
+  {% if course %}<a class="button quiet" href="{{ home }}">All shared classes</a>{% endif %}
+  {% if partner %}<a class="button quiet" href="/apps/issues/partners">Shared projects</a>
+  {% else %}<a class="button quiet" href="/academy">Academy</a>{% endif %}
+{% endcall %}
+<main class="wrap stack">
+{% if not course %}
+  <form method="post" action="{{ home }}" class="card stack">
+    <h2>Create a class</h2>
+    <label>Class title<input name="title" maxlength="120" required></label>
+    <p class="muted">Your draft stays private until you give someone access.</p>
+    <div><button>Create draft</button></div>
+  </form>
+  {% for c in catalog %}
+    <a class="card stack" href="{{ home }}/{{ c.id }}"><strong>{{ c.title }}</strong>
+      <span>{% if c.creator == uid %}Creator{% else %}{% for r in rights if c[r] %}{{ r|capitalize }} {% endfor %}{% endif %}</span>
+    </a>
+  {% else %}{{ ui.empty("No shared classes yet.") }}{% endfor %}
+{% else %}
+  {% set url = home ~ "/" ~ course.id %}
+  <h2>{{ course.title }}</h2>
+  {% if conflict %}
+    <section class="card stack" role="alert">
+      <h3>Another draft was saved</h3>
+      <p>{{ history[0].display_name }} saved revision {{ course.draft }}. Compare both versions and edit yours before saving again.</p>
+      {% if not conflict.unit %}<p>Saving adds your lesson as a separate lesson.</p>{% endif %}
+      {% if conflict.remove %}<p>You requested removal. Check the latest lesson first.</p>{% endif %}
+      {% if conflict.unit and not draft.get(conflict.unit) %}<p>This lesson was removed. Saving will restore it.</p>{% endif %}
+      {{ editor(conflict.unit, conflict.submitted, true) }}
+    </section>
+  {% endif %}
+  {% if draft is defined %}
+    <section class="stack">
+      <h3>Draft{% if course.draft %} · Revision {{ course.draft }}{% endif %}</h3>
+      {% for unit, data in draft.items() if data %}
+        <details class="card stack">
+          <summary>Lesson {{ loop.index }} · {{ data.lesson|truncate(64) }}</summary>
+          <p class="small muted">Lesson {{ unit[:8] }}</p>
+          {% if "edit" in course.rights %}{{ editor(unit, data) }}{% else %}{{ material(data) }}{% endif %}
+        </details>
+      {% endfor %}
+      {% if "edit" in course.rights %}
+        <details class="card stack" {% if not course.draft %}open{% endif %}>
+          <summary>Add a lesson and assignment</summary>
+          {{ editor("", {}) }}
+        </details>
+      {% endif %}
+      {% if history %}
+        <details class="card stack">
+          <summary>Revision history</summary>
+          {% for row in history %}
+            <p><strong>{{ row.display_name }}</strong> · Revision {{ row.id }} · {{ row.created }} UTC<br>
+              {{ row.changes }} · Lesson {{ row.unit[:8] }}</p>
+          {% endfor %}
+        </details>
+      {% endif %}
+      {% if candidate %}
+        <article class="card stack">
+          <h3>Review revision {{ course.draft }}</h3>
+          {% if before %}
+            <details class="stack">
+              <summary>Changed or removed lessons in the previous release</summary>
+              {% for unit, data in before.items() %}
+                <h4>Lesson {{ unit[:8] }} · {{ "Changed" if draft.get(unit) else "Removed" }}</h4>
+                {{ material(data) }}
+              {% endfor %}
+            </details>
+          {% endif %}
+          {% if decision %}
+            <p><strong>{{ "Approved" if decision.decision == "approve" else "Changes requested" }}</strong> by {{ decision.display_name }} · {{ decision.created }} UTC</p>
+            <p>{{ decision.reason }}</p>
+          {% else %}<p>Waiting for independent review. Anyone who edited this version since the last release cannot review it.</p>{% endif %}
+          {% if can_review %}
+            <form method="post" action="{{ url }}/review" class="stack">
+              <input type="hidden" name="revision" value="{{ course.draft }}">
+              <label>Review the technical claims, safety, assignments and rubrics. Explain your decision.
+                <textarea name="reason" maxlength="1500" required></textarea>
+              </label>
+              <div class="row">
+                <button name="decision" value="approve">Approve revision {{ course.draft }}</button>
+                <button name="decision" value="reject" class="quiet">Request changes</button>
+              </div>
+            </form>
+          {% endif %}
+          {% if "publish" in course.rights and decision and decision.decision == "approve" %}
+            <form method="post" action="{{ url }}/publish">
+              <input type="hidden" name="revision" value="{{ course.draft }}">
+              <button>Publish revision {{ course.draft }}</button>
+            </form>
+          {% endif %}
+        </article>
+      {% elif course.published and course.draft == course.published %}
+        <p>Revision {{ course.published }} is published.</p>
+      {% endif %}
+    </section>
+  {% endif %}
+  {% if draft is not defined and ("review" in course.rights or "publish" in course.rights) %}
+    <p>No new draft to review or publish.</p>
+  {% endif %}
+  {% if course.owner %}
+    <details class="card stack">
+      <summary>Collaborators ({{ members|length }})</summary>
+      <p>Learn opens published lessons. Edit changes drafts. Review checks the current draft. Publish releases an approved draft.</p>
+      {% for member in members|list + [none] %}
+        <form class="stack" method="post" action="{{ url }}/grant">
+          {% if member %}
+            <strong>{{ member.display_name }} · {{ member.email }}</strong>
+            <input type="hidden" name="email" value="{{ member.email }}">
+            <input type="hidden" name="previous" value="{{ member.id }}">
+          {% else %}
+            <label>Active partner or site owner email<input type="email" name="email" required></label>
+          {% endif %}
+          <div class="row">
+          {% for right in rights %}
+            <label><input type="checkbox" name="rights" value="{{ right }}" {% if member and member[right] %}checked{% endif %}> {{ right|capitalize }}</label>
+          {% endfor %}
+          </div>
+          <div class="row"><button>{{ "Update access" if member else "Give access" }}</button>
+            {% if member %}<button class="quiet" name="revoke" value="1">Revoke access</button>{% endif %}
+          </div>
+        </form>
+      {% endfor %}
+    </details>
+  {% endif %}
+  {% if "learn" in course.rights %}
+    <section class="stack">
+      <h3>Published lessons{% if course.published %} · Revision {{ course.published }}{% endif %}</h3>
+      {% if lessons %}
+        {% for unit, lesson in lessons.items() %}
+          <article class="card stack">
+            <h4>Lesson {{ loop.index }}</h4>
+            {% for line in lesson.lesson.splitlines() %}<div>{{ line }}</div>{% endfor %}
+            <strong>Assignment</strong>
+            {% for line in lesson.assignment.splitlines() %}<div>{{ line }}</div>{% endfor %}
+            <form class="stack" action="{{ url }}/attempt" method="post">
+              <input type="hidden" name="unit" value="{{ unit }}">
+              <input type="hidden" name="revision" value="{{ course.published }}">
+              <label>Your answer<textarea name="answer" maxlength="2400" required></textarea></label>
+              <div><button>Save private attempt</button></div>
+            </form>
+          </article>
+        {% endfor %}
+      {% else %}<p>No lessons published yet.</p>{% endif %}
+    </section>
+    {% if attempts %}
+      <section class="stack" id="attempts">
+        <h3>Your private attempts</h3>
+        {% for a in attempts %}
+          <article class="card stack">
+            <p class="muted">Revision {{ a.revision }} · {{ a.submitted }} UTC</p>
+            <strong>{{ a.assignment }}</strong>
+            <p>{{ a.answer }}</p>
+            {% if a.result %}
+              <h4>Score {{ a.result.mastery }}/4</h4>
+              <p>{{ a.result.reason }}</p>
+              {% for check, result in a.result.rubric_results.items() %}
+                <div><strong>{{ check }}</strong> · {{ result }}</div>
+              {% endfor %}
+              <details><summary>Compare with the reviewed example</summary><p>{{ a.example }}</p></details>
+            {% else %}
+              <p>Pending. Grade now sends this exercise and your answer to your Academy grader. If it’s offline, try again later.</p>
+              <form method="post" action="{{ url }}/grade">
+                <input type="hidden" name="attempt" value="{{ a.id }}">
+                <button>Grade now</button>
+              </form>
+            {% endif %}
+          </article>
+        {% endfor %}
+      </section>
+    {% endif %}
+  {% endif %}
+{% endif %}
+</main>
+{% endautoescape %}
+{% endblock %}
