@@ -8,8 +8,8 @@ from core.invitations import PARTNER
 from database import get_current_user_id
 from .project_access import ProjectWorkspace, initialize
 
-KINDS = {"task": "Backlog task", "draft": "Studio report draft", "comment": "Note or comment",
-         "artifact": "Project document", "review": "Code review note"}
+KINDS = {"task": "Backlog task", "draft": "Studio report draft", "comment": "Comment",
+         "artifact": "Shared note or document", "review": "Code review note"}
 
 SHARING = """
 CREATE TABLE IF NOT EXISTS studio_share_previews (
@@ -104,13 +104,19 @@ class Sharing:
 
         collect("task", """SELECT action FROM recommended_actions WHERE project_id=:project
                            AND status='open' ORDER BY id""")
+        # Older generated entries predate source_build_id. Match their known formats too.
         notes = """SELECT content FROM notes WHERE project_id=:project AND source_build_id IS NULL
                    AND lower(trim(content)) NOT LIKE 'claude:%'
                    AND lower(trim(content)) NOT LIKE 'claude asked:%'
+                   AND lower(trim(content)) NOT LIKE 'from a claude chat,%'
+                   AND lower(trim(content)) NOT LIKE 'research review answers from %'
+                   AND lower(trim(content)) NOT LIKE 'research summary improvement request%'
+                   AND lower(trim(content)) NOT LIKE 'builds can''t run in %'
                    AND lower(content) NOT LIKE '%(lab run %'"""
         if self._table("assistant_repo_activity"):
             notes += " AND NOT EXISTS (SELECT 1 FROM assistant_repo_activity WHERE note_id=notes.id)"
-        collect("comment", notes + " ORDER BY id")
+        # A reviewed project note is editable by both people. Remarks stay author-only.
+        collect("artifact", notes + " ORDER BY id")
         collect("artifact", """SELECT title || char(10) || content_markdown FROM project_artifacts
                                WHERE project_id=:project AND artifact_type IN ('report','document','note')
                                ORDER BY id""")
