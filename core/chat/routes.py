@@ -7,7 +7,9 @@ dropped signal); a message already answered gets the same answer back, one alrea
 """
 
 import re
+import threading
 import time
+import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Body, Header, Request
@@ -1139,7 +1141,54 @@ def runner_claim(provider: str, capabilities: dict = Body(default={}), x_dieter_
         if not isinstance(capabilities, dict):
             return JSONResponse({"error": "Capabilities must be an object."}, status_code=422)
         return {"ok": True, "dry_run": True, "build": None, "slots_setting": builds().codex_slots_wanted()}
-    return builds().runner_work(provider, capabilities)
+    store = builds()
+    result = store.runner_work(provider, capabilities)
+    if provider == "antigravity" and capabilities.get("worker_id") and capabilities.get("model"):
+        _antigravity_sign_in(store, "ready")
+    return result
+
+
+_sign_in_lock = threading.Lock()
+
+
+def _antigravity_sign_in(store, reason):
+    """One owner action per sign-out. Only a successful login check ends the outage."""
+    if reason not in ("sign-in-required", "ready", "quota-low", "usage-unavailable", "model-unavailable"):
+        return
+    from core.notify import routes as notify_routes
+
+    try:
+        notices = notify_routes.store()
+        if not notices:
+            return
+        # This single backup slot belongs to the Studio owner, not every user
+        # with a build. Never take the recipient, URL or command from a worker.
+        owner = store._conn().execute(
+            "SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1").fetchone()
+        if not owner:
+            return
+        user_id = owner["id"]
+        setting = "antigravity_sign_in_notice"
+        with _sign_in_lock:
+            key = store.setting(user_id, setting)
+            if reason == "sign-in-required":
+                if not key:
+                    # Persist before posting so a retry uses the same notification
+                    # even after a restart, a failed push or a dismissal.
+                    key = f"runner-sign-in:antigravity:{uuid.uuid4().hex}"
+                    store.set_setting(user_id, setting, key)
+                if not notices.item(user_id, key):
+                    notices.post(user_id, "studio", key, "Sign in to Antigravity on your PC",
+                                 url="https://antigravity.google/docs/install/?tab=cli",
+                                 body="On the PC running the backup worker, open PowerShell and run agy login. "
+                                      "Finish in your browser. Studio will check again automatically.",
+                                 kind="todo", owner="curtis", push=True, minutes=2)
+            elif key:
+                notices.done(user_id, key)
+                store.set_setting(user_id, setting, "")
+    except Exception as exc:
+        # A notification outage must never lose a claim that already succeeded.
+        _log("Antigravity sign-in reminder", exc)
 
 
 @router.post("/chat/api/runners/antigravity/heartbeat")
@@ -1150,7 +1199,9 @@ def antigravity_heartbeat(body: dict = Body(...), x_dieter_build: str = Header("
     if reason not in ("quota-low", "usage-unavailable", "sign-in-required", "sign-in-unverified",
                       "model-unavailable", "cli-missing", "cli-unavailable"):
         return JSONResponse({"error": "Unknown idle reason."}, status_code=422)
-    builds().antigravity_idle(reason)
+    store = builds()
+    store.antigravity_idle(reason)
+    _antigravity_sign_in(store, reason)
     return {"ok": True}
 
 

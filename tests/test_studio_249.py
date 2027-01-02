@@ -18,6 +18,8 @@ from fastapi.testclient import TestClient
 from core.chat import routes as chat_routes
 from core.chat.builds import Builds
 from core.chat.store import ChatStore
+from core.notify import routes as notify_routes
+from core.notify.store import NotifyStore
 from database import Database, reset_current_user_id, set_current_user_id
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -106,6 +108,57 @@ class Studio249ProbeTests(unittest.TestCase):
             self.builds.runner_work("antigravity", {})
             self.assertTrue(self.builds.antigravity_alive(1))
             self.assertIsNone(self.builds.antigravity_idle_status(1))
+
+    def test_antigravity_sign_in_only_alerts_the_owner_once_until_verified_recovery(self):
+        conn = self.db.connect()
+        conn.executemany("INSERT INTO users(id,email,password_hash,role) VALUES(?,?,?,?)",
+                         [(12, "owner@example.invalid", "-", "admin"), (13, "other@example.invalid", "-", "user")])
+        self.db._commit()
+        notices = NotifyStore(self.db)
+        notices.after_post = mock.Mock()
+        beat = chat_routes.antigravity_heartbeat
+        caps = {"worker_id": "test/antigravity-1", "model": "gemini-test (configured)"}
+        with mock.patch.object(chat_routes, "builds", return_value=self.builds), \
+                mock.patch.object(notify_routes, "store", return_value=notices):
+            self.assertEqual(401, beat({"reason": "sign-in-required"}, "wrong").status_code)
+            for reason in ("sign-in-unverified", "cli-missing", "quota-low", "usage-unavailable"):
+                beat({"reason": reason}, "secret")
+            notices.after_post.assert_not_called()
+            missing = {"reason": "sign-in-required", "user_id": 13, "url": "https://invalid.example"}
+            beat(missing, "secret")
+            first, = notices.posted(12)
+            self.assertEqual(notices.posted(13), [])
+            self.assertEqual(first["url"], "https://antigravity.google/docs/install/?tab=cli")
+            self.assertIn("agy login", first["body"])
+            self.assertEqual(first["kind"], "todo")
+            # A restart, a dry run and uncertain readings cannot clear or duplicate it.
+            self.builds = Builds(self.db, self.chats, dispatch=lambda *a: None, pr_state=lambda work: "open")
+            with mock.patch.object(chat_routes, "builds", return_value=self.builds):
+                chat_routes.runner_claim("antigravity", caps, "secret", "1")
+                for reason in ("cli-unavailable", "sign-in-unverified", "cli-missing", "sign-in-required"):
+                    beat({"reason": reason}, "secret")
+                self.assertEqual([i["id"] for i in notices.posted(12)], [first["id"]])
+                notices.dismiss(12, first["id"])
+                beat(missing, "secret")
+                notices.after_post.assert_called_once()
+                self.assertFalse(notices.posted(12))
+                # Low quota is still a positive sign-in check. The next outage is new.
+                beat({"reason": "quota-low"}, "secret")
+                beat(missing, "secret")
+                self.assertEqual(notices.after_post.call_count, 2)
+                self.assertNotEqual(notices.posted(12)[0]["id"], first["id"])
+                chat_routes.runner_claim("antigravity", caps, "secret", "")
+                self.assertFalse(notices.posted(12))
+
+    def test_antigravity_notice_failure_does_not_lose_a_successful_claim(self):
+        with mock.patch.object(chat_routes, "builds", return_value=self.builds), \
+                mock.patch.object(self.builds, "runner_work", return_value={"build": 123}) as claim, \
+                mock.patch.object(notify_routes, "store", side_effect=RuntimeError), \
+                mock.patch.object(chat_routes, "_log") as log:
+            caps = {"worker_id": "test/antigravity-1", "model": "gemini-test (configured)"}
+            self.assertEqual(chat_routes.runner_claim("antigravity", caps, "secret", ""), {"build": 123})
+            claim.assert_called_once()
+            log.assert_called_once()
 
     def test_studio_249_runner_probe_answers_without_recording_or_handing_out_a_build(self):
         self.builds.set_codex_slots(1, 2)

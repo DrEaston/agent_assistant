@@ -55,6 +55,17 @@ credits, change account settings or fall back to a billable service.
 * Test quota boundaries, partial windows, resets, inherited billing options,
   sign-in deduplication, unknown model, fallback and reviewer exclusions.
 
+### Sign-in reminders
+
+The running worker reports a confirmed missing login through its authenticated
+idle heartbeat. Studio sends the owner one **For you** item with the Google
+instructions and `agy login`. Dismissal, restarts and uncertain checks leave
+the same reminder suppressed. A successful login check clears it, even when
+quota or model availability still keeps the worker idle. Only a new sign-out
+can trigger another push. Installer probes, dry runs and the standalone model
+check never send reminders. Test this with simulated heartbeats in
+`tests/test_studio_249.py` to avoid signing out of a real account.
+
 ### Checking model evidence before enabling a PC slot
 
 Run `python scripts/antigravity_model_check.py --one-turn` once as the signed-in
