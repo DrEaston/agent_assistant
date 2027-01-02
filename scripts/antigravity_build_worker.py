@@ -179,8 +179,8 @@ def parse_usage(raw_text, *, started=None):
     """Only structured, complete remaining fractions can authorize a claim."""
     now = time.time()
     try:
-        data = json.loads(raw_text)
-        if not isinstance(data, dict) or data.get("status") != "SUCCESS":
+        data = parse_agy_json(raw_text)
+        if data.get("status") != "SUCCESS":
             return None
         command = data["command"]
         if command["name"] != "usage":
@@ -449,10 +449,16 @@ def agy_command(prompt, model, minutes):
 
 
 def parse_agy_json(stdout_text):
-    """Never interpret prose, model output or an embedded JSON line as CLI metadata."""
+    """Require one CLI object with unambiguous fields, including nested quota buckets."""
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("Repeated CLI field")
+        return fields
+
     try:
-        result = json.loads(stdout_text)
-    except (TypeError, ValueError):
+        result = json.loads(stdout_text, object_pairs_hook=unique_fields)
+    except (TypeError, ValueError, RecursionError):
         return {}
     return result if isinstance(result, dict) else {}
 

@@ -62,13 +62,18 @@ class ModelCheckTests(unittest.TestCase):
     def test_invalid_initial_call_cannot_start_the_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "invocations"
-            for number in (1, -1, False, None, "0"):
+            def event(number):
+                return json.dumps({"hookEventName": "PreInvocation", "invocationNum": number,
+                                   "conversationId": "test-1", "modelName": "gemini-test"})
+
+            invalid = [event(number) for number in (1, -1, False, None, "0")]
+            for field in ('"invocationNum":1', '"modelName":"claude-test"', '"conversationId":"other"'):
+                invalid.append('{' + field + ',' + event(0)[1:])
+            for raw in invalid:
                 path.unlink(missing_ok=True)
-                event = {"hookEventName": "PreInvocation", "invocationNum": number,
-                         "conversationId": "test-1", "modelName": "gemini-test"}
-                out = subprocess.run([sys.executable, check.__file__, "--record", str(path),
+                out = subprocess.run([sys.executable, "-I", check.__file__, "--record", str(path),
                                       "--event", "PreInvocation"], capture_output=True,
-                                     input=json.dumps(event).encode(), timeout=10, check=True)
+                                     input=raw.encode(), timeout=10, check=True)
                 self.assertEqual(json.loads(out.stdout)["terminationBehavior"], "terminate")
                 self.assertIsNone(json.loads(path.read_text()))
 
@@ -104,6 +109,12 @@ class ModelCheckTests(unittest.TestCase):
             ok, message = self.run_check(pair, requested=requested)
             self.assertTrue(ok)
             self.assertIn(f"Observed {requested}", message)
+
+    def test_one_pair_cannot_override_a_conflicting_cli_turn_count(self):
+        pair = [[kind, "test-1", "gemini-test"] for kind in ("PreInvocation", "PostInvocation")]
+        self.assertTrue(self.run_check(pair, num_turns=1)[0])
+        for count in (0, 2, True, "1", None):
+            self.assertFalse(self.run_check(pair, num_turns=count)[0])
 
     def test_unknown_mixed_failed_or_unrelated_evidence_blocks_verification(self):
         before = ["PreInvocation", "test-1", "gemini-test"]

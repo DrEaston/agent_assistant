@@ -118,6 +118,21 @@ class AntigravityWorkerTests(unittest.TestCase):
             self.assertIsNone(worker.parse_usage(json.dumps(data)))
             self.assertEqual(worker.select_model(self.usage(.8), self.models)[1], "gemini")
 
+    def test_ambiguous_cli_output_cannot_authorize_a_claim_or_identify_a_builder(self):
+        for raw in (
+            SAMPLE_USAGE_JSON.replace('"remaining_fraction": 0.32',
+                                      '"remaining_fraction": 0.01, "remaining_fraction": 0.99'),
+            SAMPLE_USAGE_JSON.replace('"status":', '"status": "ERROR", "status":'),
+        ):
+            runner = mock.Mock(side_effect=[Done(), Done(out="\n".join(self.models)), Done(out=raw)])
+            self.assertEqual(worker.preflight(runner), (None, "usage-unavailable"))
+        for raw in (
+            '{"model":"claude-test","model":"gemini-test"}',
+            r'{"model_id":"claude-test","model\u005fid":"gemini-test"}',
+            '{"status":"ERROR","status":"SUCCESS","model":"gemini-test"}',
+        ):
+            self.assertEqual(worker.parse_agy_json(raw), {})
+
     def test_probes_use_private_session_and_only_available_models(self):
         overrides = {"DIETER_AGY_USE_G1_CREDITS": "yes", "GOOGLE_GEMINI_BASE_URL": "test",
                      "GOOGLE_APPLICATION_CREDENTIALS": "test", "GEMINI_API_KEY": "test",
