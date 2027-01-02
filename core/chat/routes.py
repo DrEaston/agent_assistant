@@ -16,7 +16,7 @@ from fastapi import APIRouter, Body, Header, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core import ask_labels, ui
-from database import get_current_user_id
+from database import Database, get_current_user_id
 
 from . import builds as chat_builds
 from .store import ChatStore, NotFound
@@ -699,6 +699,7 @@ def _research_exchange(identity, body):
 
 
 _lab = {}
+_lab_store_lock = threading.Lock()
 _lab_versions = {}
 
 
@@ -740,21 +741,31 @@ def lab_notebooks():
 
 
 def lab_store():
+    from functools import partial
     from apps.issues.lab_fixes import LabFixes
     from .lab_store import LabStore
+
     db = _setup["db"]
-    if _lab.get("db") is not db:
-        from functools import partial
-        _lab.update(
-            db=db,
-            store=LabStore(
-                db,
-                note_callback=partial(_lab_note, db),
-                notebook_callback=partial(_lab_notebook, db),
-                fixes=LabFixes(db),
-            ),
-        )
-    return _lab["store"]
+    with _lab_store_lock:
+        if _lab.get("db") is not db:
+            # Studio's repair clock and other readers use the app connection without
+            # taking its write lock. Give Lab and its callbacks one private connection
+            # to the same file. A second in-memory connection would be an empty DB.
+            lab_db = db
+            if isinstance(db, Database) and db.db_path and db.db_path != ":memory:":
+                lab_db = Database(db.db_path)
+                # The app connection's total_changes won't include Lab writes.
+                lab_db.after_commit = db._notify_commit
+            _lab.update(
+                db=db,
+                store=LabStore(
+                    lab_db,
+                    note_callback=partial(_lab_note, lab_db),
+                    notebook_callback=partial(_lab_notebook, lab_db),
+                    fixes=LabFixes(lab_db),
+                ),
+            )
+        return _lab["store"]
 
 
 def lab_view(owner, *, monitor_only=False):
