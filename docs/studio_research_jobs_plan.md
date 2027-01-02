@@ -499,7 +499,29 @@ Only a fresh authority check can then reopen admission.
 
 An interrupted or deferred edit can leave a durable block. Never clear it
 on a timer or replay the mutation automatically. Withdrawal remains available.
-This assumes one current Studio database and intact shared storage. Ordinary
-Studio writers bypass this adapter. They still need coordination before
-rollout, along with recovery of interrupted edits, handling retired jobs
-and protection against restored records.
+This assumes one current Studio database and intact shared storage.
+
+### Ordinary prerequisite edits in the simulation
+
+`install_simulation` connects the simulation's Studio store to the same
+status writer. For several jobs sharing a store, call
+`authority.bind_status_writer(*peers)` with the other trusted authorities.
+An ordinary status edit uses the matching jobs, verifies membership again
+under the reservation and keeps the usual Studio note and deferral behavior.
+Other apps can use that store's existing `set_status` method.
+
+Once a decision leaves pending, SQLite rejects direct status updates to its
+prerequisites, including legacy writers and edits that raced approval. The
+coordinated writer presents the reservation token after closing admission.
+One SQLite statement checks the token, updates the report and removes the
+temporary permission. A reservation left behind by a crash cannot by itself
+allow another ordinary status write. The database also rejects removal or
+reassignment of a protected prerequisite and changes to the approved list,
+including duplicate merges that would rewrite it. A caller handling a
+rejected SQL statement must roll back its transaction.
+
+These guards are installed only in the disposable simulation database.
+They assume trusted server code and do not protect against a restored
+database or bucket. Revoked decisions remain protected until safe retirement
+is implemented. Interrupted edits, retired jobs, other approval and owner
+changes, recovery, results and GPU coverage still need work before rollout.

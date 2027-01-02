@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import sqlite3
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -24,7 +25,7 @@ from apps.issues.research_jobs import (
     Artifact, Checkout, Directive, Journal, LocalGPU, ProcessEvidence, Sample, STAGES,
 )
 from apps.issues.research_sequence import SharedSequence, initial_record
-from apps.issues.store import StudioStore
+from apps.issues.store import Invalid, StudioStore
 from core.chat import routes
 from database import Database, reset_current_user_id, set_current_user_id
 
@@ -753,12 +754,15 @@ class ResearchClearance(unittest.TestCase):
 
     def test_other_approvals_and_deleted_dependencies_still_block_research(self):
         self.owner_fixture()
-        self.authority.answer(self.request, self.question, APPROVE)
-        self.assertIn("research_accepted", self.send(self.new_check()))
         self.studio.delete(self.dependency)
         self.assertNotIn("research_accepted", self.send(self.new_check()))
+        with self.assertRaises(ValueError):
+            self.authority.answer(self.request, self.question, APPROVE)
         self.studio.restore(self.dependency)
+        self.authority.answer(self.request, self.question, APPROVE)
         self.assertIn("research_accepted", self.send(self.new_check()))
+        with patch.object(self.authority, "_dependency", return_value=None):
+            self.assertNotIn("research_accepted", self.send(self.new_check()))
         gate = self.studio.require_approvals(self.spec.report, ["looks"])[0]
         self.studio.answer(gate["question_id"], "No, keep the current appearance")
         self.assertNotIn("research_accepted", self.send(self.new_check()))
@@ -786,15 +790,15 @@ class ResearchClearance(unittest.TestCase):
             self.assertIsNone(changed.lookup(1, changed.spec.device, 7, "prepare"))
         token = "a" * 48
         self.assertIn("research_registered", self.send(self.registration(token)))
-        self.studio.set_status(self.dependency, "open")
+        self.authority.set_prerequisite_status(self.dependency, "open")
         self.assertNotIn("research_accepted", self.send(self.new_check(token)))
         restarted.sync()
-        self.studio.set_status(self.dependency, "done")
+        with patch.object(self.authority, "sync"):  # Stopped after save, before resynchronization.
+            self.authority.set_prerequisite_status(self.dependency, "done")
         self.assertNotIn("research_accepted", self.send(self.new_check(token)))
-        self.studio.set_order(self.spec.report, after=[])
-        restarted.sync()
+        with patch.object(restarted, "_report", return_value=dict(restarted._report(), after_json="[]")):
+            restarted.sync()
         self.assertNotIn("research_accepted", self.send(self.new_check(token)))
-        self.studio.set_order(self.spec.report, after=[self.dependency])
         restarted.sync()
         self.db.connect().execute("UPDATE projects SET user_id = NULL")
         self.db._commit()
@@ -806,20 +810,20 @@ class ResearchClearance(unittest.TestCase):
         self.authority.answer(self.request, self.question, APPROVE)
         token = "a" * 48
         self.assertIn("research_registered", self.send(self.registration(token)))
-        original = self.studio.set_status
+        original = self.studio._save_status
 
-        def change(number, status):
+        def change(number, status, *args, **kwargs):
             other = StudioAuthority(StudioStore(self.db), self.bucket, self.spec)
             with self.assertRaises(ValueError):
                 other.sync()
             with self.assertRaises(ValueError):
                 other.set_prerequisite_status(number, "done")
             self.assertNotIn("research_accepted", self.send(self.new_check(token)))
-            return original(number, status)
+            return original(number, status, *args, **kwargs)
 
         def reopen():
             self.bucket.before_write = None
-            with patch.object(self.studio, "set_status", change):
+            with patch.object(self.studio, "_save_status", change):
                 self.authority.set_prerequisite_status(self.dependency, "open")
 
         self.bucket.before_write = reopen
@@ -854,18 +858,18 @@ class ResearchClearance(unittest.TestCase):
         for peers in ((), (self.authority,), (late,)):
             with self.assertRaisesRegex(ValueError, "Incomplete"):
                 self.authority.set_prerequisite_status(self.dependency, "open", peers=peers)
-        original = self.studio.set_status
+        original = self.studio._save_status
 
-        def change(number, status):
+        def change(number, status, *args, **kwargs):
             with self.assertRaisesRegex(ValueError, "being edited"):
                 late.ask()
             for job in (self.authority, peer):
                 self.assertFalse(job.sequence.authority_snapshot(job.spec)[2])
                 with self.assertRaises(ValueError):
                     job.sync()
-            return original(number, status)
+            return original(number, status, *args, **kwargs)
 
-        with patch.object(self.studio, "set_status", change):
+        with patch.object(self.studio, "_save_status", change):
             peer.set_prerequisite_status(self.dependency, "open", peers=[self.authority])
         for job in (self.authority, peer):
             self.assertFalse(job.sequence.authority_snapshot(job.spec)[2])
@@ -873,6 +877,120 @@ class ResearchClearance(unittest.TestCase):
         for job in (self.authority, peer):
             self.assertTrue(job.sequence.authority_snapshot(job.spec)[2])
         self.assertTrue(late.ask())
+
+    def test_ordinary_status_edit_fences_shared_jobs_and_preserves_history(self):
+        peer, _ = self.shared_jobs()
+        self.authority.bind_status_writer()
+        with self.assertRaisesRegex(Invalid, "could not confirm"):
+            self.studio.set_status(self.dependency, "open")
+        self.authority.bind_status_writer(peer)
+        args = (peer.spec.owner, peer.spec.device, peer.spec.build)
+        self.assertTrue(peer.sequence.admit(*args, lambda _: True, register="b" * 64))
+
+        def reopen(_):
+            saved = self.studio.set_status(self.dependency, "open", "Check again", internal_transition=True)
+            self.assertFalse(saved["status_unchanged"])
+            return True
+
+        with self.assertRaises(FileExistsError):
+            peer.sequence.admit(*args, reopen)
+        for job in (self.authority, peer):
+            self.assertFalse(job.sequence.authority_snapshot(job.spec)[2])
+        history = self.db.connect().execute(
+            "SELECT audit_action_history_json FROM app_feedback_reports WHERE id = ?", (self.dependency,)
+        ).fetchone()[0]
+        self.assertEqual([a["summary"] for a in json.loads(history)].count("Check again"), 1)
+        self.studio.set_status(self.dependency, "watching")
+        self.assertTrue(peer.sequence.admit(*args, lambda _: True))
+        with self.assertRaises(ValueError):
+            self.studio.set_status(self.dependency, "open")
+        self.assertEqual(self.authority._dependency(self.dependency)["status"], "watching")
+
+    def test_other_connections_cannot_bypass_protected_prerequisites(self):
+        self.owner_fixture()
+        self.authority.answer(self.request, self.question, APPROVE)
+        other = Database(self.db.db_path)
+        conn = other.connect()
+        self.addCleanup(conn.close)
+        studio = StudioStore(other)
+        target = other.add_app_feedback_report("Fixture", "Studio", "", "", "", "", "test", self.spec.project)
+        self.authority.set_prerequisite_status(self.dependency, "open")
+        for change in (
+            lambda: studio.set_status(self.dependency, "done", internal_transition=True),
+            lambda: other.update_app_feedback_report_status(self.dependency, "done"),
+            lambda: other.delete_app_feedback_report(self.dependency),
+            lambda: studio.delete(self.dependency),
+            lambda: studio.merge_duplicate(self.dependency, target, "Change dependency"),
+            lambda: studio.set_order(self.spec.report, after=[]),
+            lambda: conn.execute("UPDATE studio_report_order SET after_json = '[]' WHERE report_id = ?",
+                                 (self.spec.report,)),
+            lambda: conn.execute("DELETE FROM studio_report_order WHERE report_id = ?", (self.spec.report,)),
+            lambda: conn.execute("UPDATE app_feedback_reports SET user_id = NULL WHERE id = ?", (self.dependency,)),
+            lambda: conn.execute("INSERT OR REPLACE INTO app_feedback_reports (id, title, raw_feedback) "
+                                 "VALUES (?, 'Replacement', '')", (self.dependency,)),
+            lambda: conn.execute("DELETE FROM app_feedback_reports WHERE id = ?", (self.dependency,)),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(sqlite3.IntegrityError, "Protected"):
+                with conn:
+                    change()
+        self.assertEqual(self.authority._dependency(self.dependency)["status"], "open")
+        self.assertEqual(json.loads(self.authority._report()["after_json"]), [self.dependency])
+        self.assertFalse(studio.deleted_info(self.dependency))
+        studio.set_status(target, "done")
+        studio.delete(target)
+        self.assertTrue(studio.deleted_info(target))
+        studio.set_order(self.spec.report, priority="high")
+
+    def test_reservation_and_lost_save_do_not_allow_an_ordinary_write(self):
+        self.owner_fixture()
+        self.authority.answer(self.request, self.question, APPROVE)
+        self.authority.bind_status_writer()
+        other = StudioStore(self.db)
+        original = self.studio._save_status
+
+        def deny_bypass():
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "Protected"):
+                with self.db.connect():
+                    other.set_status(self.dependency, "watching")
+
+        def lose_reply(*args, **kwargs):
+            if "research_token" not in kwargs:
+                return original(*args, **kwargs)
+            deny_bypass()
+            original(*args, **kwargs)
+            deny_bypass()
+            raise TimeoutError
+
+        self.bucket.before_write = deny_bypass
+        with patch.object(self.studio, "_save_status", lose_reply), self.assertRaisesRegex(Invalid, "could not confirm"):
+            self.studio.set_status(self.dependency, "open")
+        self.bucket.before_write = None
+        deny_bypass()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "Stale"):
+            with self.db.connect():
+                other._save_status(self.dependency, "done", "", False, research_token="wrong")
+        self.assertFalse(self.db.connect().execute("SELECT 1 FROM studio_research_writes").fetchone())
+        self.assertEqual(self.authority._dependency(self.dependency)["status"], "open")
+        self.assertNotIn("research_accepted", self.send(self.new_check()))
+
+    def test_approval_between_ordinary_lookup_and_update_blocks_the_stale_writer(self):
+        self.owner_fixture()
+        self.authority.bind_status_writer()
+        route = self.studio.research_status_writer
+
+        def approve_during_write(number, *args):
+            result = route(number, *args)
+            if number == self.dependency:
+                self.assertIsNone(result)
+                self.authority.answer(self.request, self.question, APPROVE)
+            return result
+
+        with patch.object(self.studio, "research_status_writer", approve_during_write):
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "Protected"):
+                with self.db.connect():
+                    self.studio.set_status(self.dependency, "open")
+        self.assertEqual(self.authority._dependency(self.dependency)["status"], "done")
+        self.assertIn("research_accepted", self.send(self.new_check()))
 
     def test_shared_edit_conflict_before_save_releases_first_job(self):
         peer, _ = self.shared_jobs()
@@ -903,13 +1021,13 @@ class ResearchClearance(unittest.TestCase):
 
     def test_shared_edit_lost_reply_holds_every_job_and_membership(self):
         peer, late = self.shared_jobs()
-        original = self.studio.set_status
+        original = self.studio._save_status
 
-        def lose_reply(number, status):
-            original(number, status)
+        def lose_reply(number, status, *args, **kwargs):
+            original(number, status, *args, **kwargs)
             raise TimeoutError
 
-        with patch.object(self.studio, "set_status", lose_reply), self.assertRaises(TimeoutError):
+        with patch.object(self.studio, "_save_status", lose_reply), self.assertRaises(TimeoutError):
             self.authority.set_prerequisite_status(self.dependency, "done", peers=[peer])
         for job in (self.authority, peer):
             restarted = StudioAuthority(StudioStore(self.db), self.bucket, job.spec)
@@ -923,7 +1041,7 @@ class ResearchClearance(unittest.TestCase):
     def test_deferred_prerequisite_change_cannot_reopen_admission(self):
         self.owner_fixture()
         self.authority.answer(self.request, self.question, APPROVE)
-        with patch.object(self.studio, "set_status", return_value={"status_unchanged": True}):
+        with patch.object(self.studio, "_save_status", return_value={"status_unchanged": True}):
             with self.assertRaisesRegex(ValueError, "Unconfirmed"):
                 self.authority.set_prerequisite_status(self.dependency, "open")
         self.assertNotIn("research_accepted", self.send(self.new_check()))
@@ -933,7 +1051,7 @@ class ResearchClearance(unittest.TestCase):
         self.authority.answer(self.request, self.question, APPROVE)
         with self.assertRaises(ValueError):
             self.authority.set_prerequisite_status(self.spec.report, "done")
-        with patch.object(self.studio, "set_status", side_effect=TimeoutError):
+        with patch.object(self.studio, "_save_status", side_effect=TimeoutError):
             with self.assertRaises(TimeoutError):
                 self.authority.set_prerequisite_status(self.dependency, "open")
         other = StudioAuthority(StudioStore(self.db), self.bucket, self.spec)
@@ -997,9 +1115,10 @@ class ResearchClearance(unittest.TestCase):
             self.pin.side_effect = ["paired", None]
             self.assertNotIn("research_recorded", self.send(self.check))
             self.pin.side_effect = None
-            self.studio.set_status(self.dependency, "open")
-            self.assertNotIn("research_recorded", self.send(self.check))
-            self.studio.set_status(self.dependency, "done")
+            with self.assertRaises(ValueError):
+                self.studio.set_status(self.dependency, "open")
+            with patch.object(self.authority, "_dependency", return_value={"status": "open"}):
+                self.assertNotIn("research_recorded", self.send(self.check))
             self.bucket.lose_reply = True
             self.poll()
             self.assertFalse(self.check.acknowledged)
