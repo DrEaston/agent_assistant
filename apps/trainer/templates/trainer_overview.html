@@ -4,7 +4,9 @@
 {% block title %}Trainer{% endblock %}
 {% block content %}
 {% set t = view.totals %}
-{% call ui.page_header("Trainer", crumbs=(("Deeter", "/"),), tabs=tabs, current=current, sub=view.label) %}{% endcall %}
+{% call ui.page_header("Trainer", crumbs=(("Deeter", "/"),), tabs=tabs, current=current, sub=view.label) %}
+  <a class="button quiet" href="/apps/trainer/plan">Current block</a>
+{% endcall %}
 <main class="wrap">
   <nav class="seg overview-switch" aria-label="Show">
     <a href="/apps/trainer"{% if show == "run" %} aria-current="page"{% endif %}>Run</a>

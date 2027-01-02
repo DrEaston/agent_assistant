@@ -13,7 +13,9 @@ Everything is per signed-in user and everything is editable: the draft week is a
 
 import json
 import secrets
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta
+from statistics import median, quantiles
 
 from database import get_current_user_id
 from . import clock
@@ -85,6 +87,10 @@ def race_bests(settings):
     return out
 
 SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS tr_blocks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, block_json TEXT NOT NULL,
+        accepted_at TEXT DEFAULT CURRENT_TIMESTAMP, archived_at TEXT)""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS tr_active_block ON tr_blocks(user_id) WHERE archived_at IS NULL",
     """CREATE TABLE IF NOT EXISTS tr_settings (
         user_id INTEGER PRIMARY KEY, settings_json TEXT DEFAULT '{}', calendar_token TEXT DEFAULT '',
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP)""",
@@ -147,22 +153,100 @@ def _clock(value, default=""):
         return default
 
 
+def run_shape(rows, start):
+    """Summarize the last 13 completed weeks of permitted local runs, one outing at a time."""
+    from . import sessions
+    by_day = defaultdict(list)
+    for row in rows:
+        if not str(row["workout_category"] or row["activity_type"]).lower().startswith("run"):
+            continue
+        when = datetime.fromisoformat(row["activity_day"][:19])
+        if not start - timedelta(weeks=13) <= when.date() < start or not row["distance_meters"]:
+            continue
+        seconds = row["elapsed_time_seconds"] or row["moving_time_seconds"] or 0
+        by_day[when.date()].append(dict(start=when, end=when + timedelta(seconds=seconds),
+                                        title=row["title"] or "", category=(row["workout_category"] or "").lower(),
+                                        miles=row["distance_meters"] / METERS_PER_MILE))
+    counts, lengths = defaultdict(int), defaultdict(list)
+    for day, runs in by_day.items():
+        monday = week_start(day)
+        counts[monday] += 1
+        for outing in sessions.group(sorted(runs, key=lambda r: r["start"])):
+            if not sessions.is_race(outing):
+                lengths[monday].append(sum(r["miles"] for r in outing))
+    easy, longest = [], []
+    for distances in lengths.values():
+        if len(distances) >= 2:
+            easy.extend(sorted(distances)[:-1])
+            longest.append(max(distances))
+    floor = quantiles(easy, n=4, method="inclusive")[0] if len(easy) >= 3 else 0
+    return {"typical_run_days": max(3, min(6, round(median(counts.values())))) if counts else None,
+            "typical_easy_miles": round(median(easy), 1) if easy else None,
+            "min_run_miles": max(2, min(6, round(floor * 2) / 2)) if floor else None,
+            "typical_long_miles": round(median(longest), 1) if longest else None}
+
+
+def usual_days(settings, count):
+    """Keep the athlete's key days, spacing the other runs across the week."""
+    choices = [d for d in DAYS if d != settings.get("rest_day")]
+    selected = {settings["workout_day"], settings["long_day"]} & set(choices)
+    while len(selected) < min(count or 7, len(choices)):
+        def spacing(day):
+            gaps = [abs(DAYS.index(day) - DAYS.index(other)) for other in selected]
+            return sorted(min(gap, 7 - gap) for gap in gaps)
+        selected.add(max((d for d in choices if d not in selected), key=spacing))
+    return [d for d in DAYS if d in selected]
+
+
 def draft_week(settings, start):
     """A starting week from his usual pattern: [{day, slot, kind, title, miles, details, strides}].
 
-    Runs: the hard workout on its day (about 8 mi with warm-up and cool-down), a long run of about a quarter of the
-    week, easy runs on the other days sharing what's left (rounded to half miles), strides on the first easy runs.
+    With enough history, reserve a familiar long run, then spread the balance over as many
+    available days as can fit a normal outing. Sparse histories keep the usual weekly split.
     Weights and Pilates go on easy days, spread out, never on the hard-workout day.
     """
     s = dict(DEFAULTS, **(settings or {}))
     miles = float(s["miles"])
     workout_day, long_day = s["workout_day"], s["long_day"]
-    rest = s.get("rest_day") or ""
-    easy_days = [d for d in DAYS if d not in (workout_day, long_day, rest)]
+    available = s.get("available_days") or usual_days(s, s.get("typical_run_days"))
+    if long_day not in available:
+        long_day = next(d for d in reversed(available) if d != workout_day)
+    if workout_day not in available:
+        workout_day = next(d for d in available if d != long_day)
+    easy_days = [d for d in available if d not in (workout_day, long_day)]
     workout_miles = min(8.0, round(miles * 0.2 * 2) / 2)
     long_miles = round(miles * 0.25 * 2) / 2
+    floor = s.get("min_run_miles") or 0
+    extra = 0
+    if floor:
+        cap = s.get("daily_cap", 100)
+        long_cap = s.get("long_cap", 100)
+        habit = round(s.get("typical_long_miles") or long_miles, 1)
+        long_miles = min(long_cap, max(floor, long_miles, min(habit, round(.38 * miles, 1))))
+        workout_miles = min(cap, max(floor, workout_miles))
+        if miles < floor or long_cap < floor:
+            long_day, long_miles = None, 0
+        if cap < floor or round(miles - long_miles, 1) < floor:
+            workout_day, workout_miles = None, 0
+        elif long_day:
+            # A slightly shorter long run can make room for a whole extra day within the time caps.
+            needed = int(round(miles - long_miles, 1) // cap) + 1
+            if (needed <= len(easy_days) + 1 and miles - needed * floor >= max(floor, .3 * miles)):
+                long_miles = min(long_miles, round(miles - needed * floor, 1))
+        # Prefer a rest day over splitting the remaining distance into short fragments.
+        while easy_days and (cap < floor or round(miles - long_miles, 1) < floor * (1 + len(easy_days))):
+            preferred = usual_days(s, len(easy_days) + 1)
+            easy_days.remove(next((d for d in easy_days if d not in preferred), easy_days[-1]))
+        if workout_day:
+            remaining = round(miles - long_miles, 1)
+            lower = round(remaining - cap * len(easy_days), 1)
+            upper = round(remaining - floor * len(easy_days), 1)
+            workout_miles = min(cap, max(lower, min(workout_miles, upper)))
     easy_total = max(0.0, miles - workout_miles - long_miles)
     each = round((easy_total / len(easy_days)) * 2) / 2 if easy_days else 0
+    if floor and easy_days:
+        tenths, extra = divmod(round(10 * min(easy_total, cap * len(easy_days))), len(easy_days))
+        each = tenths / 10
     out = []
     for code in DAYS:
         day = _day_of(start, code).isoformat()
@@ -172,14 +256,15 @@ def draft_week(settings, start):
         elif code == long_day:
             out.append({"day": day, "slot": s["run_time"], "kind": "long", "title": "Long run", "miles": long_miles,
                         "details": "Easy effort. Fuel and drink on the way if it's over 75 minutes.", "strides": 0})
-        elif code == rest:
+        elif code not in easy_days:
             out.append({"day": day, "slot": "", "kind": "rest", "title": "Rest", "miles": 0, "details": "",
                         "strides": 0})
         else:
-            out.append({"day": day, "slot": s["run_time"], "kind": "easy", "title": "Easy run", "miles": each,
+            distance = round(each + (0.1 if code in easy_days[:extra] else 0), 1)
+            out.append({"day": day, "slot": s["run_time"], "kind": "easy", "title": "Easy run", "miles": distance,
                         "details": "", "strides": 0})
     # Strides on the first easy runs, not the day before the hard workout.
-    before_workout = DAYS[(DAYS.index(workout_day) - 1) % 7]
+    before_workout = DAYS[(DAYS.index(workout_day) - 1) % 7] if workout_day else None
     stride_days = [d for d in easy_days if d != before_workout][: int(s["strides"])]
     for session in out:
         code = DAYS[date.fromisoformat(session["day"]).weekday()]
@@ -200,6 +285,7 @@ def draft_week(settings, start):
 class PlanStore:
     def __init__(self, db):
         self.db, self._ready = db, False
+        self._saving_block = False
 
     def _conn(self):
         conn = self.db.connect()
@@ -217,7 +303,98 @@ class PlanStore:
         return user
 
     def _commit(self):
-        self.db._commit()
+        if not self._saving_block:
+            self.db._commit()
+
+    def active_block(self):
+        row = self._conn().execute("SELECT block_json FROM tr_blocks WHERE user_id=? AND archived_at IS NULL",
+                                   (self._user(),)).fetchone()
+        return json.loads(row["block_json"]) if row else None
+
+    def save_block(self, draft, weeks, replace):
+        """Commit the accepted calendar and its matching overview together."""
+        user, today = self._user(), clock.today().isoformat()
+        with self.db._write_lock:
+            conn = self._conn()
+            previous = self.active_block()
+            self._saving_block = True
+            try:
+                if replace and previous:
+                    # Only remove trailing sessions created by the old block, never independent additions.
+                    last = max(w["start"] for w in weeks)
+                    conn.executemany("DELETE FROM tr_sessions WHERE user_id=? AND id=? "
+                                     "AND status='planned' AND day>=? AND day>=?",
+                                     [(user, sid, today, w["start"]) for w in previous["weeks"] if w["start"] > last
+                                      for sid in w["session_ids"]])
+                accepted = []
+                for week in weeks:
+                    start = week["start"]
+                    if replace:
+                        self.clear_planned_week(start, from_day=today)
+                    self.save_week(start, miles_target=week["target_miles"], goals=[draft["goal"]])
+                    ids = []
+                    for s in week["sessions"]:
+                        if replace and s["day"] < today:
+                            continue
+                        saved = self.add_session(s["day"], s["kind"], s["title"], s.get("miles"),
+                                                 s.get("slot", ""), s.get("details", ""), s.get("strides", 0))
+                        ids.append(saved["id"])
+                    summary = {k: week.get(k) for k in ("start", "phase", "week_type", "load_reason",
+                                                        "target_miles", "long_run_miles", "event_note", "is_deload")}
+                    summary["session_ids"] = ids
+                    summary["key_workout"] = next((s["title"] for kind in ("race", "workout")
+                                                   for s in week["sessions"] if s["kind"] == kind), "")
+                    accepted.append(summary)
+                block = {k: draft.get(k) for k in ("goal", "race_date", "profile", "block", "peak_miles",
+                                                  "macrocycle", "available_days")}
+                block["weeks"] = accepted
+                conn.execute("UPDATE tr_blocks SET archived_at=CURRENT_TIMESTAMP "
+                             "WHERE user_id=? AND archived_at IS NULL", (user,))
+                conn.execute("INSERT INTO tr_blocks (user_id,block_json) VALUES (?,?)", (user, json.dumps(block)))
+                self.db._commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                self._saving_block = False
+
+    def upcoming_weeks(self):
+        monday = week_start().isoformat()
+        user = self._user()
+        starts = {week_start(r["day"]).isoformat() for r in self._conn().execute(
+            "SELECT DISTINCT day FROM tr_sessions WHERE user_id=? AND day>=?", (user, monday))}
+        if not self.active_block():
+            starts.update(r["week_start"] for r in self._conn().execute(
+                "SELECT week_start FROM tr_weeks WHERE user_id=? AND week_start>=? AND miles_target>0",
+                (user, monday)))
+        return sorted(starts)
+
+    def block_overview(self):
+        block = self.active_block()
+        monday = week_start().isoformat()
+        if not block or not any(w["start"] >= monday for w in block["weeks"]):
+            block = {"weeks": [{"start": start} for start in self.upcoming_weeks()]}
+        if not block["weeks"]:
+            return None
+        starts = [week_start(w["start"]) for w in block["weeks"]]
+        first, last = min(starts), max(starts) + timedelta(days=6)
+        actual, scheduled = defaultdict(float), defaultdict(list)
+        for day, items in self.strava(first, last).items():
+            actual[week_start(day)] += sum(a["miles"] for a in items if a["is_run"])
+        for session in self.sessions_between(first, last):
+            scheduled[week_start(session["day"])].append(session)
+        for week, start in zip(block["weeks"], starts):
+            runs = [s for s in scheduled[start] if s["is_run"]]
+            week["actual"] = round(actual[start], 1)
+            week["planned"] = round(sum(s["miles"] or 0 for s in runs), 1)
+            if not scheduled[start]:
+                saved = self.week(start)
+                week["planned"] = saved["miles_target"] if saved["saved"] else 0
+            week["long_run"] = next((s["miles"] for s in runs if s["kind"] == "long"), None)
+            week["key_workout"] = next((s["title"] for kind in ("race", "workout")
+                                        for s in runs if s["kind"] == kind), "")
+            week["current"] = week["start"] == monday
+        return block
 
     # ------------------------------------------------------------ settings
 
@@ -415,11 +592,11 @@ class PlanStore:
         self._conn().execute("DELETE FROM tr_sessions WHERE id = ? AND user_id = ?", (session["id"], self._user()))
         self._commit()
 
-    def clear_planned_week(self, start):
+    def clear_planned_week(self, start, from_day=""):
         """Remove only uncompleted ('planned') sessions in the given week so completed work is never lost."""
         start = week_start(start)
         self._conn().execute("DELETE FROM tr_sessions WHERE user_id = ? AND day BETWEEN ? AND ? AND status = 'planned'",
-                             (self._user(), start.isoformat(), (start + timedelta(days=6)).isoformat()))
+                             (self._user(), max(start.isoformat(), from_day), (start + timedelta(days=6)).isoformat()))
         self._commit()
 
     def fill_week(self, start, replace=False):
@@ -432,7 +609,10 @@ class PlanStore:
             self.clear_planned_week(start)
         settings = self.settings()
         target = self.week(start)["miles_target"] or settings["miles"]
-        for s in draft_week(dict(settings, miles=target), start):
+        from . import multiweek, strava
+        cutoff = min(start, week_start())
+        rows = multiweek.planner_rows(strava.Sync(self.db)._conn(), self._user(), cutoff, weeks=13)
+        for s in draft_week(dict(settings, miles=target, **run_shape(rows, cutoff)), start):
             self.add_session(s["day"], s["kind"], s["title"], s["miles"], s["slot"], s["details"], s["strides"])
         return self.sessions(start)
 
@@ -470,11 +650,12 @@ class PlanStore:
             speed.ensure(self.db)
             strava.Sync(self.db)._conn()  # the log's extra columns (strava_deleted_at)
             rows = self._conn().execute(
-                """SELECT w.title, w.activity_type, w.started_at, w.distance_meters, w.moving_time_seconds,
+                """SELECT w.title, w.activity_type, COALESCE(NULLIF(w.started_at_local,''),w.started_at) AS started_at,
+                          w.distance_meters, w.moving_time_seconds,
                           w.external_id, w.source, s.strides, s.efforts_json
                    FROM trainer_imported_workouts w
                    LEFT JOIN tr_run_speed s ON s.user_id = w.user_id AND s.external_id = w.external_id
-                   WHERE w.user_id = ? AND substr(w.started_at, 1, 10) BETWEEN ? AND ?
+                   WHERE w.user_id = ? AND substr(COALESCE(NULLIF(w.started_at_local,''),w.started_at), 1, 10) BETWEEN ? AND ?
                      AND COALESCE(w.strava_deleted_at, '') = ''
                    ORDER BY w.started_at""", (self._user(), first.isoformat(), last.isoformat())).fetchall()
         except Exception:  # the Strava table only exists once the old Trainer has run on this database
