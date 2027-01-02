@@ -245,7 +245,7 @@ def _easy_only(sessions):
 
 
 def schedule_workouts(sessions, workouts, *, race_date="", tuneup_dates=(), goal="",
-                      phase="rebuild_base", is_deload=False, profile="general", bike_miles=0):
+                      phase="rebuild_base", is_deload=False, profile="general", bike_miles=0, min_run_miles=None):
     """Put canonical prescriptions into the sessions that acceptance persists."""
     sessions = [dict(item) for item in sessions]
     week_days = {s["day"] for s in sessions}
@@ -272,7 +272,8 @@ def schedule_workouts(sessions, workouts, *, race_date="", tuneup_dates=(), goal
             elif s["day"] == shakeout_iso and s.get("kind") in plan.RUN_KINDS:
                 s["kind"] = "easy"
                 s["title"] = "Pre-race shakeout"
-                s["miles"] = min(float(s.get("miles") or 3.0), 3.5)
+                shakeout = round(.75 * min_run_miles, 1) if min_run_miles else 3.5
+                s["miles"] = min(float(s.get("miles") or 3.0), shakeout)
                 s["strides"] = 4
                 s["details"] = "Short easy shakeout + 4 x 15 s relaxed strides to stay sharp for tomorrow."
         if not placed_race:
@@ -316,7 +317,8 @@ def schedule_workouts(sessions, workouts, *, race_date="", tuneup_dates=(), goal
             second_slot["strides"] = 0
             second_slot["details"] = _prescription(complementary, second_slot.get("miles"))
 
-    easy_session = next((s for s in sessions if s.get("kind") == "easy" and s.get("strides")), None)
+    easy_session = next((s for s in sessions if s.get("kind") == "easy" and s.get("strides")
+                         and s["title"] != "Pre-race shakeout"), None)
     if speed_workout and easy_session:
         easy_session["title"] = f"Easy run + {speed_workout['title'].lower()}"
         easy_session["details"] = _prescription(speed_workout, easy_session.get("miles"))
@@ -478,7 +480,8 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
           block="automatic", mode="self_coached", constraints="", weeks=4, settings=None, profile="general",
           trailing_4=None, trailing_12=None, proven_peak=None, threshold_minutes=0, speed_points=0, safe_speed_limit=0,
           near_sprint_limit=0, threshold_pace="", injury_trend="", sources=PERMITTED_SOURCES,
-          athlete_profile="balanced", prerequisites=None):
+          athlete_profile="balanced", prerequisites=None, typical_run_days=None, typical_easy_miles=None,
+          min_run_miles=None, typical_long_miles=None):
     """Return a versioned macrocycle + weekly schedule draft. It never writes to the athlete's plan."""
     try:
         start = plan.week_start(start)
@@ -486,7 +489,7 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
         override = (max(0.0, min(float(baseline_override), 200.0))
                     if baseline_override not in (None, "") else None)
         minutes = max(20, min(int(minutes_per_day), 240))
-        long_minutes = (max(minutes, min(int(long_run_minutes), 300))
+        long_minutes = (max(20, min(int(long_run_minutes), 300))
                         if long_run_minutes not in (None, "") else None)
         bike_target = 0
         if cross_training_mode != "run_focused":
@@ -507,7 +510,8 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
         raise Invalid("Choose a listed block and coaching mode.")
     if any(source not in PERMITTED_SOURCES for source in sources):
         raise Invalid("Planning may use only COROS, FIT, manual and stimulus-v1 evidence; Strava is excluded.")
-    days = _days(available_days)
+    usual = dict(plan.DEFAULTS, **(settings or {}))
+    days = _days(available_days or (plan.usual_days(usual, typical_run_days) if typical_run_days else ()))
     if race and race < start:
         raise Invalid("The race date must be after the plan starts.")
     tuneups = _parse_dates(tuneup_races)
@@ -527,11 +531,15 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
     if progression_pace == "ambitious" and not eligible:
         progression_pace = "standard"
         notes.append(f"Using Standard. {reason}")
-    mild_niggle = symptom_choice == "mild_manageable" or (
-        not symptom_choice and injury_trend in ("improving", "unchanged", "mild_manageable"))
+    improving = injury_trend == "improving" and symptom_choice in ("", "mild_manageable")
+    mild_niggle = not improving and (symptom_choice == "mild_manageable" or (
+        not symptom_choice and injury_trend in ("unchanged", "mild_manageable")))
     conservative = (_health_hold(constraint_text) or symptom_choice in ("active", "worsening", "new")
-                    or (injury_trend in ("active", "worsening", "new") and symptom_choice != "resolved"
-                        and not (injury_trend == "new" and mild_niggle)))
+                    or injury_trend in ("active", "worsening", "flaring")
+                    or (injury_trend == "new" and symptom_choice != "resolved" and not mild_niggle))
+    if improving and not conservative:
+        notes.append(f"{injury_summary or 'Symptoms improving'}. Building toward proven volume. "
+                     "Hold or back off if pain ticks up.")
     if mild_niggle and not conservative:
         notes.append("Mild symptoms slow the build and reduce intensity. Stop fast running if symptoms worsen.")
     peak = float(proven_peak or 0)
@@ -605,8 +613,8 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
     if conservative:
         peak_ceiling = baseline
     step_mult = 1.06 if ambitious else (1.03 if mild_niggle or cautious else 1.05)
-    usual = dict(plan.DEFAULTS, **(settings or {}))
-    usual["rest_day"] = next((d for d in plan.DAYS if d not in days), "")
+    usual.update(available_days=days, min_run_miles=min_run_miles, typical_long_miles=typical_long_miles,
+                 daily_cap=minutes / 10, long_cap=min(LONG_RUN_CAPS[profile], (long_minutes or minutes) / 10))
     result = []
     macrocycle = []
     prior_build = baseline or min(20.0, len(days) * 3.0)
@@ -679,14 +687,14 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
                     if plan.DAYS[date.fromisoformat(s["day"]).weekday()] in days]
 
         # Scale long run share across longer blocks (deload/taper shorter, peak build slightly longer).
-        if long_block:
+        if long_block and not min_run_miles:
             long_share = 0.22 if (is_deload or phase == "taper") else (0.27 if phase in ("sub_threshold", "race_specific") else 0.25)
             long_cap = LONG_RUN_CAPS.get(profile, 16.0)
             for s in sessions:
                 if s.get("kind") == "long":
                     s["miles"] = min(long_cap, round(target * long_share * 2) / 2)
 
-        if week_type == "build" and not (cautious or mild_niggle):
+        if week_type == "build" and not (cautious or mild_niggle or min_run_miles):
             for session in sessions:
                 if session["kind"] == "long":
                     session["miles"] = max(session["miles"], min(6, round(.35 * target, 1)))
@@ -699,7 +707,9 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
                     time_capped_any = True
             session["details"] = (session.get("details") or "Familiar effort; adjust down if recovery is poor.")
 
-        if _balance_runs(sessions, target, minutes):
+        if min_run_miles:
+            time_capped_any |= scheduled_distances(sessions)["target_miles"] < target
+        elif _balance_runs(sessions, target, minutes):
             time_capped_any = True
         niggle_mult = 0.80 if mild_niggle else 1.0
         tuneup_mult = (0.85 if tuneup_in_week else 1.0) * niggle_mult
@@ -745,7 +755,7 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
             goal=str(goal).strip()[:160],
             phase=phase,
             is_deload=is_deload,
-            profile=profile, bike_miles=bike_miles,
+            profile=profile, bike_miles=bike_miles, min_run_miles=min_run_miles,
         )
         if conservative:
             sessions = _easy_only(sessions)
@@ -774,7 +784,7 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
         prior_target = target
 
     if time_capped_any:
-        notes.append("One or more runs were trimmed to fit your daily/long-run time limits; increase available minutes if you want full session distances.")
+        notes.append("Some weeks were trimmed to fit your time limits and available days while keeping runs a familiar length.")
 
     return {"version": VERSION, "goal": str(goal).strip()[:160], "race_date": race.isoformat() if race else "",
             "progression_pace": progression_pace, "cross_training_mode": cross_training_mode,
@@ -813,17 +823,62 @@ def _planner_snapshot(db, user_id):
     return filtered, conn
 
 
+def planner_rows(conn, user_id, start, weeks):
+    marks = ",".join("?" for _ in PLANNER_SOURCES)
+    return conn.execute(
+        "SELECT COALESCE(NULLIF(started_at_local,''),started_at) AS activity_day,"
+        "distance_meters,workout_category,activity_type,source,title,elapsed_time_seconds,moving_time_seconds "
+        "FROM trainer_imported_workouts WHERE user_id=? AND activity_day>=? AND activity_day<? "
+        f"AND lower(source) IN ({marks}) AND COALESCE(strava_deleted_at,'')=''",
+        (user_id, (start - timedelta(weeks=weeks)).isoformat(), start.isoformat(), *PLANNER_SOURCES)).fetchall()
+
+
+def injury_signal(rows, today):
+    """Only a low, falling rating qualifies for the standard build. The most limiting region wins."""
+    cutoff = (today - timedelta(days=21)).isoformat()
+    regions = {}
+    for row in rows:  # injuries.history returns current observations in chronological order
+        day = (row.get("observed_start") or row.get("reported_at") or "")[:10]
+        if not cutoff <= day <= today.isoformat():
+            continue
+        location = (row.get("body_location") or "unspecified").lower()
+        region = next((part for part in ("arch", "achilles", "knee", "calf", "shin", "hamstring", "hip", "foot")
+                       if part in location), location)
+        if row.get("trend") == "resolved":
+            regions.pop(region, None)
+        elif row.get("severity") is not None or row.get("trend") != "unknown":
+            regions.setdefault(region, []).append(row)
+    signals = []
+    for region, history in regions.items():
+        latest = history[-1]
+        trend, rating = latest.get("trend"), latest.get("severity")
+        values = [r["severity"] for r in history if r.get("severity") is not None]
+        flare = re.search(r"\bflar(?:e|ed|ing|es)\b", latest.get("original_text") or "", re.I)
+        if flare or trend in ("worsening", "flaring") or (len(values) > 1 and values[-1] > values[-2]):
+            signal = "worsening"
+        elif rating is None or rating >= 4:
+            signal = "active"
+        elif rating <= 2 and (trend == "improving" or
+                              (rating < values[0] and all(b <= a for a, b in zip(values, values[1:])))):
+            signal = "improving"
+        elif trend == "unchanged" or (len(values) > 1 and len(set(values)) == 1):
+            signal = "unchanged"
+        else:
+            signal = "new"
+        ratings = " → ".join(f"{v:g}/10" for v in values)
+        summary = f"{region} pain {signal}" + (f" ({ratings})" if ratings else "")
+        signals.append((signal, summary))
+    priority = ("improving", "unchanged", "new", "active", "worsening")
+    return (max((s for s, _ in signals), key=priority.index, default=""),
+            " · ".join(summary for _, summary in signals))
+
+
 def history_anchors(db, user_id, start, races=None):
     """Planner inputs from permitted stored evidence only (never Strava rows)."""
-    from . import injuries, source_policy, speed, stimulus
+    from . import injuries, speed, stimulus
     start = min(plan.week_start(start), plan.week_start())
     filtered, conn = _planner_snapshot(db, user_id)
-    clause, sources = source_policy.sql_filter("ai")
-    rows = conn.execute(
-        "SELECT COALESCE(NULLIF(started_at_local,''),started_at) AS activity_day,"
-        "distance_meters,workout_category,activity_type,source FROM trainer_imported_workouts "
-        f"WHERE user_id=? AND activity_day>=? AND activity_day<? AND {clause}",
-        (user_id, (start - timedelta(weeks=52)).isoformat(), start.isoformat(), *sources)).fetchall()
+    rows = planner_rows(conn, user_id, start, weeks=52)
     weekly = [0.0] * 52
     ride_weeks = set()
     coros_bike = 0.0
@@ -846,24 +901,7 @@ def history_anchors(db, user_id, start, races=None):
     run_stim = stim.get("run", {})
     ride_stim = stim.get("ride", {})
     injury_rows = injuries.history(db, user_id).get("observations", [])
-    recent_cutoff = (start - timedelta(days=21)).isoformat()
-    active = []
-    for r in injury_rows:
-        if r.get("trend") in ("resolved", "unknown"):
-            continue
-        obs_day = str(r.get("observed_start") or r.get("reported_at") or "")[:10]
-        if obs_day and obs_day < recent_cutoff:
-            continue
-        active.append(r)
-    latest_injury = active[-1] if active else None
-    trend = latest_injury.get("trend", "") if latest_injury else ""
-    injury_summary = ""
-    if latest_injury:
-        when = str(latest_injury.get("observed_start") or latest_injury.get("reported_at") or "")[:10]
-        loc = " ".join(x for x in (latest_injury.get("laterality"), latest_injury.get("body_location"),
-                                   latest_injury.get("symptom")) if x and x != "unknown")
-        excerpt = " ".join(str(latest_injury.get("original_text") or "").split())[:90]
-        injury_summary = f"{when}: {loc or 'symptom'} ({trend})" + (f' — "{excerpt}"' if excerpt else "")
+    trend, injury_summary = injury_signal(injury_rows, plan.clock.today())
     return {"trailing_4": round(sum(weekly[:4]) / 4, 1), "trailing_12": round(sum(weekly[:12]) / 12, 1),
             "annual_miles": round(sum(weekly), 1), "recent_run_weeks": sum(v > 0 for v in weekly[:12]),
             "recent_ride_weeks": len(ride_weeks), "recent_bike_miles": round(coros_bike / 4, 1),
@@ -875,7 +913,7 @@ def history_anchors(db, user_id, start, races=None):
             "safe_speed_limit": speed_week.get("work_line") or 0,
             "near_sprint_limit": speed_week.get("top_line") or 0,
             "threshold_pace": speed_week.get("cs_pace") or "",
-            "injury_trend": trend, "injury_summary": injury_summary,
+            **plan.run_shape(rows, start), "injury_trend": trend, "injury_summary": injury_summary,
             "sources": list(PERMITTED_SOURCES)}
 
 
@@ -927,16 +965,19 @@ def accept(draft_plan, store, *, weeks_limit=None, skip_existing=False, replace_
     if weeks_limit is not None:
         selected = selected[:max(1, int(weeks_limit))]
     to_write = []
+    current_week = plan.week_start().isoformat()
     for week in selected:
+        if replace_existing and week["start"] < current_week:
+            continue
         if store.sessions(week["start"]):
             if replace_existing:
-                to_write.append((week, True))
+                to_write.append(week)
                 continue
             if skip_existing:
                 continue
             raise Conflict("One of those weeks already has a plan. Nothing was changed.")
-        to_write.append((week, False))
-    for week, _ in to_write:
+        to_write.append(week)
+    for week in to_write:
         try:
             if not 0 <= float(week["target_miles"]) <= 200 or not draft_plan.get("goal"):
                 raise ValueError
@@ -947,13 +988,8 @@ def accept(draft_plan, store, *, weeks_limit=None, skip_existing=False, replace_
                     raise ValueError
         except (KeyError, TypeError, ValueError, OverflowError):
             raise Invalid("Invalid calendar session. Generate the draft again.") from None
-    for week, should_clear in to_write:
-        if should_clear and hasattr(store, "clear_planned_week"):
-            store.clear_planned_week(week["start"])
-        store.save_week(week["start"], miles_target=week["target_miles"], goals=[draft_plan["goal"]])
-        for session in week["sessions"]:
-            store.add_session(session["day"], session["kind"], session["title"], session.get("miles"),
-                              session.get("slot", ""), session.get("details", ""), session.get("strides", 0))
+    if to_write:
+        store.save_block(draft_plan, to_write, replace_existing)
     return len(to_write)
 
 

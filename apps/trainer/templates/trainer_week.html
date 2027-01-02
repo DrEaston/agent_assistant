@@ -5,11 +5,24 @@
 {% set t = view.totals %}
 {% call ui.page_header("This week", crumbs=(("Deeter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
     sub=view.label ~ " · " ~ t.miles_run ~ " of " ~ (t.miles_target | round(1)) ~ " mi run") %}
-  <a class="button quiet" href="/apps/trainer?week={{ view.prev }}" aria-label="Previous week">‹</a>
+  <a class="button quiet" href="/apps/trainer/week?week={{ view.prev }}" aria-label="Previous week">‹</a>
   {% if view.start != this_monday %}<a class="button quiet" href="/apps/trainer/week">This week</a>{% endif %}
-  <a class="button quiet" href="/apps/trainer?week={{ view.next }}" aria-label="Next week">›</a>
+  <a class="button quiet" href="/apps/trainer/week?week={{ view.next }}" aria-label="Next week">›</a>
 {% endcall %}
 <main class="wrap">
+  <nav class="cluster" aria-label="Upcoming weeks">
+    <a class="button quiet" href="/apps/trainer/plan">Current block</a>
+    {% if upcoming %}
+    <form method="get" action="/apps/trainer/week" class="cluster">
+      <select name="week" aria-label="Planned week">
+        {% for start in upcoming %}
+          <option value="{{ start }}"{% if start == view.start %} selected{% endif %}>Week of {{ start }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="quiet">Go</button>
+    </form>
+    {% endif %}
+  </nav>
   <section class="card stack" aria-label="The week so far">
     <div class="spread"><span>Miles</span><strong class="num">{{ t.miles_run }} / {{ t.miles_target | round(1) }}</strong></div>
     {{ ui.meter(t.miles_run, t.miles_target or 1) }}

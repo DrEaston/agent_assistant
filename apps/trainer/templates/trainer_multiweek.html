@@ -6,6 +6,34 @@
   sub="A macrocycle and rolling draft to review before anything changes") %}{% endcall %}
 <main class="wrap wide">
   {% if not draft %}
+  {% if current_block and current_block.weeks %}
+  <section class="card stack">
+    <h2>Current block</h2>
+    <p><strong>{{ current_block.goal or "Upcoming weeks" }}</strong>
+      {% if current_block.profile %} · {{ current_block.profile | replace('_', ' ') | title }}{% endif %}
+      {% if current_block.race_date %} · Race {{ current_block.race_date }}{% endif %}
+      {% if current_block.peak_miles %} · Peak target {{ current_block.peak_miles }} mi{% endif %}
+    </p>
+    <div class="table-scroll">
+      <table class="data-table macrocycle-table sticky-first">
+        <thead><tr><th>Week of</th><th>Run / planned (mi)</th><th>Phase</th><th>Long run</th><th>Key workout</th></tr></thead>
+        <tbody>
+        {% for w in current_block.weeks %}
+          <tr>
+            <th scope="row"><a href="/apps/trainer/week?week={{ w.start }}">{{ w.start }}</a>
+              {% if w.current %}<span class="tag">This week</span>{% endif %}</th>
+            <td>{{ w.actual }} / {{ w.planned }}</td>
+            <td>{% if w.phase %}{{ w.phase | replace('_', ' ') | title }} · {{ w.week_type | title }}{% else %}—{% endif %}</td>
+            <td>{% if w.long_run %}{{ w.long_run }} mi{% else %}—{% endif %}</td>
+            <td>{{ w.key_workout or "—" }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <details class="stack"><summary class="button quiet">Revise / draft a new block</summary>
+  {% endif %}
   {% if anchors is defined and anchors %}
   <section class="card stack">
     <h2>Detected from your COROS / FIT history</h2>
@@ -17,6 +45,13 @@
       {% if anchors.threshold_pace %} · <strong>Threshold pace:</strong> {{ anchors.threshold_pace }}{% endif %}
       {% if anchors.ride_aerobic_minutes and anchors.ride_aerobic_minutes >= 60 %} · <strong>Cycling:</strong> ~{{ (anchors.ride_aerobic_minutes / 6) | round | int }} aerobic min/wk{% endif %}
     </p>
+    {% if anchors.typical_run_days %}
+    <p><strong>Usual running week</strong> · {{ anchors.typical_run_days }} days
+      {% if anchors.typical_easy_miles %} · {{ anchors.typical_easy_miles }} mi typical run{% endif %}
+      {% if anchors.min_run_miles %} · {{ anchors.min_run_miles }} mi minimum{% endif %}
+      {% if anchors.typical_long_miles %} · {{ anchors.typical_long_miles }} mi long run{% endif %}
+    </p>
+    {% endif %}
     <p class="small muted">Starting mileage, threshold load, speed limits, and recovery signals are pulled automatically from your permitted COROS, FIT, manual, and stimulus-v1 history (Strava excluded).</p>
   </section>
   {% endif %}
@@ -27,9 +62,10 @@
       <div class="field">
         <label for="symptom_status">How does that feel now?</label>
         <select id="symptom_status" name="symptom_status">
-          <option value="mild_manageable">Mild / manageable niggle — slower build with controlled quality</option>
+          {% set manageable = anchors.injury_trend in ('improving', 'unchanged', 'mild_manageable') %}
+          <option value="mild_manageable"{% if manageable %} selected{% endif %}>{% if anchors.injury_trend == 'improving' %}Improving / manageable — standard build with monitoring{% else %}Mild / manageable — slower build with controlled quality{% endif %}</option>
           <option value="resolved">Resolved / feeling good — normal build</option>
-          <option value="active" selected>Still active / flaring — hold mileage flat &amp; pause fast running</option>
+          <option value="active"{% if not manageable %} selected{% endif %}>Still active / flaring — hold mileage flat &amp; pause fast running</option>
         </select>
       </div>
     </div>
@@ -80,7 +116,7 @@
       {{ ui.field("Long run minutes available", "long_run_minutes", value=120, type="number", required=True) }}
     </div>
     <div class="field"><label>Available days</label><div class="chips">
-      {% for day in days %}<label class="chip"><input type="checkbox" name="available_days" value="{{ day }}" checked> {{ day | upper }}</label>{% endfor %}
+      {% for day in days %}<label class="chip"><input type="checkbox" name="available_days" value="{{ day }}"{% if not anchors.usual_days or day in anchors.usual_days %} checked{% endif %}> {{ day | upper }}</label>{% endfor %}
     </div></div>
     <div class="cols">
       <div class="field"><label for="profile">Primary profile</label><select id="profile" name="profile"><option value="5k_10k" selected>5K / 10K</option><option value="800_mile">800 m / Mile</option><option value="half_marathon">Half Marathon</option><option value="marathon">Marathon</option><option value="general">General fitness</option></select></div>
@@ -101,6 +137,7 @@
     <div class="field"><label for="constraints">Constraints or recovery concerns</label><textarea id="constraints" name="constraints" maxlength="300" placeholder="Travel, return from time off, pain or other limits"></textarea></div>
     <button type="submit" class="primary">Draft training block</button>
   </form>
+  {% if current_block and current_block.weeks %}</details>{% endif %}
   {% else %}
     {% if accept_error is defined and accept_error %}{% call ui.banner("warning") %}{{ accept_error }} Choose "Replace existing planned sessions" or "Skip existing weeks" below to accept.{% endcall %}{% endif %}
     {% call ui.banner("info") %}This is a draft. Nothing in your current plan has changed.{% endcall %}
@@ -193,10 +230,11 @@
           <div class="field">
             <label for="conflict_mode">How should existing planned weeks be handled?</label>
             <select id="conflict_mode" name="conflict_mode">
-              <option value="replace" selected>Replace existing planned sessions (keeps any completed runs)</option>
+              <option value="replace" selected>Replace from today and clear remaining weeks of the old block</option>
               <option value="skip">Skip weeks that already have sessions</option>
               <option value="">Cancel if any week already has sessions</option>
             </select>
+            <p class="small muted">Replacing keeps past days, completed sessions and imported activities. A shorter block removes later planned sessions from the old block.</p>
           </div>
         {% endif %}
         <div class="cluster">
