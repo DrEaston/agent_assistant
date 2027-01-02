@@ -70,6 +70,7 @@
     </form>
     <div class="stat-grid">
       <div class="stat"><span class="small muted">Distance</span><strong>{{ r.miles }} mi</strong><span class="small">{{ r.moving }}{% if r.pace %} · {{ r.pace }}/mi{% endif %}</span></div>
+      {% if r.elevation_gain %}<div class="stat"><span class="small muted">Elevation gain</span><strong>{{ r.elevation_gain }}</strong></div>{% endif %}
       {% if r.avg_hr %}<div class="stat"><span class="small muted">Heart rate</span><strong>{{ r.avg_hr }}</strong><span class="small">average{% if r.max_hr %} · max {{ r.max_hr }}{% endif %}</span></div>{% endif %}
       <div class="stat"><span class="small muted">Speed load</span><strong>{{ "{:,}".format(r.speed_work) if r.speed_work is not none else "–" }}</strong>
         <span class="small">{% if r.cs_pace %}threshold pace {{ r.cs_pace }}/mi · {% endif %}<a href="/apps/trainer/speed/how">how it works</a></span></div>
@@ -108,7 +109,11 @@
       <svg id="ex-map" viewBox="0 0 {{ r.map.w }} {{ r.map.h }}" role="img" aria-label="Route of the run; the dot shows where you were">
         {# faster colours drawn last, so they sit on top of slower running over the same ground #}
         {% if r.map.heat %}<polyline class="route-casing" points="{{ r.map.path }}"></polyline>
-        {% for seg in r.map.heat|sort(attribute="step") %}<polyline class="route-heat heat-{{ seg.step }}" points="{{ seg.points }}"></polyline>{% endfor %}
+        {% for mode, layer in [("pace", r.map.heat), ("gap", r.map.heat_gap)] if layer %}
+        <g id="ex-{{ mode }}" visibility="{{ 'visible' if mode == 'pace' else 'hidden' }}">
+          {% for seg in layer|sort(attribute="step") %}<polyline class="route-heat heat-{{ seg.step }}" points="{{ seg.points }}"></polyline>{% endfor %}
+        </g>
+        {% endfor %}
         {% else %}<polyline class="route-path" points="{{ r.map.path }}"></polyline>
         {% for f in r.map.fast %}<polyline class="route-fast" points="{{ f }}"></polyline>{% endfor %}{% endif %}
         <polyline class="route-window" id="ex-window" points=""></polyline>
@@ -122,17 +127,36 @@
     {% endif %}
 
     <div class="explore-side stack">
+      {% if r.adjustable %}
+      <div class="row"><div class="seg" role="group" aria-label="Pace on map and graph">
+        <button type="button" aria-pressed="true" data-pace="v">Pace</button>
+        <button type="button" aria-pressed="false" data-pace="vg">Grade-adjusted</button>
+      </div></div>
+      {% endif %}
       <p class="explore-readout" id="ex-read" aria-live="polite">Slide along the graph to read any moment.</p>
       <figure class="card explore-graph" aria-label="Speed over the run">
         <svg id="ex-graph" viewBox="0 0 600 220" preserveAspectRatio="none" role="img" tabindex="0"
              aria-label="Speed over the run. Use the arrow keys to move along it.">
+          {% if r.samples.a %}<path id="ex-terrain" fill="var(--info)" fill-opacity="0.18"></path>{% endif %}
           <g id="ex-marks"></g>
           <line class="trace-cs" id="ex-cs" x1="0" x2="600" y1="0" y2="0"></line>
-          <polyline class="trace-line" id="ex-line" points=""></polyline>
+          {% if r.samples.a and r.map and r.map.key %}
+          <defs>
+            <linearGradient id="ex-colours" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="220" y2="0">
+              {% for v in r.map.key.boundaries %}
+              <stop offset="{{ v / r.map.key.boundaries[-1] }}" stop-color="var(--heat-{{ loop.index0 }})"/>
+              <stop offset="{{ v / r.map.key.boundaries[-1] }}" stop-color="var(--heat-{{ loop.index }})"/>
+              {% endfor %}
+            </linearGradient>
+            <polyline id="ex-line" fill="none" points="" vector-effect="non-scaling-stroke"></polyline>
+          </defs>
+          <use href="#ex-line" stroke="var(--ink)" stroke-width="3.5" stroke-opacity="0.6"/>
+          <use href="#ex-line" stroke="url(#ex-colours)" stroke-width="2"/>
+          {% else %}<polyline class="trace-line" id="ex-line" points=""></polyline>{% endif %}
           <rect class="explore-select" id="ex-select" x="0" y="0" width="0" height="220" visibility="hidden"></rect>
           <line class="explore-cursor" id="ex-cursor" x1="0" x2="0" y1="0" y2="220" visibility="hidden"></line>
         </svg>
-        <figcaption class="chart-axis small muted"><span id="ex-from">0:00</span><span>{% if r.cs %}dashed: threshold pace · {% endif %}shaded: fast stretches</span><span id="ex-to"></span></figcaption>
+        <figcaption class="chart-axis small muted"><span id="ex-from">0:00</span><span>{% if r.cs %}dashed: threshold pace · {% endif %}{% if r.samples.a %}profile: elevation · {% endif %}shaded: fast stretches</span><span id="ex-to"></span></figcaption>
       </figure>
       <div class="row">
         <button type="button" id="ex-zoom">Zoom in</button>
@@ -142,7 +166,8 @@
       <p class="small muted explore-hint">Tap the map or Full screen to see the map and graph together. Tap a fast stretch's number below to zoom to it. On a computer you can also drag across the graph.</p>
     </div>
   </div>
-  <script type="application/json" id="ex-data">{{ {"samples": r.samples, "cs": r.cs, "stretches": r.stretches}|tojson }}</script>
+  <script type="application/json" id="ex-data">{{ {"samples": r.samples, "cs": r.cs, "stretches": r.stretches,
+    "unit": r.elevation_unit, "lastBand": r.map.key.boundaries[-1] if r.map and r.map.key else none}|tojson }}</script>
   {% endcall %}
   {% endif %}
 
@@ -153,8 +178,10 @@
     {% for e in r.efforts %}
     <tr><td class="num">{% if r.samples and not e.manual %}<button type="button" class="quiet" data-at="{{ e.at }}" data-seconds="{{ e.seconds }}" aria-label="Show fast stretch {{ e.n }} on the graph">#{{ e.n }}</button>{% else %}{{ e.n }}{% endif %}</td><td>{{ e.kind }}</td><td class="num">{{ e.metres }} m</td><td class="num">{{ e.time }}</td>
       <td class="num">{{ e.pace }}/mi</td><td class="num">{{ e.top_pace }}</td><td class="num">{{ e.rest_text or "–" }}</td>
-      {% if r.grade_groups %}<td class="small">{% if e.hill and e.hill.flat_pace %}+{{ e.hill.grade }}% · scored as {{ e.hill.flat_pace }}/mi flat{% if e.hill.capped %} (your best flat){% endif %}
-        {% elif e.hill %}{{ e.hill.grade }}% · near-sprint ×{{ e.hill.near_factor }}{% elif e.grade is defined %}{{ e.grade }}%{% else %}–{% endif %}
+      {% if r.grade_groups %}<td class="small">{% if e.hill and e.hill.flat_pace %}
+        <span class="tag" title="Uphill, scored as flat-equivalent pace">↗ {{ "%+.1f"|format(e.hill.grade) }}% · {{ e.hill.flat_pace }}/mi flat eq.</span>
+        {% if e.hill.capped %}<span class="muted">Capped at best flat pace</span>{% endif %}
+        {% elif e.hill %}<span class="tag">↘ {{ "%.1f"|format(e.hill.grade) }}% · near-sprint ×{{ e.hill.near_factor }}</span>{% elif e.grade is defined %}{{ e.grade }}%{% else %}–{% endif %}
         {% if e.detected_grade is defined %}<span class="muted">Manual · {% if e.detected_grade is none %}no elevation{% else %}detected {{ e.detected_grade }}%{% endif %}</span>{% endif %}</td>{% endif %}</tr>
     {% endfor %}
   </table></div>
@@ -200,6 +227,8 @@
   const graph = $("ex-graph"), line = $("ex-line"), cursor = $("ex-cursor"), select = $("ex-select");
   const marks = $("ex-marks"), csLine = $("ex-cs"), read = $("ex-read"), dot = $("ex-dot"), win = $("ex-window");
   const hint = read.textContent;
+  const terrain = $("ex-terrain"), colours = $("ex-colours");
+  let mode = "v";
   let view = [start, end], focus = null, drag = null, xOf = t => 0;
 
   const pace = v => {
@@ -221,15 +250,32 @@
 
   function draw() {
     const [a, b] = view, i0 = at(a), i1 = Math.min(n - 1, at(b));
+    const speeds = S[mode];
     let top = D.cs ? D.cs : 1;
-    for (let i = i0; i <= i1; i++) top = Math.max(top, S.v[i]);
+    for (let i = i0; i <= i1; i++) top = Math.max(top, S.v[i], S.vg?.[i] ?? 0);
     top *= 1.08;
     const x = t => (t - a) / (b - a) * W, y = v => (H - Math.min(v, top) / top * (H - 8)).toFixed(1);
     xOf = x;
+    if (colours) colours.setAttribute("y2", H - D.lastBand / top * (H - 8));
+    if (terrain) {
+      const heights = S.a.slice(i0, i1 + 1).filter(h => h != null);
+      const low = Math.min(...heights), span = Math.max(5, Math.max(...heights) - low);
+      const path = [];
+      let open = false;
+      for (let i = i0; i <= i1; i++) {
+        if (S.a[i] == null) continue;
+        const c = x(T[i]).toFixed(1);
+        if (!open) path.push("M", c, H);
+        path.push("L", c, (H - (S.a[i] - low) / span * H * 0.45).toFixed(1));
+        open = i < i1 && S.a[i + 1] != null;
+        if (!open) path.push("L", c, H, "Z");
+      }
+      terrain.setAttribute("d", path.join(" "));
+    }
     const cols = new Map();  // one point per pixel column, averaged
     for (let i = i0; i <= i1; i++) {
       const c = Math.round(x(T[i])), e = cols.get(c);
-      if (e) { e[0] += S.v[i]; e[1]++; } else cols.set(c, [S.v[i], 1]);
+      if (e) { e[0] += speeds[i]; e[1]++; } else cols.set(c, [speeds[i], 1]);
     }
     line.setAttribute("points", [...cols].map(([c, [s, k]]) => c + "," + y(s / k)).join(" "));
     marks.replaceChildren(...D.stretches.filter(e => e.at + e.seconds >= a && e.at <= b).map(e => {
@@ -255,7 +301,12 @@
     const i = Math.min(n - 1, at(t)), cx = xOf(T[i]).toFixed(1);
     cursor.setAttribute("x1", cx); cursor.setAttribute("x2", cx); cursor.setAttribute("visibility", "visible");
     const miles = S.d[i] != null ? " · " + (S.d[i] / MI).toFixed(2) + " mi" : "";
-    read.textContent = clock(T[i] - start) + " in" + miles + " · " + pace(S.v[i]) + (S.hr[i] ? " · HR " + S.hr[i] : "");
+    const elevation = S.a?.[i], grade = S.g?.[i];
+    const parts = [clock(T[i] - start) + " in" + miles, pace(S[mode][i]) + (mode === "vg" ? " flat eq." : "")];
+    if (S.hr[i]) parts.push("HR " + S.hr[i]);
+    if (elevation != null) parts.push(Math.round(elevation / (D.unit === "ft" ? 0.3048 : 1)) + " " + D.unit);
+    if (grade != null) parts.push((grade > 0 ? "+" : "") + grade.toFixed(1) + "%");
+    read.textContent = parts.join(" · ");
     if (dot && S.x.length) {
       dot.setAttribute("cx", S.x[i]); dot.setAttribute("cy", S.y[i]); dot.setAttribute("visibility", "visible");
     }
@@ -306,6 +357,16 @@
     show(focus);
   });
 
+  const modes = document.querySelectorAll("#explore [data-pace]");
+  modes.forEach(button => button.addEventListener("click", () => {
+    mode = button.dataset.pace;
+    modes.forEach(b => b.setAttribute("aria-pressed", String(b === button)));
+    if ($("ex-gap")) {
+      $("ex-pace").setAttribute("visibility", mode === "v" ? "visible" : "hidden");
+      $("ex-gap").setAttribute("visibility", mode === "vg" ? "visible" : "hidden");
+    }
+    draw();
+  }));
   $("ex-zoom").addEventListener("click", () => {
     const span = view[1] - view[0], next = span > 600 ? 600 : Math.max(120, span / 2);
     const c = focus ?? (view[0] + view[1]) / 2;

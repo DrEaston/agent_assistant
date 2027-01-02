@@ -108,6 +108,7 @@ def heat_key(easy, cs, top):
                 note = "threshold"
         ticks.append({"step": s, "label": label, "note": note})
     return {"steps": list(range(HEAT_STEPS)), "ticks": ticks, "easy": speed.pace(easy),
+            "boundaries": [heat_speed(s + 0.5, easy, cs, top) for s in range(last)],
             "top": speed.pace(top) + "/mi and faster", "threshold": threshold}
 
 
