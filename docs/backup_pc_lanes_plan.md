@@ -77,10 +77,13 @@ The check uses the worker's sign-in, model selection, quota floors and paid
 credit lock. It asks for one short response in a temporary folder with tool
 calls denied. It makes no Studio claim and installs no global hooks.
 Google's [headless result](https://antigravity.google/docs/cli/headless/)
-can omit the model. The temporary [PostInvocation hook](https://antigravity.google/docs/hooks/)
-records only the model and conversation ID after each invocation. The check
-matches those records to the CLI result, reports the requested and observed
-models separately and removes the temporary folder.
+can omit the model. One user turn can involve several model calls. The temporary
+[invocation hooks](https://antigravity.google/docs/hooks/) request a stop before
+a second call, even if the CLI repeats the first call number. The check requires
+one matching pair of before and after records for call zero. They contain only
+the event type, model and conversation ID. Missing hooks, extra records or a
+disagreement with the CLI result leave the model unverified. The check reports
+the requested and observed models separately and removes the temporary folder.
 
 Record the outcome in Studio. Leave the slot off on missing or conflicting
 evidence. A pass only verifies this CLI check. Each real build still needs

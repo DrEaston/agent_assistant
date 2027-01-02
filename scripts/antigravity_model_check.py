@@ -15,17 +15,35 @@ import sys
 import tempfile
 
 
-def record_event(path):
+def record_event(path, kind):
     """CLI hook. Never copy prompts, paths, tool arguments or transcripts."""
-    event = json.load(sys.stdin.buffer)
-    if event.get("hookEventName") != "PostInvocation":
+    if kind == "PreToolUse":
         print('{"decision":"deny","reason":"No tools in the model check."}')
         return
-    conversation, model = event.get("conversationId"), event.get("modelName")
-    valid = (isinstance(conversation, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", conversation)
-             and isinstance(model, str) and re.fullmatch(r"[a-z0-9.-]{1,47}", model))
-    with path.open("a", encoding="ascii") as f:
-        print(json.dumps([conversation, model] if valid else None), file=f)
+    # One user turn may entail several model calls. Only the first may start,
+    # even if the CLI repeats invocation zero. A failed hook must return a
+    # termination decision with exit code zero, or the CLI ignores the error.
+    try:
+        event = json.load(sys.stdin.buffer)
+        if (not isinstance(event, dict) or event.get("hookEventName") != kind
+                or type(event.get("invocationNum")) is not int or event["invocationNum"] != 0):
+            raise ValueError
+        conversation, model = event.get("conversationId"), event.get("modelName")
+        if not (isinstance(conversation, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", conversation)
+                and isinstance(model, str) and re.fullmatch(r"[a-z0-9.-]{1,47}", model)):
+            raise ValueError
+        with path.open("x" if kind == "PreInvocation" else "a", encoding="ascii") as f:
+            print(json.dumps([kind, conversation, model]), file=f)
+    except (OSError, ValueError, RecursionError):
+        # Do not let a prior valid pair pass if the CLI ignores termination.
+        try:
+            with path.open("a", encoding="ascii") as f:
+                print("null", file=f)
+        except OSError:
+            pass
+        print('{"terminationBehavior":"terminate","injectSteps":['
+              '{"errorMessage":{"userMessage":"Invalid or repeated model check."}}]}')
+        return
     print("{}")
 
 
@@ -39,9 +57,13 @@ def install_scratch_hook(workspace, evidence):
         command = " ".join(f'"{s}"' for s in args)
     else:
         command = shlex.join(args)
-    handler = {"type": "command", "command": command, "timeout": 10}
-    hooks = {"model-check": {"PostInvocation": [handler],
-                             "PreToolUse": [{"matcher": ".*", "hooks": [handler]}]}}
+
+    def handler(kind):
+        return {"type": "command", "command": f"{command} --event {kind}", "timeout": 10}
+
+    hooks = {"model-check": {"PreInvocation": [handler("PreInvocation")],
+                             "PostInvocation": [handler("PostInvocation")],
+                             "PreToolUse": [{"matcher": ".*", "hooks": [handler("PreToolUse")]}]}}
     folder = workspace / ".agents"
     folder.mkdir()
     (folder / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
@@ -65,14 +87,15 @@ def check_model(worker, runner):
         if out.returncode or result.get("status") != "SUCCESS" or result.get("error"):
             return False, "CLI turn failed. No retry."
         if not evidence.is_file():
-            return False, "No PostInvocation record. Model unverified."
+            return False, "No invocation records. Model unverified."
         records = [json.loads(line) for line in evidence.read_text(encoding="ascii").splitlines()]
-        if not records or not all(isinstance(row, list) and len(row) == 2
-                                  and row[0] and row[0] == result.get("conversation_id")
-                                  and worker.model_company(row[1]) for row in records):
+        if (len(records) != 2 or not all(isinstance(row, list) and len(row) == 3
+                                         and row[1] and row[1] == result.get("conversation_id")
+                                         and worker.model_company(row[2]) for row in records)
+                or [row[0] for row in records] != ["PreInvocation", "PostInvocation"]):
             return False, "Invalid or unrelated model evidence."
-        actual = records[0][1]
-        if any(row[1] != actual for row in records) or any(
+        actual = records[1][2]
+        if records[0][2] != actual or any(
                 key in result and result[key] != actual for key in ("model_id", "model")):
             return False, "Conflicting model evidence."
         return actual == requested, f"Requested {requested}. Observed {actual}."
@@ -83,9 +106,13 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--one-turn", action="store_true", help="Use one quota-checked subscription turn.")
     mode.add_argument("--record", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--event", choices=("PreInvocation", "PostInvocation", "PreToolUse"),
+                        help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if bool(args.record) != bool(args.event):
+        parser.error("Incomplete hook command")
     if args.record:
-        record_event(args.record)
+        record_event(args.record, args.event)
         return 0
     import antigravity_build_worker as worker
 
