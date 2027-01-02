@@ -1254,7 +1254,7 @@ def runner_lanes_status(x_dieter_build: str = Header("")):
     if owner_row is None:
         owner_row = conn.execute("SELECT user_id AS id FROM dieter_chat_builds ORDER BY id DESC LIMIT 1").fetchone()
     owner_id = int(owner_row["id"]) if owner_row else 1
-    pipeline = store.pipeline_status(owner_id)
+    pipeline = store.pipeline_status(owner_id, include_project_waits=False)  # desktop polling needs no PR lookups
     try:
         lab = lab_view(owner_id)
     except Exception:
@@ -1840,7 +1840,7 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            completed=any(key in body for key in ("reply", "report_status", "project")),
                            worker_id=body.get("worker_id") or x_dieter_worker,
                            attempt=body.get("attempt") or x_dieter_attempt,
-                           failure=body.get("failure"), next_owner=body.get("next_owner"))
+                           failure=body.get("failure"), next_owner=body.get("next_owner"), project=body.get("project"))
     if done and body.get("runner_model") and row.get("builder_lane") != "antigravity":
         # Antigravity supplies its model separately. A late completion must not label a requeued build.
         # Every runner reports the model that ran when it finishes (Studio #215): Codex learns it only from its own
