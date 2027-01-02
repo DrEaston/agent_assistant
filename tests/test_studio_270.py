@@ -133,6 +133,21 @@ class Studio270StopBuildTests(_Setup):
         self.assertEqual(result["machines"], self.builds.codex_slots(1))
         self.assertEqual(result["stuck_titles"], self.builds.stuck(1))
 
+    def test_studio_514_turn_reasons_reach_pipeline_and_timeline(self):
+        expected = {}
+        for reason in ("turn_failed", "turn_interrupted", "no_reply"):
+            failed = self.start()["id"]
+            self.builds._set(failed, status="failed")
+            self.builds.finalize_failure(failed, {"reason": reason, "phase": "agent",
+                                                  "stderr_excerpt": "Codex turn ended without a reply"})
+            expected[failed] = reason
+        with mock.patch.object(connector, "_duet_builds", return_value=self.builds):
+            result = self.tools.tools["studio_pipeline_status"].handler({})
+        for rows in (result["recent_failures"], self.builds.timeline(1)["builds"]):
+            self.assertCountEqual([row["failure_reason"] for row in rows], expected.values())
+            for row in rows:
+                self.assertEqual(row["failure_evidence_excerpt"], "Codex turn ended without a reply")
+
     def test_studio_514_worker_exception_reaches_pipeline_and_timeline(self):
         failed = self.start()["id"]
         self.builds._set(failed, status="failed")

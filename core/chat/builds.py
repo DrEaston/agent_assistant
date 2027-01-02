@@ -141,7 +141,7 @@ SLOT_ID = re.compile(r"^(.+)/slot-(\d{1,2})$")
 LEASE_LOST = "lease_lost"  # a Codex build taken back after its worker went quiet (Studio #180): nothing it sends counts
 FAILURE_REASONS = {"worker_timeout", "worker_exception", "lease_released", "lost_heartbeat", "hard_ceiling",
                    "provider_quota", "nonzero_exit", "tests_or_ci", "dependency_blocked", "claim_blocked", "cancelled",
-                   "connector_or_network", "unknown"}
+                   "connector_or_network", "turn_failed", "turn_interrupted", "no_reply", "unknown"}
 RECOVERY_DISPOSITIONS = {"retry_scheduled", "waiting_dependency", "waiting_claim", "intervention_required",
                          "completed_elsewhere", "none"}
 FAILURE_PHASES = {"setup", "fetch", "agent", "tests", "ci", "reply", "reconcile", "scheduler", "unknown"}
