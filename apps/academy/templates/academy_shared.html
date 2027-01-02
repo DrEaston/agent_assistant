@@ -10,15 +10,16 @@
     <input type="hidden" name="base" value="{{ course.draft or 0 }}">
     <input type="hidden" name="unit" value="{{ unit }}">
     {% for key, limit in fields.items() %}
-      <label>{{ key|replace("_", " ")|capitalize }}
+      <div>{{ key|replace("_", " ")|capitalize }}
         {% if key == "rubric" %}<span class="small muted">2–6 checks, one per line, up to 240 characters each</span>{% endif %}
         {% if compare %}<div class="tiles">
-          <span>Latest saved<textarea readonly rows="6">{{ draft[unit][key] if draft.get(unit) else "" }}</textarea></span>
-          <span>Your version
+          {% set latest = unit or history[0].unit %}
+          <label>Latest saved<textarea readonly rows="6">{{ draft[latest][key] if draft.get(latest) else "" }}</textarea></label>
+          <label>Your version
         {% endif %}
-        <textarea name="{{ key }}" maxlength="{{ limit }}" required rows="{{ 6 if compare else 4 }}">{{ data.get(key, "") }}</textarea>
-        {% if compare %}</span></div>{% endif %}
-      </label>
+        <textarea aria-label="{{ key|replace('_', ' ')|capitalize }}" name="{{ key }}" maxlength="{{ limit }}" required rows="{{ 6 if compare else 4 }}">{{ data.get(key, "") }}</textarea>
+        {% if compare %}</label></div>{% endif %}
+      </div>
     {% endfor %}
     <div class="row">
       <button>{{ "Save reconciled version" if compare else "Save draft" }}</button>
@@ -57,6 +58,7 @@
     <section class="card stack" role="alert">
       <h3>Another draft was saved</h3>
       <p>{{ history[0].display_name }} saved revision {{ course.draft }}. Compare both versions and edit yours before saving again.</p>
+      {% if not conflict.unit %}<p>Saving adds your lesson as a separate lesson.</p>{% endif %}
       {% if conflict.remove %}<p>You requested removal. Check the latest lesson first.</p>{% endif %}
       {% if conflict.unit and not draft.get(conflict.unit) %}<p>This lesson was removed. Saving will restore it.</p>{% endif %}
       {{ editor(conflict.unit, conflict.submitted, true) }}
@@ -127,6 +129,9 @@
       {% endif %}
     </section>
   {% endif %}
+  {% if draft is not defined and ("review" in course.rights or "publish" in course.rights) %}
+    <p>No new draft to review or publish.</p>
+  {% endif %}
   {% if course.owner %}
     <details class="card stack">
       <summary>Collaborators ({{ members|length }})</summary>
@@ -151,6 +156,53 @@
         </form>
       {% endfor %}
     </details>
+  {% endif %}
+  {% if "learn" in course.rights %}
+    <section class="stack">
+      <h3>Published lessons{% if course.published %} · Revision {{ course.published }}{% endif %}</h3>
+      {% if lessons %}
+        {% for unit, lesson in lessons.items() %}
+          <article class="card stack">
+            <h4>Lesson {{ loop.index }}</h4>
+            {% for line in lesson.lesson.splitlines() %}<div>{{ line }}</div>{% endfor %}
+            <strong>Assignment</strong>
+            {% for line in lesson.assignment.splitlines() %}<div>{{ line }}</div>{% endfor %}
+            <form class="stack" action="{{ url }}/attempt" method="post">
+              <input type="hidden" name="unit" value="{{ unit }}">
+              <input type="hidden" name="revision" value="{{ course.published }}">
+              <label>Your answer<textarea name="answer" maxlength="2400" required></textarea></label>
+              <div><button>Save private attempt</button></div>
+            </form>
+          </article>
+        {% endfor %}
+      {% else %}<p>No lessons published yet.</p>{% endif %}
+    </section>
+    {% if attempts %}
+      <section class="stack" id="attempts">
+        <h3>Your private attempts</h3>
+        {% for a in attempts %}
+          <article class="card stack">
+            <p class="muted">Revision {{ a.revision }} · {{ a.submitted }} UTC</p>
+            <strong>{{ a.assignment }}</strong>
+            <p>{{ a.answer }}</p>
+            {% if a.result %}
+              <h4>Score {{ a.result.mastery }}/4</h4>
+              <p>{{ a.result.reason }}</p>
+              {% for check, result in a.result.rubric_results.items() %}
+                <div><strong>{{ check }}</strong> · {{ result }}</div>
+              {% endfor %}
+              <details><summary>Compare with the reviewed example</summary><p>{{ a.example }}</p></details>
+            {% else %}
+              <p>Pending. Grade now sends this exercise and your answer to your Academy grader. If it’s offline, try again later.</p>
+              <form method="post" action="{{ url }}/grade">
+                <input type="hidden" name="attempt" value="{{ a.id }}">
+                <button>Grade now</button>
+              </form>
+            {% endif %}
+          </article>
+        {% endfor %}
+      </section>
+    {% endif %}
   {% endif %}
 {% endif %}
 </main>

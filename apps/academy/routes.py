@@ -181,6 +181,26 @@ def shared_publish(request: Request, cid: int, revision: int = Form(...)):
     return RedirectResponse(f"{SHARED}/{cid}", 303)
 
 
+@router.post(SHARED + "/{cid}/attempt")
+def shared_attempt(request: Request, cid: int, unit: str = Form(...), revision: int = Form(...),
+                   answer: str = Form(...)):
+    with _classes(request) as classes:
+        classes.submit(cid, revision, unit, answer)
+    return RedirectResponse(f"{SHARED}/{cid}#attempts", 303)
+
+
+@router.post(SHARED + "/{cid}/grade")
+def shared_grade(request: Request, cid: int, attempt: int = Form(...)):
+    with _classes(request) as classes:
+        item, answer = classes.pending(cid, attempt)
+    # The companion may take time. Never hold a write lock during its turn.
+    result = grader.grade_shared(get_current_user_id(), item, answer)
+    if result:
+        with _classes(request) as classes:
+            classes.record_grade(cid, attempt, result)
+    return RedirectResponse(f"{SHARED}/{cid}#attempts", 303)
+
+
 @router.get("/academy/{campaign_id}", response_class=HTMLResponse)
 def academy_campaign(request: Request, campaign_id: int):
     campaign = _campaign_or_404(campaign_id)

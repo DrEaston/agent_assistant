@@ -7,7 +7,7 @@ from core.invitations import Invitations, normalize_email
 from database import Database, get_current_user_id
 
 RIGHTS = ("learn", "edit", "review", "publish")
-FIELDS = {"lesson": 12000, "assignment": 3000, "rubric": 1600, "model_answer": 1200}
+FIELDS = {"lesson": 3000, "assignment": 1200, "rubric": 1600, "model_answer": 1200}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS academy_classes (
     id INTEGER PRIMARY KEY, creator INTEGER NOT NULL, title TEXT NOT NULL,
@@ -24,6 +24,12 @@ CREATE TABLE IF NOT EXISTS academy_class_reviews (
 CREATE TABLE IF NOT EXISTS academy_class_releases (
     revision INTEGER PRIMARY KEY, class_id INTEGER NOT NULL, publisher INTEGER NOT NULL,
     review_id INTEGER NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS academy_class_attempts (
+    id INTEGER PRIMARY KEY, class_id INTEGER NOT NULL, revision INTEGER NOT NULL,
+    unit TEXT NOT NULL, learner INTEGER NOT NULL, answer TEXT NOT NULL,
+    submitted TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    assessor TEXT, result TEXT, graded TEXT);
+CREATE INDEX IF NOT EXISTS academy_learner_attempts ON academy_class_attempts(learner,class_id,id);
 CREATE TABLE IF NOT EXISTS academy_class_grants (
     id INTEGER PRIMARY KEY AUTOINCREMENT, class_id INTEGER NOT NULL, member INTEGER NOT NULL,
     learn INTEGER NOT NULL, edit INTEGER NOT NULL, review INTEGER NOT NULL, publish INTEGER NOT NULL,
@@ -153,7 +159,8 @@ class Classes:
             view["members"] = self.conn.execute("""SELECT g.*, a.email, a.display_name
                 FROM academy_class_grants g JOIN academy_class_accounts a ON a.id=g.member
                 WHERE g.class_id=? ORDER BY g.id""", (cid,)).fetchall()
-        if set(course["rights"]) & {"edit", "publish", "review"}:
+        inspecting = set(course["rights"]) & {"publish", "review"}
+        if "edit" in course["rights"] or (inspecting and course["draft"] != course["published"]):
             view["draft"] = self.snapshot(cid, course["draft"])
             since = course["published"] or 0
             view["history"] = self.history(cid, 0 if "edit" in course["rights"] else since)
@@ -164,6 +171,11 @@ class Classes:
                 previous = self.snapshot(cid, since)
                 view["before"] = {key: data for key, data in previous.items()
                                   if data and data != view["draft"].get(key)}
+        if "learn" in course["rights"] and course["published"]:
+            lessons = self.snapshot(cid, course["published"])
+            view["lessons"] = {key: {"lesson": data["lesson"], "assignment": data["assignment"]}
+                               for key, data in lessons.items() if data}
+            view["attempts"] = self.attempts(cid)
         return view
 
     def snapshot(self, cid, revision):
@@ -257,3 +269,47 @@ class Classes:
             raise Changed
         self.conn.execute("""INSERT INTO academy_class_releases
             (revision,class_id,publisher,review_id) VALUES (?,?,?,?)""", (revision, cid, self.uid, review["id"]))
+
+    def submit(self, cid, revision, unit, answer):
+        course = self.access(cid, "learn")
+        if revision != course["published"]:
+            raise Changed
+        if not self.snapshot(cid, revision).get(unit):
+            raise PermissionError
+        self.conn.execute("""INSERT INTO academy_class_attempts(class_id,revision,unit,learner,answer)
+            VALUES (?,?,?,?,?)""", (cid, revision, unit, self.uid, checked(answer, 2400)))
+
+    def attempts(self, cid):
+        self.access(cid, "learn")
+        snapshots = {}
+        attempts = []
+        for row in self.conn.execute("""SELECT * FROM academy_class_attempts
+                WHERE class_id=? AND learner=? ORDER BY id DESC""", (cid, self.uid)):
+            rev = row["revision"]
+            if rev not in snapshots:
+                snapshots[rev] = self.snapshot(cid, rev)
+            item = snapshots[rev][row["unit"]]
+            attempts.append(dict(row, assignment=item["assignment"],
+                                 result=json.loads(row["result"]) if row["result"] else None,
+                                 example=item["model_answer"] if row["assessor"] else None))
+        return attempts
+
+    def pending(self, cid, attempt):
+        self.access(cid, "learn")
+        row = self.conn.execute("""SELECT a.* FROM academy_class_attempts a
+            JOIN academy_class_releases p ON p.class_id=a.class_id AND p.revision=a.revision
+            WHERE a.class_id=? AND a.id=? AND a.learner=? AND a.assessor IS NULL""",
+            (cid, attempt, self.uid)).fetchone()
+        if not row:
+            raise PermissionError
+        item = self.snapshot(cid, row["revision"])[row["unit"]]
+        return item, row["answer"]
+
+    def record_grade(self, cid, attempt, assessment):
+        self.access(cid, "learn")
+        assessor, result = assessment
+        if not self.conn.execute("""UPDATE academy_class_attempts
+                SET assessor=?, result=?, graded=CURRENT_TIMESTAMP
+                WHERE class_id=? AND id=? AND learner=? AND assessor IS NULL""",
+                (assessor, json.dumps(result), cid, attempt, self.uid)).rowcount:
+            raise Changed
