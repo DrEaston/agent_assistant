@@ -33,6 +33,7 @@ class GenerationBucket:
     """Each reader has its own snapshot. A stale writer cannot change the object."""
 
     def __init__(self, spec):
+        self.name = f"research-sequences/v1/{spec.owner}/{spec.build}.json"
         self.data = json.dumps(initial_record(spec)).encode()
         self.generation = 1
         self.lock = Lock()
@@ -40,7 +41,7 @@ class GenerationBucket:
         self.lose_reply = False
 
     def get_blob(self, name, *, timeout, retry):
-        if name != "research-sequences/v1/1/7.json" or self.data is None:
+        if name != self.name or self.data is None:
             return None
         with self.lock:
             data = self.data
@@ -830,6 +831,94 @@ class ResearchClearance(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.authority.set_prerequisite_status(self.dependency, "open")
         self.assertEqual(self.authority._dependency(self.dependency)["status"], "done")
+
+    def shared_jobs(self):
+        self.owner_fixture()
+        self.authority.answer(self.request, self.question, APPROVE)
+        objects = {self.bucket.name: self.bucket.get_blob}
+        self.bucket.get_blob = lambda name, **kw: objects[name](name, **kw)
+        jobs = []
+        for build in (8, 9):
+            report = self.db.add_app_feedback_report("Fixture", "Studio", "", "", "", "", "test",
+                                                     self.spec.project)
+            self.studio.set_order(report, after=[self.dependency])
+            spec = replace(self.spec, build=build, report=report)
+            obj = GenerationBucket(spec)
+            objects[obj.name] = obj.get_blob
+            jobs.append(StudioAuthority(self.studio, self.bucket, spec))
+        jobs[0].answer(self.request, jobs[0].ask(), APPROVE)
+        return jobs
+
+    def test_shared_edit_requires_all_jobs_and_blocks_new_members(self):
+        peer, late = self.shared_jobs()
+        for peers in ((), (self.authority,), (late,)):
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                self.authority.set_prerequisite_status(self.dependency, "open", peers=peers)
+        original = self.studio.set_status
+
+        def change(number, status):
+            with self.assertRaisesRegex(ValueError, "being edited"):
+                late.ask()
+            for job in (self.authority, peer):
+                self.assertFalse(job.sequence.authority_snapshot(job.spec)[2])
+                with self.assertRaises(ValueError):
+                    job.sync()
+            return original(number, status)
+
+        with patch.object(self.studio, "set_status", change):
+            peer.set_prerequisite_status(self.dependency, "open", peers=[self.authority])
+        for job in (self.authority, peer):
+            self.assertFalse(job.sequence.authority_snapshot(job.spec)[2])
+        self.authority.set_prerequisite_status(self.dependency, "done", peers=[peer])
+        for job in (self.authority, peer):
+            self.assertTrue(job.sequence.authority_snapshot(job.spec)[2])
+        self.assertTrue(late.ask())
+
+    def test_shared_edit_conflict_before_save_releases_first_job(self):
+        peer, _ = self.shared_jobs()
+        with peer.sequence.dependency_edit(peer.spec):
+            with self.assertRaises(ValueError):
+                self.authority.set_prerequisite_status(self.dependency, "open", peers=[peer])
+            self.assertEqual(self.authority._dependency(self.dependency)["status"], "done")
+            self.authority.sync()
+            self.assertTrue(self.authority.sequence.authority_snapshot(self.spec)[2])
+
+    def test_shared_edit_races_peer_launch_in_both_orders(self):
+        peer, _ = self.shared_jobs()
+        args = (peer.spec.owner, peer.spec.device, peer.spec.build)
+        self.assertTrue(peer.sequence.admit(*args, lambda _: True, register="a" * 64))
+
+        def reopen(_):
+            self.authority.set_prerequisite_status(self.dependency, "open", peers=[peer])
+            return True
+
+        with self.assertRaises(FileExistsError):
+            peer.sequence.admit(*args, reopen)
+        self.assertFalse(peer.sequence.admit(*args, lambda _: True))
+        self.authority.set_prerequisite_status(self.dependency, "done", peers=[peer])
+        self.assertTrue(peer.sequence.admit(*args, lambda _: True))
+        with self.assertRaises(ValueError):
+            self.authority.set_prerequisite_status(self.dependency, "open", peers=[peer])
+        self.assertEqual(self.authority._dependency(self.dependency)["status"], "done")
+
+    def test_shared_edit_lost_reply_holds_every_job_and_membership(self):
+        peer, late = self.shared_jobs()
+        original = self.studio.set_status
+
+        def lose_reply(number, status):
+            original(number, status)
+            raise TimeoutError
+
+        with patch.object(self.studio, "set_status", lose_reply), self.assertRaises(TimeoutError):
+            self.authority.set_prerequisite_status(self.dependency, "done", peers=[peer])
+        for job in (self.authority, peer):
+            restarted = StudioAuthority(StudioStore(self.db), self.bucket, job.spec)
+            with self.assertRaises(ValueError):
+                restarted.sync()
+            self.assertFalse(restarted.sequence.authority_snapshot(job.spec)[2])
+        with self.assertRaisesRegex(ValueError, "being edited"):
+            late.ask()
+        self.assertFalse(peer.revoke(self.request))
 
     def test_deferred_prerequisite_change_cannot_reopen_admission(self):
         self.owner_fixture()
