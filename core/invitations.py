@@ -97,7 +97,7 @@ class Invitations:
         token = secrets.token_urlsafe(32)
         conn = self._conn()
         if app == PARTNER:
-            if not self._owner(conn, inviter_user_id):
+            if not self.is_owner(inviter_user_id):
                 raise InvalidInvite("Only the owner can invite a Development Partner.")
             existing = self.db.get_user_by_email(email)
             if existing and existing["role"] != PARTNER:
@@ -117,10 +117,11 @@ class Invitations:
         self.db._commit()
         return {"id": cursor.lastrowid, "token": token, "app": app, "email": email, "display_name": name}
 
-    @staticmethod
-    def _owner(conn, user_id):
-        return conn.execute("SELECT 1 FROM users WHERE id=? AND role='admin' AND status='active'",
-                            (user_id,)).fetchone() is not None
+    def is_owner(self, user_id):
+        """Use the same primary administrator as Chat and AI usage. Never fall through on disable."""
+        row = self.db.connect().execute(
+            "SELECT id, status FROM users WHERE role='admin' ORDER BY id LIMIT 1").fetchone()
+        return bool(row and row["id"] == user_id and row["status"] == "active")
 
     def inspect(self, token, now=None):
         row = self._conn().execute(
@@ -185,7 +186,7 @@ class Invitations:
             partner = row["app"] == PARTNER
             if partner != (account["role"] == PARTNER):
                 raise InvalidInvite("Use a separate account for Development Partner access.")
-            if partner and (account["status"] != "active" or not self._owner(conn, row["inviter_user_id"])):
+            if partner and (account["status"] != "active" or not self.is_owner(row["inviter_user_id"])):
                 raise InvalidInvite("This invitation is no longer available.")
             existing = conn.execute(
                 "SELECT * FROM app_memberships WHERE app = ? AND normalized_email = ?",

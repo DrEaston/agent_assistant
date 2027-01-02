@@ -5732,15 +5732,8 @@ def api_complete_goal(project_id: int, goal_id: int):
 @app.post("/api/projects/{project_id}/share")
 def api_share_project(project_id: int, share: ShareIn, request: Request):
     """Share a project/plan with another user."""
-    project = dict_from_row(db.get_project_by_id(project_id))
-    current_user = request.state.current_user
-    if not project or not current_user or project.get("user_id") != current_user["id"]:
-        raise HTTPException(status_code=403, detail="Only the project owner can share this project.")
-    target_user = dict_from_row(db.get_user_by_email(share.email))
-    if not target_user:
-        raise HTTPException(status_code=404, detail="No user with that email exists.")
     permission = share.permission if share.permission in {"view", "edit"} else "view"
-    db.share_project(project_id, target_user["id"], permission)
+    target_user = share_project_with_email(project_id, share.email, permission, request)
     return {"status": "success", "shared_with": target_user["email"], "permission": permission}
 
 
@@ -6465,8 +6458,13 @@ def _members_template_context(request, created_link=""):
         member["ai_grants"] = ai_usage.grant_history(member["id"])
         member["ai_grant_tokens"] = {amount: secrets.token_urlsafe(18) for amount in (5, 10)}
         member["kitchen_self_signup"] = bool(kitchen_signup_service().is_self_service_member(member["id"]))
-    return {"request": request, "members": members,
-            "pilot": named_invitations.Invitations(db).list(),
+    invites = named_invitations.Invitations(db)
+    partner_owner = invites.is_owner(request.state.current_user["id"])
+    pilot = invites.list()
+    if not partner_owner:
+        pilot = {key: [r for r in rows if r["app"] != named_invitations.PARTNER] for key, rows in pilot.items()}
+    return {"request": request, "members": members, "partner_owner": partner_owner,
+            "pilot": pilot,
             "launch_checks": LaunchChecklist(db).list(), "created_link": created_link}
 
 
@@ -6539,17 +6537,23 @@ def admin_update_launch_check(request: Request, item_key: str, checked: str = Fo
 
 @app.post("/admin/invitations/{invitation_id}/revoke")
 def admin_revoke_invitation(request: Request, invitation_id: int):
-    require_admin(request)
-    named_invitations.Invitations(db).revoke(invitation_id)
+    admin = require_admin(request)
+    invites = named_invitations.Invitations(db)
+    if not invites.is_owner(admin["id"]) and any(i["id"] == invitation_id and i["app"] == named_invitations.PARTNER
+                                                for i in invites.list()["invitations"]):
+        raise HTTPException(403, "Only the owner can revoke partner invitations.")
+    invites.revoke(invitation_id)
     return RedirectResponse(url="/admin/members", status_code=303)
 
 
 @app.post("/admin/memberships/{membership_id}/deactivate")
 def admin_deactivate_membership(request: Request, membership_id: int):
-    require_admin(request)
+    admin = require_admin(request)
     memberships = named_invitations.Invitations(db)
     membership = next((item for item in memberships.list()["memberships"]
                        if item["id"] == membership_id), None)
+    if membership and membership["app"] == named_invitations.PARTNER and not memberships.is_owner(admin["id"]):
+        raise HTTPException(403, "Only the owner can remove partner access.")
     if membership and membership["app"] == "trainer" and membership["status"] == "active":
         trainer_routes.onboarding.deactivate(
             db,
@@ -6650,6 +6654,9 @@ def admin_update_member_role(request: Request, user_id: int, role: str = Form(..
 def admin_update_member_trainer_mode(request: Request, user_id: int, trainer_mode: str = Form("athlete")):
     """Approve or change a member's Trainer mode."""
     require_admin(request)
+    target = db.get_user_by_id(user_id)
+    if target and target["role"] == named_invitations.PARTNER:
+        raise HTTPException(400, "Use a separate Trainer account.")
     safe_mode = trainer_mode if trainer_mode in {"athlete", "coach"} else "athlete"
     db.update_user_requested_trainer_mode(user_id, safe_mode)
     db.update_trainer_mode_for_user(user_id, safe_mode)

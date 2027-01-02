@@ -205,15 +205,19 @@ class Repos:
                 "AND lower(trim(label)) = lower(trim(?)) LIMIT 2", (int(user_id), label)).fetchall()
         return rows[0]["id"] if len(rows) == 1 else None
 
+    @staticmethod
+    def _device(conn, token):
+        return conn.execute("SELECT t.id, t.user_id, t.last_used FROM assistant_device_tokens t "
+                            "JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.revoked=0 "
+                            "AND u.role<>?", (_hash(token), PARTNER)).fetchone()
+
     def user_for_token(self, token):
         """The user id a device token belongs to (None when unknown or revoked); notes it was used."""
         token = str(token or "").strip()
         if not token.startswith("dtr_"):
             return None
         conn = self._conn()
-        row = conn.execute("SELECT t.id, t.user_id FROM assistant_device_tokens t JOIN users u ON u.id=t.user_id "
-                           "WHERE t.token_hash=? AND t.revoked=0 AND u.role<>?",
-                           (_hash(token), PARTNER)).fetchone()
+        row = self._device(conn, token)
         if not row:
             return None
         conn.execute("UPDATE assistant_device_tokens SET last_used = ? WHERE id = ?", (time.time(), row["id"]))
@@ -228,8 +232,7 @@ class Repos:
         # Serialize the throttle check and write with other check-ins and revocation.
         with self.db._write_lock:
             conn = self._conn()
-            row = conn.execute("SELECT id, user_id, last_used FROM assistant_device_tokens "
-                               "WHERE token_hash = ? AND revoked = 0", (_hash(token),)).fetchone()
+            row = self._device(conn, token)
             if not row:
                 return None
             user = self.db.get_user_by_id(row["user_id"])
@@ -263,8 +266,7 @@ class Repos:
             return None, "unauthorized"
         now = time.time() if now is None else float(now)
         conn = self._conn()
-        row = conn.execute("SELECT id,user_id FROM assistant_device_tokens WHERE token_hash=? AND revoked=0",
-                           (_hash(token),)).fetchone()
+        row = self._device(conn, token)
         if not row:
             return None, "unauthorized"
         recent = conn.execute(

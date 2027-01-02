@@ -118,6 +118,36 @@ class PartnerTests(unittest.TestCase):
         study = self.db.add_project("Private study", project_type="research")
         self.assertEqual(404, self.admin.get(f"{HOME}?project={study}").status_code)
 
+    def test_legacy_sharing_and_household_sync_never_grant_personal_access(self):
+        uid, editor = self.enroll()
+        data = {"permission": "edit", "email": "editor@example.org"}
+        path = f"/projects/{self.project}/share"
+        self.assertEqual(400, self.admin.post("/api" + path, json=data).status_code)
+        self.assertEqual(400, self.admin.post(path, data=data).status_code)
+        self.assertFalse(self.db.share_project(self.project, uid, "edit"))
+        self.assertFalse(self.db.share_project(self.project, uid, PARTNER))
+        meal = self.conn.execute("INSERT INTO recipe_complete_meals(source_group_id,user_id) VALUES (1,?)",
+                                 (self.owner,)).lastrowid
+        self.db.share_recipe_library_with_all_users()
+        self.assertFalse(self.db.share_recipe("meal", meal, uid))
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM recipe_shares WHERE shared_with_user_id=?", (uid,)).fetchone())
+        self.assertIn("No shared projects", editor.get(HOME).text)
+
+    def test_second_admin_cannot_issue_or_revoke_owner_invites_or_open_project(self):
+        admin = self.db.create_user("admin@example.org", "Other admin", "x", "admin")
+        client = self.client(admin)
+        uid, _ = self.enroll()
+        invite = self.invites.create(PARTNER, "third@example.org", "Third", self.owner)
+        data = {"name": "Other", "app_name": PARTNER, "email": "different@example.org"}
+        self.assertEqual(400, client.post("/admin/invitations", data=data).status_code)
+        self.assertEqual(403, client.post(f"/admin/invitations/{invite['id']}/revoke").status_code)
+        self.assertIsNotNone(self.invites.inspect(invite["token"]))
+        self.assertEqual(303, self.admin.post(f"/admin/invitations/{invite['id']}/revoke").status_code)
+        self.assertIsNone(self.invites.inspect(invite["token"]))
+        self.assertEqual(404, client.get(self.share(uid)).status_code)
+        mid = self.invites.list()["memberships"][0]["id"]
+        self.assertEqual(403, client.post(f"/admin/memberships/{mid}/deactivate").status_code)
+
     def test_editor_is_scoped_to_reviewed_copy_and_cannot_release(self):
         uid, editor = self.enroll()
         other, stranger = self.enroll("second")
@@ -203,6 +233,7 @@ class PartnerTests(unittest.TestCase):
                     device = repos.create_token()
                     self.assertIsNone(repos.connector_user(device))
                     self.assertIsNone(repos.user_for_token(device))
+                    self.assertEqual((None, "unauthorized"), repos.authorize_request(device, "activity"))
             finally:
                 reset_current_user_id(token)
         mid = self.invites.list()["memberships"][0]["id"]
