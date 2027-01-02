@@ -15,6 +15,14 @@ import sys
 import tempfile
 
 
+def _unique_fields(pairs):
+    # The isolated (-I) hook cannot import the worker's CLI parser.
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Repeated hook field")
+    return fields
+
+
 def record_event(path, kind):
     """CLI hook. Never copy prompts, paths, tool arguments or transcripts."""
     if kind == "PreToolUse":
@@ -24,7 +32,7 @@ def record_event(path, kind):
     # even if the CLI repeats invocation zero. A failed hook must return a
     # termination decision with exit code zero, or the CLI ignores the error.
     try:
-        event = json.load(sys.stdin.buffer)
+        event = json.load(sys.stdin.buffer, object_pairs_hook=_unique_fields)
         if (not isinstance(event, dict) or event.get("hookEventName") != kind
                 or type(event.get("invocationNum")) is not int or event["invocationNum"] != 0):
             raise ValueError
@@ -86,6 +94,8 @@ def check_model(worker, runner):
         result = worker.parse_agy_json(out.stdout)
         if out.returncode or result.get("status") != "SUCCESS" or result.get("error"):
             return False, "CLI turn failed. No retry."
+        if "num_turns" in result and (type(result["num_turns"]) is not int or result["num_turns"] != 1):
+            return False, "Conflicting CLI turn count. Model unverified."
         if not evidence.is_file():
             return False, "No invocation records. Model unverified."
         records = [json.loads(line) for line in evidence.read_text(encoding="ascii").splitlines()]
