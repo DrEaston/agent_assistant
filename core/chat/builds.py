@@ -29,7 +29,7 @@ from database import get_current_user_id
 from core.studio_areas import area_lock_key
 
 from . import claims as claims_module
-from . import build_caps, lanes
+from . import build_caps, lanes, project_waits
 
 REPO = os.getenv("DIETER_GITHUB_REPO") or "DrEaston/agent_assistant"
 WORKFLOW = "claude-chat.yml"
@@ -520,6 +520,7 @@ class Builds:
                                  ("manual_start", "INTEGER DEFAULT 0"), ("queued_at", "REAL DEFAULT 0"),
                                  ("limit_lane", "TEXT DEFAULT ''"), ("transfer_day", "TEXT DEFAULT ''"),
                                  ("nothing_built", "INTEGER DEFAULT 0"), ("project_state", "TEXT DEFAULT ''"),
+                                 ("project_wait", "TEXT DEFAULT ''"),
                                  ("model", "TEXT DEFAULT 'claude'"),
                                  ("runner_model", "TEXT DEFAULT ''"),  # the model the runner said it used (#215)
                                  ("github_pr", "INTEGER"), ("github_pr_state", "TEXT DEFAULT ''"),  # from GitHub (#215)
@@ -1867,7 +1868,7 @@ class Builds:
                 "recent_builds": [dict(row, unclaimable_reason=reasons.get(row["build_id"], "")) for row in rows],
                 "machines": self.codex_slots(user_id)}
 
-    def pipeline_status(self, user_id):
+    def pipeline_status(self, user_id, *, include_project_waits=True):
         """Inspect the queue without the recovery or dispatch actions of a scheduler pass."""
         self.chats._conn()
         conn = self._conn()
@@ -1885,7 +1886,17 @@ class Builds:
             "b.failure_exit_code, b.plan_limit " +
             owned + "b.status='failed' ORDER BY b.updated_at DESC, b.id DESC LIMIT 10", (user_id,))
         recent = [dict(row, **failure_details(row)) for row in failures]
-        return {"active_builds": builds, "recent_failures": recent,
+        waiting = []
+        if include_project_waits:
+            latest = conn.execute(
+                "SELECT * FROM dieter_chat_builds WHERE id IN (SELECT MAX(id) FROM dieter_chat_builds "
+                "WHERE user_id=? AND project_id IS NOT NULL GROUP BY project_id) "
+                "AND status='replied' AND project_wait!='' ORDER BY project_id", (user_id,)).fetchall()
+            for row in latest:
+                reason = self._project_dependency_reason(dict(row))
+                if reason:
+                    waiting.append({"project_id": row["project_id"], "build_id": row["id"], "reason": reason})
+        return {"active_builds": builds, "recent_failures": recent, "waiting_projects": waiting,
                 "antigravity_idle": self.antigravity_idle_status(user_id),
                 "deepseek_trial": self.deepseek_usage(user_id, "trial"),
                 "pauses": {runner: self.runner_pause_status(user_id, runner)
@@ -3643,24 +3654,68 @@ class Builds:
             pass
         return added
 
+    def _project_pr_repo(self, build):
+        """A PC checkout has no dispatch repo. Never look up its PR number in Dieter's repository."""
+        if build.get("repo") or not build.get("project_id"):
+            return build.get("repo") or ""
+        requirements = self._requirements_for(build)
+        local = requirements and requirements[1]
+        return f"{REPO.split('/')[0]}/{local}" if local in LOCAL_REPO_ALLOWLIST else ""
+
+    def _project_dependency_reason(self, last):
+        """Check the last reply's prerequisites separately from the build's own pull request."""
+        project, owner, pr = last["project_id"], last["user_id"], last.get("pull_request")
+        wait = last.get("project_wait")
+        if wait and last["project_state"] == self._project_wait_state(last):
+            for item in wait.split(","):
+                kind, _, number = item.partition(":")
+                if kind == "lab" and project_waits.lab_busy(self._conn(), owner):
+                    return "waiting for Lab to be free"
+                if kind == "report":
+                    row = self._conn().execute(
+                        "SELECT status FROM app_feedback_reports WHERE id=? AND user_id=?", (int(number), owner)
+                    ).fetchone()
+                    if not row or row["status"] != "done":
+                        return f"waiting for Studio report #{number} to be done"
+                if kind == "pr":
+                    # A separate prerequisite can be a Dieter PR even when the output was a local project PR.
+                    repo = self._project_pr_repo(last) if int(number) == pr else last.get("repo")
+                    if self._pr_for_build({"pull_request": int(number), "repo": repo}) != "merged":
+                        return f"waiting for pull request #{number} to merge"
+                    if int(number) == pr:
+                        pr = None
+        if pr and self._pr_for_build(dict(last, repo=self._project_pr_repo(last))) not in ("merged", "closed"):
+            return f"waiting for pull request #{pr} to close or merge"
+        return ""
+
     def project_eligible(self, project_id):
+        return not self.project_wait_reason(project_id)
+
+    def project_wait_reason(self, project_id):
         last = self._latest_for("project_id", project_id)
         if last and last["status"] in ("queued", "starting", "working") and last["updated_at"] > time.time() - STALE_SECONDS:
-            return False
-        if last and last["status"] == "replied" and last.get("pull_request") and                 self._pr_for_build(last) not in ("merged", "closed"):
-            return False  # its pull request is still open (or GitHub can't say): wait for it, don't build on it again
+            return "a build is queued or running"
+        if last and last["status"] == "replied":
+            reason = self._project_dependency_reason(last)
+            if reason:
+                return reason
         if self._recent_empty("project_id", project_id) >= EMPTY_PER_HOUR:
-            return False
+            return "two runs this hour found nothing to build"
         if self._recent_without_work(project_id) >= EMPTY_PER_HOUR:
-            return False  # two finished runs this hour left no branch or pull request: wait (Studio #211)
-        no_work = self._latest_idle_project_without_work(project_id)
-        if no_work and no_work.get("project_state") == self.project_state(project_id, no_work.get("user_id")):
-            return False  # one no-code reply cools down for 24h unless the project's state changes
-        if (last and last["status"] == "replied" and last.get("nothing_built")
-                and last.get("project_state") == self.project_state(project_id, last.get("user_id"))):
-            return False
-        return (not self.failed_twice(project_id=project_id)
-                and self._count("project_id = ? AND idle = 1", (int(project_id),)) < IDLE_PER_PROJECT_DAY)
+            return "two runs this hour left no branch or pull request"
+        # A released dependency is real progress even for a run that didn't open a PR.
+        if not (last and last["status"] == "replied" and last.get("project_wait")):
+            no_work = self._latest_idle_project_without_work(project_id)
+            if no_work and no_work.get("project_state") == self.project_state(project_id, no_work.get("user_id")):
+                return "no new activity since a run without code in the last day"
+            if (last and last["status"] == "replied" and last.get("nothing_built")
+                    and last.get("project_state") == self.project_state(project_id, last.get("user_id"))):
+                return "nothing to build until the project changes"
+        if self.failed_twice(project_id=project_id):
+            return "its last two builds failed"
+        if self._count("project_id = ? AND idle = 1", (int(project_id),)) >= IDLE_PER_PROJECT_DAY:
+            return "daily project limit reached"
+        return ""
 
     def project_state(self, project_id, user_id=None):
         """Fingerprint notes, actions and waiting state so a real change wakes an empty project run."""
@@ -3678,9 +3733,20 @@ class Builds:
                                 (uid, int(project_id))).fetchone() if (have_board and uid is not None) else None)
         return repr((note, tuple(actions), tuple(waiting) if waiting else ()))
 
+    def _project_wait_state(self, build):
+        """Include edits to existing actions without invalidating pre-existing no-code cooldowns."""
+        state = self.project_state(build["project_id"], build["user_id"])
+        actions = self._conn().execute("SELECT id, action, status, priority, sort_order, owner, not_before "
+                                       "FROM recommended_actions WHERE project_id = ? ORDER BY id",
+                                       (build["project_id"],))
+        return hash_text((state, [tuple(row) for row in actions]))
+
     def remember_project_state(self, build_id):
         build = self._row(build_id)
         if build and build.get("project_id") and build.get("status") == "replied":
+            if build.get("project_wait"):
+                self._set(build_id, project_state=self._project_wait_state(build))
+                return
             work = self._conn().execute("SELECT branch, pull_request FROM dieter_build_work WHERE id = ?",
                                         (build.get("work_id"),)).fetchone() if build.get("work_id") else None
             if not build.get("pull_request") and not (work and (work["branch"] or work["pull_request"])):
@@ -3765,8 +3831,9 @@ class Builds:
                                 {"project_id": p["id"], "user_id": user_id, "automatic": True}, user_id):
                             self.why_not.append(f"project {p['id']}: needs something no available runner has")
                             continue
-                        if not self.project_eligible(p["id"]):
-                            self.why_not.append(f"project {p['id']}: not eligible (daily limit or failures)")
+                        reason = self.project_wait_reason(p["id"])
+                        if reason:
+                            self.why_not.append(f"project {p['id']}: {reason}")
                             continue
                         tried.add(key)
                         began = bool(start_project(p["id"], p["name"], p.get("note") or ""))
@@ -4308,7 +4375,7 @@ class Builds:
             cur = conn.execute("INSERT INTO dieter_build_work (user_id, origin, origin_id, branch, pull_request, notes, "
                                "created_at, updated_at, repo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                (build["user_id"], origin, origin_id, branch, pull_request, notes, now, now,
-                                build.get("repo") or ""))
+                                self._project_pr_repo(build)))
             work_id = cur.lastrowid
             conn.execute("UPDATE dieter_chat_builds SET work_id = ? WHERE id = ?", (work_id, build["id"]))
         self.db._commit()
@@ -4785,7 +4852,7 @@ class Builds:
     def update(self, build_id, status="", reply="", pull_request=None, run_url="", title="", what="",
                post_ready=None, branch="", notes="", progress="", plan_limit=False, limit_reset=None,
                merged_pull_request=None, completed=False, worker_id="", attempt="", failure=None,
-               next_owner=""):
+               next_owner="", project=None):
         """The workflow calling back: progress, or its reply (added to the conversation as Dieter's). A pull request
         whose tests passed goes in his For you list (post_ready(user_id, number, title, what))."""
         build = self._row(build_id)
@@ -4827,6 +4894,11 @@ class Builds:
             fields["status"] = "failed" if status == "failed" else "replied"
         elif status in ("working", "failed"):
             fields["status"] = status
+        if build.get("project_id") and fields.get("status") == "replied":
+            wait = project_waits.dependencies(reply, project)
+            if wait:
+                # The route refreshes this snapshot after applying the build's own actions and board update.
+                fields.update(project_wait=wait, project_state=self._project_wait_state(build))
         if (reply and status != "failed" and not pull_request and not build["pull_request"]
                 and nothing_to_build(reply) and not next_phase_ready(reply)):
             fields["nothing_built"] = 1  # the picker leaves this report alone until he starts it himself
