@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import date
 from pathlib import Path
 
@@ -297,7 +298,8 @@ class Studio251MultiweekPlanTest(unittest.TestCase):
                 old_planned = store.add_session("2026-12-28", "workout", "Old generic workout", 4.0)
                 completed = store.add_session("2026-12-29", "easy", "Completed run", 5.0)
                 store.update_session(completed["id"], status="done")
-                wrote = multiweek.accept(auto_full, store, weeks_limit=4, replace_existing=True)
+                with patch.object(plan.clock, "today", return_value=date(2026, 12, 28)):
+                    wrote = multiweek.accept(auto_full, store, weeks_limit=4, replace_existing=True)
                 self.assertEqual(wrote, 4)
                 week_sessions = store.sessions("2026-12-28")
                 titles = [s["title"] for s in week_sessions]
