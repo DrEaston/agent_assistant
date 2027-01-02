@@ -68,6 +68,7 @@
       {% for unit, data in draft.items() if data %}
         <details class="card stack">
           <summary>Lesson {{ loop.index }} · {{ data.lesson|truncate(64) }}</summary>
+          <p class="small muted">Lesson {{ unit[:8] }}</p>
           {% if "edit" in course.rights %}{{ editor(unit, data) }}{% else %}{{ material(data) }}{% endif %}
         </details>
       {% endfor %}
@@ -85,6 +86,44 @@
               {{ row.changes }} · Lesson {{ row.unit[:8] }}</p>
           {% endfor %}
         </details>
+      {% endif %}
+      {% if candidate %}
+        <article class="card stack">
+          <h3>Review revision {{ course.draft }}</h3>
+          {% if before %}
+            <details class="stack">
+              <summary>Changed or removed lessons in the previous release</summary>
+              {% for unit, data in before.items() %}
+                <h4>Lesson {{ unit[:8] }} · {{ "Changed" if draft.get(unit) else "Removed" }}</h4>
+                {{ material(data) }}
+              {% endfor %}
+            </details>
+          {% endif %}
+          {% if decision %}
+            <p><strong>{{ "Approved" if decision.decision == "approve" else "Changes requested" }}</strong> by {{ decision.display_name }} · {{ decision.created }} UTC</p>
+            <p>{{ decision.reason }}</p>
+          {% else %}<p>Waiting for independent review. Anyone who edited this version since the last release cannot review it.</p>{% endif %}
+          {% if can_review %}
+            <form method="post" action="{{ url }}/review" class="stack">
+              <input type="hidden" name="revision" value="{{ course.draft }}">
+              <label>Review the technical claims, safety, assignments and rubrics. Explain your decision.
+                <textarea name="reason" maxlength="1500" required></textarea>
+              </label>
+              <div class="row">
+                <button name="decision" value="approve">Approve revision {{ course.draft }}</button>
+                <button name="decision" value="reject" class="quiet">Request changes</button>
+              </div>
+            </form>
+          {% endif %}
+          {% if "publish" in course.rights and decision and decision.decision == "approve" %}
+            <form method="post" action="{{ url }}/publish">
+              <input type="hidden" name="revision" value="{{ course.draft }}">
+              <button>Publish revision {{ course.draft }}</button>
+            </form>
+          {% endif %}
+        </article>
+      {% elif course.published and course.draft == course.published %}
+        <p>Revision {{ course.published }} is published.</p>
       {% endif %}
     </section>
   {% endif %}

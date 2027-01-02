@@ -166,6 +166,21 @@ def shared_save(request: Request, cid: int, base: int = Form(...), unit: str = F
     return RedirectResponse(f"{SHARED}/{cid}", 303)
 
 
+@router.post(SHARED + "/{cid}/review")
+def shared_review(request: Request, cid: int, revision: int = Form(...),
+                  decision: str = Form(...), reason: str = Form(...)):
+    with _classes(request) as classes:
+        classes.review(cid, revision, decision, reason)
+    return RedirectResponse(f"{SHARED}/{cid}", 303)
+
+
+@router.post(SHARED + "/{cid}/publish")
+def shared_publish(request: Request, cid: int, revision: int = Form(...)):
+    with _classes(request) as classes:
+        classes.publish(cid, revision)
+    return RedirectResponse(f"{SHARED}/{cid}", 303)
+
+
 @router.get("/academy/{campaign_id}", response_class=HTMLResponse)
 def academy_campaign(request: Request, campaign_id: int):
     campaign = _campaign_or_404(campaign_id)

@@ -17,6 +17,13 @@ CREATE TABLE IF NOT EXISTS academy_class_revisions (
     author INTEGER NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     unit TEXT NOT NULL, changes TEXT NOT NULL, content TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS academy_class_history ON academy_class_revisions(class_id,id);
+CREATE TABLE IF NOT EXISTS academy_class_reviews (
+    id INTEGER PRIMARY KEY, class_id INTEGER NOT NULL, revision INTEGER NOT NULL,
+    reviewer INTEGER NOT NULL, grant_id INTEGER, decision TEXT NOT NULL, reason TEXT NOT NULL,
+    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS academy_class_releases (
+    revision INTEGER PRIMARY KEY, class_id INTEGER NOT NULL, publisher INTEGER NOT NULL,
+    review_id INTEGER NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS academy_class_grants (
     id INTEGER PRIMARY KEY AUTOINCREMENT, class_id INTEGER NOT NULL, member INTEGER NOT NULL,
     learn INTEGER NOT NULL, edit INTEGER NOT NULL, review INTEGER NOT NULL, publish INTEGER NOT NULL,
@@ -148,7 +155,15 @@ class Classes:
                 WHERE g.class_id=? ORDER BY g.id""", (cid,)).fetchall()
         if set(course["rights"]) & {"edit", "publish", "review"}:
             view["draft"] = self.snapshot(cid, course["draft"])
-            view["history"] = self.history(cid)
+            since = course["published"] or 0
+            view["history"] = self.history(cid, 0 if "edit" in course["rights"] else since)
+            if course["draft"] != course["published"] and any(view["draft"].values()):
+                view["candidate"] = True
+                view["can_review"] = "review" in course["rights"] and self.independent(course, self.uid)
+                view["decision"] = self.decision(course)
+                previous = self.snapshot(cid, since)
+                view["before"] = {key: data for key, data in previous.items()
+                                  if data and data != view["draft"].get(key)}
         return view
 
     def snapshot(self, cid, revision):
@@ -198,3 +213,47 @@ class Classes:
                                  (revision, cid, course["draft"])).rowcount:
             raise Changed
         return None
+
+    def candidate(self, cid, right, revision):
+        course = self.access(cid, right)
+        if (revision != course["draft"] or revision == course["published"]
+                or not any(self.snapshot(cid, revision).values())):
+            raise Changed
+        return course
+
+    def independent(self, course, reviewer):
+        return not self.conn.execute("""SELECT 1 FROM academy_class_revisions
+            WHERE class_id=? AND author=? AND id>? AND id<=? LIMIT 1""",
+            (course["id"], reviewer, course["published"] or 0, course["draft"])).fetchone()
+
+    def review(self, cid, revision, decision, reason):
+        course = self.candidate(cid, "review", revision)
+        if not self.independent(course, self.uid):
+            raise PermissionError
+        if decision not in ("approve", "reject"):
+            raise ValueError("Choose approve or request changes.")
+        self.conn.execute("""INSERT INTO academy_class_reviews
+            (class_id,revision,reviewer,grant_id,decision,reason) VALUES (?,?,?,?,?,?)""",
+            (cid, revision, self.uid, course["grant_id"], decision, checked(reason, 1500)))
+
+    def decision(self, course):
+        # Never fall back to an older approval after a rejection or revocation.
+        row = self.conn.execute("""SELECT r.*, u.display_name FROM academy_class_reviews r
+            JOIN users u ON u.id=r.reviewer WHERE r.class_id=? AND r.revision=?
+            ORDER BY r.id DESC LIMIT 1""", (course["id"], course["draft"])).fetchone()
+        if row and self.independent(course, row["reviewer"]) and self.conn.execute("""
+            SELECT 1 FROM academy_class_access WHERE id=? AND actor=? AND grant_id IS ?
+            AND (actor=creator OR review=1)""", (course["id"], row["reviewer"], row["grant_id"])).fetchone():
+            return row
+
+    def publish(self, cid, revision):
+        course = self.candidate(cid, "publish", revision)
+        review = self.decision(course)
+        if not review or review["decision"] != "approve":
+            raise Changed
+        if not self.conn.execute("""UPDATE academy_classes SET published=?
+                WHERE id=? AND draft=? AND published IS ?""",
+                (revision, cid, revision, course["published"])).rowcount:
+            raise Changed
+        self.conn.execute("""INSERT INTO academy_class_releases
+            (revision,class_id,publisher,review_id) VALUES (?,?,?,?)""", (revision, cid, self.uid, review["id"]))

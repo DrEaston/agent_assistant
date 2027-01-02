@@ -142,3 +142,53 @@ class SharedTests(unittest.TestCase):
         with ThreadPoolExecutor(2) as pool:
             self.assertEqual([303, 409], sorted(pool.map(write, (self.owner, self.editor))))
         self.assertEqual(1, self.latest()["id"])
+
+    def review(self, revision, reviewer=None, decision="approve", status=303):
+        page = (reviewer or self.reviewer).post(self.url + "/review", data=dict(
+            revision=revision, reviewer=self.outside.uid, decision=decision, reason="Checked claims and rubric"))
+        self.assertEqual(status, page.status_code, page.text[:250])
+
+    def publish(self, revision, publisher=None, status=303):
+        page = (publisher or self.owner).post(self.url + "/publish", data=dict(revision=revision))
+        self.assertEqual(status, page.status_code, page.text[:250])
+
+    def test_review_excludes_all_contributors_and_expires_on_edit(self):
+        self.grant(self.editor, "edit", "review")
+        self.grant(self.reviewer, "review")
+        self.grant(self.reader, "publish")
+        self.save()
+        unit = self.latest()["unit"]
+        self.save(self.editor, base=1, unit=unit, rubric="Check A\nCheck B")
+        self.review(2, self.editor, status=404)
+        self.review(2, self.owner, status=404)
+        self.review(2, self.reader, status=404)
+        self.review(2, self.outside, status=404)
+        self.publish(2, status=409)
+        self.assertIn("Approve revision 2", self.reviewer.get(self.url).text)
+        self.review(2)
+        self.publish(2, self.reviewer, status=404)
+        self.publish(2, self.editor, status=404)
+        self.review(2, decision="reject")
+        self.publish(2, self.reader, status=409)
+        self.review(2)
+        self.assertIn("Publish revision 2", self.reader.get(self.url).text)
+        self.save(base=2, unit=unit, assignment="New challenge")
+        self.publish(2, status=409)
+        self.review(2, status=409)
+        self.publish(3, status=409)
+        self.review(3)
+        self.publish(3, self.reader)
+        self.publish(3, status=409)
+        row = self.conn.execute("""SELECT * FROM academy_class_releases p
+            JOIN academy_class_reviews r ON r.id=p.review_id""").fetchone()
+        self.assertEqual((3, self.reader.uid, self.reviewer.uid), (row["revision"], row["publisher"], row["reviewer"]))
+        self.save(base=3, unit=unit, assignment="Another challenge")
+        self.assertIn("New challenge", self.editor.get(self.url).text)
+        self.review(4, self.editor)
+        self.grant(self.editor, previous=1)
+        self.grant(self.editor, "review")
+        self.publish(4, status=409)
+        self.assertEqual(3, self.conn.execute("SELECT published FROM academy_classes").fetchone()[0])
+        self.review(4, self.editor)
+        self.publish(4)
+        self.assertEqual(2, self.conn.execute("SELECT count(*) FROM academy_class_releases").fetchone()[0])
