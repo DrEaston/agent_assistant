@@ -187,6 +187,42 @@ class AskDeeterConversationTests(unittest.TestCase):
                                  polls[0].result(timeout=5))
                 self.assertEqual({"job": None}, polls[1].result(timeout=5))
 
+    def test_paired_waits_schedule_one_step_while_studio_checks_for_repairs(self):
+        from apps.issues.lab_fixes import LabFixes
+
+        owner = self.users[0]
+        auth = f"Bearer {self.device_token(label='Bertha worker')}"
+        self.api._conversation_companion_identity(auth)  # warm up the last-used timestamp
+        body = {"models": ["gpt-test"], "evidence": "verified locally", "wait_seconds": 0, "lab_version": 2}
+        start = Barrier(2, timeout=5)
+
+        def check_in():
+            start.wait()
+            return routes.ask_companion_wait(body, auth)
+
+        with mock.patch.object(routes, "_ask_companion", CompanionBroker()), \
+                mock.patch.dict(routes._lab_versions), ThreadPoolExecutor(max_workers=3) as pool:
+            store = routes.lab_store()
+            campaign = store.start_campaign(owner, "kiwi_autonomous_ladder")["campaign_id"]
+            queue = store._queue
+
+            def queue_during_refresh(conn, *args):
+                run = queue(conn, *args)
+                # The clock uses the app connection. It must not join the open Lab transaction.
+                pool.submit(LabFixes(self.db).waiting_runs).result(timeout=5)
+                self.assertFalse(self.db.connect().in_transaction)
+                return run
+
+            with mock.patch.object(store, "_queue", queue_during_refresh), \
+                    mock.patch.object(self.db, "after_commit") as backup:
+                polls = [pool.submit(check_in) for _ in range(2)]
+                first, second = (poll.result(timeout=10) for poll in polls)
+                backup.assert_called_once_with()
+            self.assertEqual(first, second)
+            self.assertEqual(campaign, first["lab"]["start"]["campaign"])
+            rows = self.db.connect().execute("SELECT id FROM lab_runs WHERE campaign_id=?", (campaign,)).fetchall()
+            self.assertEqual([first["lab"]["start"]["run"]], [row[0] for row in rows])
+
     def test_bertha_lane_is_pinned_to_its_device_and_reports_status(self):
         bertha_token = self.device_token(label="Bertha worker")
         laptop_token = self.device_token(0)
