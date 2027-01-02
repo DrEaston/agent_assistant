@@ -10,6 +10,7 @@ The main app calls configure() at startup and includes `router`.
 
 import logging
 import re
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
@@ -19,9 +20,11 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from core import ui
+from core.invitations import PARTNER_HOME
 from core.reviews import Invalid as ReviewInvalid, ReviewStore
 
 from .manifest import APP
+from .partners import KINDS, PreviewChanged, Sharing
 from .store import MAX_PICTURE_BYTES, MAX_PICTURES, PRIORITIES, Invalid, StudioStore
 
 router = APIRouter()
@@ -161,6 +164,90 @@ def _draft_title(text, page_url, page_title, area):
 
 
 # ---------------------------------------------------------------- pages
+
+@contextmanager
+def _sharing(request):
+    origin = request.headers.get("origin")
+    if request.method == "POST" and origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
+        raise HTTPException(403, "Use the Studio form.")
+    try:
+        yield Sharing(store())
+    except PermissionError:
+        raise HTTPException(404, "Shared project unavailable or changed.") from None
+    except PreviewChanged:
+        raise HTTPException(409, "The preview changed or expired. Preview the project again.") from None
+
+
+def _partner_page(request, sharing, **context):
+    page = render("studio_partners.html", request, home=PARTNER_HOME, owner=sharing.owner,
+                  actor=_user_id(), kinds=KINDS, **context)
+    page.headers["Cache-Control"] = "private, no-store"
+    return page
+
+
+@router.get(PARTNER_HOME)
+def partner_home(request: Request, project: int = 0):
+    with _sharing(request) as sharing:
+        selection = sharing.project(project) if project else None
+        return _partner_page(request, sharing, selection=selection,
+                             recipients=sharing.recipients(project) if project else [],
+                             spaces=[s for s in sharing.spaces() if not project or s["project_id"] == project])
+
+
+@router.post(PARTNER_HOME + "/{project}/preview")
+def partner_preview(request: Request, project: int, recipient: int = Form(...)):
+    with _sharing(request) as sharing:
+        return _partner_page(request, sharing, preview=sharing.preview(project, recipient))
+
+
+@router.post(PARTNER_HOME + "/{project}/confirm")
+def partner_confirm(request: Request, project: int, recipient: int = Form(...), token: str = Form(...)):
+    with _sharing(request) as sharing:
+        share = sharing.confirm(project, recipient, token)
+        return RedirectResponse(f"{PARTNER_HOME}/{project}/{share}", 303)
+
+
+@router.get(PARTNER_HOME + "/{project}/{share}")
+def partner_editor(request: Request, project: int, share: int):
+    with _sharing(request) as sharing:
+        space = store().project_workspace(project, share)
+        permissions = space.permissions()
+        title = sharing.conn.execute("SELECT title FROM studio_share_titles WHERE share_id=?", (share,)).fetchone()
+        if not title:
+            raise PermissionError
+        priority = sharing.conn.execute("SELECT priority_score FROM projects WHERE id=? AND user_id=?",
+                                        (project, _user_id())).fetchone()
+        return _partner_page(request, sharing, title=title[0], entries=space.items(), permissions=permissions,
+                             priority=priority[0] if priority else None,
+                             project=project, url=f"{PARTNER_HOME}/{project}/{share}")
+
+
+@router.post(PARTNER_HOME + "/{project}/{share}/priority")
+def partner_priority(request: Request, project: int, share: int, score: int = Form(..., ge=1, le=5)):
+    with _sharing(request):
+        store().project_workspace(project, share).priority(score)
+        return RedirectResponse(f"{PARTNER_HOME}/{project}/{share}", 303)
+
+
+@router.post(PARTNER_HOME + "/{project}/{share}/revoke")
+def partner_revoke(request: Request, project: int, share: int):
+    with _sharing(request):
+        store().project_workspace(project, share).revoke()
+        return RedirectResponse(PARTNER_HOME, 303)
+
+
+@router.post(PARTNER_HOME + "/{project}/{share}/items")
+def partner_write(request: Request, project: int, share: int, body: str = Form(...), report: int = Form(0),
+                  kind: str = Form(""), item: int = Form(0), revision: int = Form(0)):
+    with _sharing(request):
+        space = store().project_workspace(project, share)
+        if not body.strip() or (not item and kind not in KINDS):
+            raise HTTPException(400, "Choose an item type and enter text.")
+        if item:
+            space.edit(item, revision, body)
+        else:
+            space.add(kind, body, report or None)
+        return RedirectResponse(f"{PARTNER_HOME}/{project}/{share}", 303)
 
 @router.get(BASE)
 def studio_home(request: Request, show: str = "active"):

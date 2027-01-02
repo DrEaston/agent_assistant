@@ -8,6 +8,7 @@
           ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now"), ("Morning", "/apps/issues/morning"), ("Lab", "/lab"), ("Bertha", "/apps/issues/bertha")],
     current="/apps/issues" if show == "active" else "/apps/issues?show=" ~ show) %}
   <a class="button" href="/apps/issues/development">Development</a>
+  <a class="button" href="/apps/issues/partners">Shared projects</a>
   <a class="button primary" href="/apps/issues/new">New request</a>
 {% endcall %}
 <main class="wrap">

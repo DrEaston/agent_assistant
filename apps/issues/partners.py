@@ -4,9 +4,9 @@ import hashlib
 import json
 import secrets
 
-from core.invitations import Invitations, PARTNER
+from core.invitations import PARTNER
 from database import get_current_user_id
-from .project_access import SCHEMA, ProjectWorkspace
+from .project_access import ProjectWorkspace, initialize
 
 KINDS = {"task": "Backlog task", "draft": "Studio report draft", "comment": "Note or comment",
          "artifact": "Project document", "review": "Code review note"}
@@ -33,8 +33,7 @@ class Sharing:
         self.actor = get_current_user_id()
         if not self.actor:
             raise PermissionError
-        Invitations(self.db)._conn()
-        self.conn = self.db.run_schema_once("studio_project_access", SCHEMA)
+        self.conn = initialize(self.db)
         self.db.run_schema_once("studio_sharing", SHARING)
         row = self.conn.execute("SELECT role FROM studio_project_accounts WHERE id=?", (self.actor,)).fetchone()
         if not row:
