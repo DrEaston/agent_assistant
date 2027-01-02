@@ -50,6 +50,8 @@ from core import (internal as core_internal, proxy as core_proxy, ui as core_ui,
                   invitations as named_invitations, ai_usage)
 from core import kitchen_signup, password_reset, trainer_signup
 from apps.kitchen.shopping import router as shopping
+from apps.trainer import reflections
+from core.connector import subscription
 from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
 from apps.trainer import invites as trainer_invites
 from apps.trainer import injuries as trainer_injuries
@@ -1192,6 +1194,7 @@ PILOT_APP_PATHS = {
         "/apps/trainer",
         "/trainer",
         "/privacy",
+        "/api/dieter/reflect",
         "/api/dieter/action",
         "/api/dieter/transcribe",
     ),
@@ -1527,6 +1530,9 @@ class DieterActionMessage(BaseModel):
     content: str
     page_url: str = ""
     page_title: str = ""
+    reflect_thread: str = ""
+    submission: str = ""
+    dock_thread: str = ""
     confirmation_token: str = ""
     previous_action_plan: str = ""
     conversation_history: Optional[List[dict]] = None
@@ -5252,7 +5258,7 @@ async def transcribe_upload(audio, prompt):
 
 def dieter_chat_handles(message):
     """Dieter's chat (Claude) answers on Today and every app's pages: Kitchen, Assistant, Trainer, Music, Logbook, Media
-    and Studio. (Music's playlist edits and Trainer's shoe and run notes are caught first by their own handlers.)"""
+    and Studio. (Music's playlist edits are caught first by their own handlers.)"""
     if not claude_agent.available() or (message.previous_action_plan or "").strip() or message.confirmation_token:
         return False
     path = (message.page_url or "").split("#")[0].split("?")[0]
@@ -5272,7 +5278,7 @@ def dieter_chat_warm():
     lasts an hour, so this does the work at most every 50 minutes."""
     if is_kitchen_pilot_user(get_current_user_id()) or is_trainer_pilot_user(get_current_user_id()):
         return {"ok": True}
-    if (not claude_agent.available()
+    if (current_user_id_is_admin() or not claude_agent.available()
             or time.time() - _dieter_chat_primed["at"] < 50 * 60):
         return {"ok": True}
     _dieter_chat_primed["at"] = time.time()
@@ -5342,6 +5348,8 @@ def trainer_pilot_chat_reply(message):
     access = trainer_source_policy.trainer_ai_access(db, uid)
     if not access["allowed"]:
         return {"assistant_message": access["reason"], "changed_fields": [], "do": [], "model": "none"}
+    if message.reflect_thread or reflections.requested(message.page_url):
+        return _reflect_reply(message)
     if not claude_agent.available():
         return {"assistant_message": "Ask Deeter is temporarily unavailable. Deterministic Trainer analytics still work.",
                 "changed_fields": [], "do": [], "model": "none"}
@@ -5432,6 +5440,137 @@ def kitchen_recipe_restore(meal_id: int, change_id: int):
     return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}?restored=1#history", status_code=303)
 
 
+def _dock_reply(text, **fields):
+    return {"assistant_message": text, "model": "subscription", "do": [], "changed_fields": [], **fields}
+
+
+@app.post("/api/dieter/reflect")
+def open_reflection(message: DieterActionMessage):
+    user = db.get_user_by_id(get_current_user_id())
+    if (not user or is_runner(user) or is_passcode_coach(user)
+            or (is_kitchen_pilot_user(user["id"]) and not is_trainer_pilot_user(user["id"]))):
+        raise HTTPException(403)
+    try:
+        return reflections.open_note(db, message.page_url)
+    except ValueError:
+        raise HTTPException(409, "Reopen the run in Trainer.") from None
+
+
+def _dock_turn(message, uid):
+    if not current_user_id_is_admin():
+        return None
+    if message.dock_thread:
+        try:
+            thread = chat_routes.thread_store().get(message.dock_thread)
+        except chat_routes.ThreadNotFound:
+            # A stale thread must never silently change providers.
+            return lambda prompt: None
+        if thread["provider"] in ("chatgpt", "bertha"):
+            return lambda prompt: chat_routes.subscription_turn(
+                uid, prompt, lane=thread["provider"], model=thread["model"])
+    path = urlsplit(message.page_url).path
+    if (path == "/apps/trainer" or path.startswith("/apps/trainer/") or message.reflect_thread
+            or chat_routes.dock_companion_active(uid)):
+        return lambda prompt: chat_routes.subscription_turn(uid, prompt)
+
+
+def _reflect_reply(message, turn=None):
+    owner = turn is not None
+    failure = _dock_reply("I couldn't confirm a save. Reopen the run and check After the run.",
+                          model="subscription" if owner else "claude")
+    try:
+        uid, workout, *_ = reflections.check(db, message)
+        if owner != current_user_id_is_admin():
+            return failure
+        if reflections.received(db, message):
+            return _dock_reply("Already saved to this run.", reflection_saved=True, model="none")
+        if not owner and not claude_agent.available():
+            return failure
+        previous = trainer_routes.shoe_store().for_run(workout)["note"]
+        instruction = ("Reflect is open. Propose trainer_save_run_reflection with target selected. "
+                       "The server saves the new message verbatim. Never infer effort from pain or ask for a score.")
+        proposals = []
+
+        def propose(name, args):
+            proposals.append((name, args))
+            return "Proposed"
+        opts = {} if owner else _pilot_chat_options(message, "trainer_chat")
+        model_call = subscription.adapter(turn, instruction) if owner else None
+        dieter_chat.answer(
+            dieter_chat.ChatSetup([], [], persona=instruction), message.content,
+            history=[{"role": "user", "content": previous[-800:]},
+                     {"role": "assistant", "content": "Saved on the selected run."}] if previous else [],
+            page_url="/apps/trainer", model_call=model_call, max_rounds=1,
+            model=opts.get("model"), feature_key=opts.get("feature_key", "trainer_chat"), max_tokens=256,
+            extra={"tools": [reflections.NOTE_TOOL], "dispatch": propose})
+        if (proposals != [(reflections.NOTE_TOOL["name"], {"target": "selected"})]
+                or uid != get_current_user_id() or owner != current_user_id_is_admin()):
+            return failure
+        _require_sync_backup()
+        reflections.append(db, message)
+        return _dock_reply("Saved your note to this run.", reflection_saved=True,
+                           model="subscription" if owner else "claude")
+    except (ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable) as exc:
+        return _dock_reply(str(exc), model="none")
+    except Exception:
+        if owner:
+            failure["assistant_message"] = ("The companion or selected run is unavailable. "
+                                            "Check After the run before retrying.")
+        return failure
+
+
+def _subscription_reply(message, turn):
+    uid = get_current_user_id()
+    path = urlsplit(message.page_url).path
+    trainer = path == "/apps/trainer" or path.startswith("/apps/trainer/")
+    try:
+        if message.confirmation_token:
+            if not trainer:
+                raise ValueError
+            _require_sync_backup()
+            reflections.confirm(db, message, TRAINER_TOOLS)
+            return _dock_reply("Saved in Trainer.")
+        tools = reflections.dock_tools(TRAINER_TOOLS) if trainer else []
+        schemas = {t["name"]: t["input_schema"] for t in tools}
+        proposed = []
+
+        def dispatch(name, args):
+            if (uid != get_current_user_id() or not current_user_id_is_admin() or not trainer
+                    or not trainer_connector.ai_allowed(uid) or proposed):
+                raise ToolError("Unavailable.")
+            if name not in schemas:
+                raise ToolError("Unavailable.")
+            subscription.validate(args, schemas[name])
+            if name in reflections.WRITES:
+                proposed.append((name, args))
+                return "Waiting for confirmation."
+            if name not in reflections.READS or not TRAINER_TOOLS.tools[name].read_only:
+                raise ToolError("Unavailable.")
+            return TRAINER_TOOLS.call(name, args)
+
+        instruction = ("Answer briefly. Propose edits only for an explicit request. Use trainer_shoes for pair ids. "
+                       "Use run_id on a run page. Pain ratings are never effort.")
+        call = subscription.adapter(turn, instruction)
+
+        def model_call(**kwargs):
+            if proposed:
+                return subscription.parse_response("Review the proposal.")
+            return call(**kwargs)
+        result = dieter_chat.answer(
+            dieter_chat.ChatSetup([], [trainer_nav.PAGES]), message.content,
+            (message.conversation_history or [])[-4:], page_url=path[:180],
+            model_call=model_call, max_rounds=3, extra={"tools": tools, "dispatch": dispatch})
+        if result.get("mutated") or proposed:
+            _require_sync_backup()
+        if proposed:
+            preview, token = reflections.preview(db, message, *proposed[0])
+            return _dock_reply(preview, needs_confirmation=True, confirmation_token=token)
+        return _dock_reply(result["reply"])
+    except Exception:
+        return _dock_reply("I couldn't complete that request through the companion. "
+                           "For a run note, use After the run.")
+
+
 @app.post("/api/dieter/action")
 def api_dieter_action(message: DieterActionMessage, request: Request):
     """Ask Dieter: answer, then save the exchange (core/conversations.py) so Claude can see what went wrong.
@@ -5446,6 +5585,11 @@ def api_dieter_action(message: DieterActionMessage, request: Request):
         return trainer_pilot_chat_reply(message)
     if is_kitchen_pilot_user(get_current_user_id()):
         return kitchen_pilot_chat_reply(message)
+    turn = _dock_turn(message, get_current_user_id())
+    if message.reflect_thread or reflections.requested(message.page_url):
+        return _reflect_reply(message, turn)
+    if turn or message.confirmation_token.startswith("trainer:"):
+        return _subscription_reply(message, turn) if turn else _dock_reply("Reopen Trainer to review that edit.")
     private = memory_connector.store().is_unlocked(message.memory_unlock)
     said = "(private: restricted memories were unlocked; not saved)" if private else message.content
     # Learn from his earlier chats that have gone quiet, in the background (core/memory/learn.py).
@@ -5500,27 +5644,6 @@ def dieter_action_route(message: DieterActionMessage):
     if music_routes.message_requests_playlist_action(message.content, page_url):
         _require_sync_backup()
         return music_routes.handle_playlist_action_request(message, page_url)
-
-    # On Trainer pages the older shoe-log and run-reflection handlers (they save things) take statements ("legs felt
-    # heavy, RPE 7"); questions ("how did my race go?") go to Dieter's chat with the trainer_ tools.
-    trainer_question = is_trainer_question(message.content) and dieter_chat_handles(message)
-    # A recovery check-in is waiting: his words are its answer. Dieter's chat saves them with trainer_save_recovery
-    # (the old run-reflection saver took his answer and left the check-in open, Dec 7).
-    if not trainer_question and dieter_chat_handles(message):
-        try:
-            from apps.trainer import recovery as trainer_recovery
-            trainer_question = bool(trainer_recovery.open_checkin(db, get_current_user_id()))
-        except Exception as exc:
-            print(f"Warning: recovery check-in lookup failed: {exc!r}")
-    if message_requests_trainer_shoe_log(message.content, page_url) and not trainer_question:
-        if dieter_chat_handles(message):
-            return dieter_chat_reply(message)
-        _require_sync_backup()
-        return handle_trainer_shoe_log_request(message, page_url)
-
-    if message_requests_trainer_reflection(message.content, page_url) and not trainer_question:
-        _require_sync_backup()
-        return handle_trainer_reflection_request(message, page_url)
 
     if dieter_chat_handles(message):
         return dieter_chat_reply(message)
@@ -6889,385 +7012,6 @@ TRAINER_CATEGORY_LABELS = {
 }
 
 jinja_env.globals["trainer_category_labels"] = TRAINER_CATEGORY_LABELS
-
-
-def trainer_run_page_target(page_url):
-    """The imported workout id behind a run page (/apps/trainer/run/<Strava id>) for the signed-in athlete."""
-    match = re.match(r"^/apps/trainer/run/([A-Za-z0-9]+)", urlsplit(page_url or "").path)
-    if not match:
-        return None
-    row = db.connect().execute("SELECT id FROM trainer_imported_workouts WHERE source IN ('strava', 'coros') AND external_id = ? "
-                               "AND user_id = ?", (match.group(1), get_current_user_id())).fetchone()
-    return row["id"] if row else None
-
-
-def parse_trainer_reflection_target(page_url):
-    """Find an imported workout id from the Trainer page URL."""
-    if trainer_run_page_target(page_url):
-        return trainer_run_page_target(page_url)
-    try:
-        params = dict(parse_qsl(urlsplit(page_url or "").query, keep_blank_values=True))
-        target = params.get("reflection_workout_id") or params.get("workout_id")
-        return int(target) if target and str(target).isdigit() else None
-    except (TypeError, ValueError):
-        return None
-
-
-def parse_trainer_shoe_target(page_url):
-    """Find an imported workout id for shoe logging from the Trainer page URL."""
-    if trainer_run_page_target(page_url):
-        return trainer_run_page_target(page_url)
-    try:
-        params = dict(parse_qsl(urlsplit(page_url or "").query, keep_blank_values=True))
-        target = params.get("shoe_workout_id") or params.get("workout_id")
-        return int(target) if target and str(target).isdigit() else None
-    except (TypeError, ValueError):
-        return None
-
-
-def message_requests_trainer_shoe_log(text, page_url=""):
-    """Detect Ask Dieter requests for run shoe logging."""
-    if not (page_url or "").startswith("/apps/trainer"):
-        return False
-    normalized = (text or "").lower()
-    shoe_words = any(cue in normalized for cue in ["shoe", "shoes", "spike", "spikes", "trainers", "flats"])
-    if "default" in normalized:
-        return shoe_words or mentions_saved_shoe(normalized)
-    if parse_trainer_shoe_target(page_url):
-        # On a run's page only an answer about shoes is a shoe log: "analyze my run" isn't one.
-        return shoe_words or mentions_saved_shoe(normalized)
-    log_words = any(cue in normalized for cue in ["log", "track", "mileage", "wore", "wearing", "used", "ran in", "warmup in", "workout in"])
-    return shoe_words and log_words
-
-
-def mentions_saved_shoe(normalized):
-    """True when the message names one of his saved shoes ("vaporflys 4 miles")."""
-    try:
-        names = [(row["name"] or "").lower().strip() for row in db.get_trainer_shoes()]
-    except Exception:
-        return False
-    return any(name and name in normalized for name in names)
-
-
-def trainer_shoe_prompt(workout):
-    """Ask for shoe usage details on an imported run."""
-    title = workout.get("title") if workout else "that run"
-    date = workout.get("started_at") if workout else ""
-    shoes = dicts_from_rows(db.get_trainer_shoes())
-    shoe_names = ", ".join(shoe["name"] for shoe in shoes) or "no saved shoes yet"
-    return "\n".join([
-        f"Which shoes did you use for {title}{f' ({date})' if date else ''}?",
-        f"Saved shoes: {shoe_names}.",
-        "You can answer like: trainers 2 miles warmup, spikes 4 miles workout.",
-    ])
-
-
-def extract_trainer_shoe_segments(text, shoes, default_distance_meters=None):
-    """Extract shoe usage segments from simple free text."""
-    normalized = (text or "").lower()
-    segments = []
-    for shoe in shoes:
-        name = (shoe.get("name") or "").strip()
-        if not name:
-            continue
-        name_pattern = re.escape(name.lower())
-        if not re.search(rf"\b{name_pattern}\b", normalized):
-            continue
-        window_match = re.search(rf"(.{{0,35}}\b{name_pattern}\b.{{0,45}})", normalized)
-        window = window_match.group(1) if window_match else normalized
-        miles_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:mi|mile|miles)\b", window)
-        segment_label = ""
-        for label in ["warmup", "warm-up", "workout", "cooldown", "cool-down", "race", "strides", "all"]:
-            if label in window:
-                segment_label = label.replace("-", "")
-                break
-        distance_meters = miles_to_meters(miles_match.group(1)) if miles_match else default_distance_meters
-        segments.append({
-            "shoe_id": shoe["id"],
-            "shoe_name": name,
-            "segment_label": segment_label,
-            "distance_meters": distance_meters,
-        })
-    return segments
-
-
-def trainer_run_url(workout):
-    """The new Trainer page for one imported session: its run page for Strava runs, otherwise the log."""
-    if (workout or {}).get("source", "strava") == "strava" and (workout or {}).get("external_id"):
-        return f"/apps/trainer/run/{workout['external_id']}"
-    return "/apps/trainer/log"
-
-
-def handle_trainer_shoe_log_request(message, page_url):
-    """Prompt for or save shoe usage against an imported run."""
-    store = trainer_routes.shoe_store()
-    target_id = parse_trainer_shoe_target(page_url) or parse_trainer_reflection_target(page_url)
-    if not target_id or "default" in message.content.lower():
-        return {"assistant_message": "Open Shoes to set a default, or open one run to change its shoes.",
-                "changed_fields": [], "trainer_context": True,
-                "redirect_url": "/apps/trainer/shoes", "redirect_label": "Open Shoes"}
-    workout = dict_from_row(db.get_trainer_imported_workout(target_id))
-    if not workout or workout.get("user_id") != get_current_user_id():
-        return {"assistant_message": "Choose a run in your own log.", "changed_fields": [], "trainer_context": True}
-    shoes = dicts_from_rows(db.get_trainer_shoes())
-    if not shoes:
-        return {
-            "assistant_message": "Add at least one pair on Trainer's Shoes page first, then I can log mileage against it.",
-            "changed_fields": [],
-            "trainer_context": True,
-            "redirect_url": "/apps/trainer/shoes",
-            "redirect_label": "Open Shoes",
-        }
-    segments = extract_trainer_shoe_segments(message.content, shoes, workout.get("distance_meters"))
-    if not segments:
-        return {
-            "assistant_message": trainer_shoe_prompt(workout),
-            "changed_fields": [],
-            "trainer_context": True,
-            "redirect_url": trainer_run_url(workout),
-            "redirect_label": "Open Shoe Log",
-        }
-    try:
-        store.replace(workout["id"], segments)
-    except trainer_routes.shoes.Invalid as exc:
-        return {"assistant_message": str(exc), "changed_fields": [], "trainer_context": True}
-    saved = [segment["shoe_name"] for segment in segments]
-    scan_trainer_audit_insights(user_id=workout.get("user_id"))
-    return {
-        "assistant_message": f"Saved shoe usage for {workout.get('title') or 'this run'}: {', '.join(saved)}.",
-        "changed_fields": ["trainer_workout_shoes"],
-        "trainer_context": True,
-        "redirect_url": trainer_run_url(workout),
-        "redirect_label": "Open Shoe Log",
-    }
-
-
-QUESTION_WORDS = ("how", "what", "why", "when", "where", "which", "who", "did", "do", "does", "is", "am", "are",
-                  "was", "were", "can", "could", "should", "would", "will", "compare", "tell", "explain", "show",
-                  # requests are for Dieter too ("analyze my run", "break down the reps", "look at this week")
-                  "analyze", "analyse", "analyzing", "review", "summarize", "summarise", "assess", "evaluate", "break",
-                  "look", "check", "give", "help", "plan", "predict", "rate", "grade", "walk", "talk", "go", "find",
-                  "figure", "estimate", "recap")
-REQUEST_PHRASES = ("analy", "break down", "breakdown", "how did", "how was", "what do you think", "thoughts on",
-                   "look at", "go over", "go through")
-
-
-def is_trainer_question(text):
-    """A question for Dieter ("how did my race go?") rather than a note to save ("legs felt heavy, RPE 7")."""
-    lowered = (text or "").lower()
-    words = re.findall(r"[a-z']+", lowered)
-    return ("?" in lowered or bool(words and words[0].split("'")[0] in QUESTION_WORDS)
-            or any(phrase in lowered for phrase in REQUEST_PHRASES))
-
-
-def message_requests_trainer_reflection(text, page_url=""):
-    """Detect Ask Dieter requests that should become run reflections."""
-    if not (page_url or "").startswith("/apps/trainer"):
-        return False
-    normalized = (text or "").lower()
-    cues = [
-        "how the run went",
-        "run went",
-        "felt",
-        "rpe",
-        "legs",
-        "sore",
-        "pain",
-        "ache",
-        "inserts",
-        "shoes",
-        "bike",
-        "sleep",
-        "fuel",
-        "hydration",
-        "reflect",
-        "reflection",
-        "post-run",
-        "post run",
-    ]
-    return any(cue in normalized for cue in cues)
-
-
-def extract_trainer_reflection_fields(text):
-    """Extract lightweight subjective run-note fields from free text."""
-    source = text or ""
-    normalized = source.lower()
-    rpe = None
-    rpe_match = re.search(r"\b(?:rpe|effort|felt like)?\s*(10|[1-9])\s*(?:/10)?\b", normalized)
-    if rpe_match:
-        rpe = int(rpe_match.group(1))
-
-    feel = ""
-    for label, keywords in [
-        ("great", ["great", "excellent", "amazing", "smooth"]),
-        ("good", ["good", "solid", "fine"]),
-        ("normal", ["normal", "okay", "ok", "average"]),
-        ("flat", ["flat", "sluggish", "heavy", "tired"]),
-        ("bad", ["bad", "rough", "awful", "terrible", "poor"]),
-    ]:
-        if any(word in normalized for word in keywords):
-            feel = label
-            break
-
-    body_keywords = [
-        "foot", "feet", "arch", "calf", "calves", "achilles", "knee", "hip", "back",
-        "hamstring", "quad", "glute", "ankle", "shin", "plantar",
-    ]
-    context_keywords = [
-        "bike", "biked", "cycling", "inserts", "insert", "shoes", "shoe",
-        "sleep", "stress", "sick", "illness", "fuel", "fueling", "hydration",
-        "dehydrated", "heat", "hot", "travel", "work",
-    ]
-    body_flags = sorted({word for word in body_keywords if re.search(rf"\b{re.escape(word)}s?\b", normalized)})
-    context_flags = sorted({word for word in context_keywords if re.search(rf"\b{re.escape(word)}\b", normalized)})
-
-    missing = []
-    if rpe is None:
-        missing.append("RPE 1-10")
-    if not feel:
-        missing.append("how it felt")
-    if not body_flags:
-        missing.append("body/leg symptoms")
-    if not context_flags:
-        missing.append("context like bike load, inserts, shoes, sleep, fuel, stress")
-
-    return {
-        "rpe": rpe,
-        "feel": feel,
-        "body_flags": body_flags,
-        "context_flags": context_flags,
-        "missing": missing,
-    }
-
-
-def trainer_reflection_prompt(workout, missing=None):
-    """Ask for enough detail to save a useful run reflection."""
-    title = workout.get("title") if workout else "that run"
-    date = workout.get("started_at") if workout else ""
-    missing = missing or []
-    questions = [
-        "RPE 1-10?",
-        "How did it feel overall?",
-        "Anything notable in legs/feet/body?",
-        "Any context: bike load, new inserts/shoes, sleep, fueling, stress, weather?",
-    ]
-    if missing:
-        questions = [q for q in questions if any(key.lower() in q.lower() for key in missing)] or questions
-    return "\n".join([
-        f"Let's capture notes for {title}{f' ({date})' if date else ''}.",
-        "Answer in a sentence or two:",
-        *[f"- {question}" for question in questions],
-    ])
-
-
-def trainer_recent_load_context(user_id=None, weeks=4):
-    """Return a compact recent Strava load summary for Ask Dieter prompts."""
-    summaries = [
-        trainer_weekly_summary_view(row)
-        for row in db.get_trainer_weekly_run_summaries(user_id=user_id, weeks=weeks)
-    ]
-    lines = []
-    for week in summaries:
-        parts = [
-            week.get("week_label") or "week",
-            f"{int(week.get('run_count') or 0)} runs",
-        ]
-        if week.get("distance_miles"):
-            parts.append(f"{week['distance_miles']:.1f} mi")
-        if week.get("moving_time_hours"):
-            parts.append(f"{week['moving_time_hours']:.1f} hr")
-        if week.get("load_score"):
-            parts.append(f"load {week['load_score']:.0f}")
-        lines.append(" - ".join(parts))
-    return "\n".join(lines)
-
-
-def handle_trainer_reflection_request(message, page_url):
-    """Prompt for or save subjective notes about an imported run."""
-    target_id = parse_trainer_reflection_target(page_url)
-    workout = dict_from_row(db.get_trainer_imported_workout(target_id)) if target_id else None
-    if not workout:
-        workout = dict_from_row(db.get_latest_trainer_imported_workout())
-    if not workout:
-        return {
-            "assistant_message": "I do not see an imported run yet. Pull your Strava runs first, then I can ask how one went.",
-            "changed_fields": [],
-            "trainer_context": True,
-        }
-    if workout.get("user_id") != get_current_user_id():
-        return {
-            "assistant_message": "I can view shared athlete notes, but only the athlete can add reflections to their own run.",
-            "changed_fields": [],
-            "trainer_context": True,
-        }
-
-    fields = extract_trainer_reflection_fields(message.content)
-    enough_to_save = fields["rpe"] is not None and (fields["feel"] or fields["body_flags"] or fields["context_flags"])
-    if not enough_to_save:
-        recent_load = trainer_recent_load_context(workout.get("user_id"))
-        prompt = trainer_reflection_prompt(workout, fields["missing"])
-        if recent_load:
-            prompt = f"{prompt}\n\nRecent Strava load:\n{recent_load}"
-        return {
-            "assistant_message": prompt,
-            "changed_fields": [],
-            "trainer_context": True,
-            "redirect_url": trainer_run_url(workout),
-            "redirect_label": "Open Run Reflection",
-        }
-
-    reflection_id = db.add_trainer_run_reflection(
-        workout["id"],
-        rpe=fields["rpe"],
-        feel=fields["feel"],
-        body_flags=fields["body_flags"],
-        context_flags=fields["context_flags"],
-        notes=message.content.strip(),
-        missing_fields=fields["missing"],
-    )
-    trainer_injuries.capture_reflection(db, workout["user_id"], reflection_id)
-    scan_trainer_audit_insights(user_id=workout.get("user_id"))
-    missing_note = f"\nMissing detail for later: {', '.join(fields['missing'])}." if fields["missing"] else ""
-    return {
-        "assistant_message": "\n".join([
-            f"Saved reflection #{reflection_id} for {workout.get('title') or 'this run'}.",
-            f"RPE: {fields['rpe']}/10",
-            f"Feel: {fields['feel'] or 'not specified'}",
-            f"Body flags: {', '.join(fields['body_flags']) or 'none noted'}",
-            f"Context flags: {', '.join(fields['context_flags']) or 'none noted'}",
-            missing_note.strip(),
-        ]).strip(),
-        "changed_fields": ["trainer_run_reflection"],
-        "trainer_context": True,
-        "redirect_url": trainer_run_url(workout),
-        "redirect_label": "Open Run Reflection",
-    }
-
-
-def trainer_weekly_summary_view(row):
-    """Format an imported Strava weekly summary for Trainer views."""
-    item = dict(row)
-    distance_meters = float(item.get("distance_meters") or 0)
-    moving_time_seconds = int(item.get("moving_time_seconds") or 0)
-    average_speed_mps = float(item.get("average_speed_mps") or 0)
-    suffer_score = float(item.get("suffer_score") or 0)
-    average_hr = float(item.get("average_heartrate") or 0)
-    minutes = moving_time_seconds / 60 if moving_time_seconds else 0
-    fallback_load = (minutes * average_hr / 100) if minutes and average_hr else 0
-    item["distance_miles"] = distance_meters / 1609.344 if distance_meters else 0
-    item["moving_time_hours"] = moving_time_seconds / 3600 if moving_time_seconds else 0
-    item["average_pace_min_per_mile"] = 26.8224 / average_speed_mps if average_speed_mps else 0
-    item["load_score"] = suffer_score or fallback_load
-    return item
-
-
-def miles_to_meters(value):
-    """Convert a form mileage value to meters."""
-    try:
-        miles = float(value)
-    except (TypeError, ValueError):
-        return None
-    return max(miles, 0) * 1609.344
 
 
 def parse_json_list(value):

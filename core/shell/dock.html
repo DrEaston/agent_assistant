@@ -179,8 +179,13 @@
     follow();
   }
 
+  let reflectThread = "", retry = null;
+  const reflecting = new URLSearchParams(location.search).has("reflection_workout_id");
   async function send(content, confirming) {
+    if (reflecting && (!reflectThread || input.disabled)) return;
+    if (reflecting && retry?.content !== content) retry = {content, id: crypto.randomUUID()};
     if (!content) return;
+    if (reflecting) mic.disabled = true;
     if (!confirming) { say("me", content); history.push({ role: "user", content }); }
     const deepBox = $("ask-deep");
     const useDeep = Boolean(deepBox && deepBox.checked);
@@ -194,6 +199,8 @@
         body: JSON.stringify({
           content: confirming ? pending.content : content,
           page_title: document.title,
+          reflect_thread: reflectThread, submission: retry?.id || "",
+          dock_thread: sessionStorage.getItem("ask-deeter-thread") || "",
           page_url: location.pathname + location.search + location.hash,
           confirmation_token: confirming ? pending.token : "",
           previous_action_plan: confirming ? (pending.previous || "") : (pending ? pending.plan : ""),
@@ -204,6 +211,8 @@
       });
       const data = await r.json();
       thinking.remove();
+      if (data.reflection_saved) retry = null;
+      else if (reflecting) input.value = content;
       const answer = data.assistant_message || data.response || data.detail || "Sorry, I couldn't answer that.";
       const link = data.redirect_url && data.redirect_label ? { url: data.redirect_url, label: data.redirect_label } : null;
       say("dieter", answer, link);
@@ -228,8 +237,10 @@
       }
     } catch (e) {
       thinking.remove();
+      if (reflecting) input.value = content;
       say("dieter", "That didn't go through. Check the connection and try again.");
     } finally {
+      if (reflecting) mic.disabled = false;
       input.disabled = false; $("ask-send").disabled = false; input.focus();
     }
   }
@@ -323,7 +334,26 @@
     history.push({ role: "assistant", content: question, opened: true });
   }
   const asked = new URLSearchParams(location.search).get("dieter_asks");
-  if (asked) {
+  if (reflecting) {
+    input.disabled = true;
+    $("ask-send").disabled = mic.disabled = true;
+    const url = new URL(location.href);
+    url.searchParams.delete("dieter_asks");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    // Closing Reflect ends its save permission. Refresh the form from the saved note.
+    sheet.addEventListener("close", () => {
+      url.searchParams.delete("reflection_workout_id");
+      location.replace(url.href);
+    }, {once: true});
+    fetch("/api/dieter/reflect", {method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({content: "", page_url: url.pathname + url.search})})
+      .then(r => r.json()).then(data => {
+        if (!data.token) throw new Error();
+        reflectThread = data.token;
+        input.disabled = $("ask-send").disabled = mic.disabled = false;
+        ask(data.prompt);
+      }).catch(() => ask("I couldn't open that run. Reopen it in Trainer and use After the run."));
+  } else if (asked) {
     const url = new URL(location.href);
     url.searchParams.delete("dieter_asks");
     window.history.replaceState(null, "", url.pathname + url.search + url.hash);

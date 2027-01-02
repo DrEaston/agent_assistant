@@ -357,13 +357,19 @@ class ShoeStore:
                              "VALUES (?, ?, ?, ?, ?)", rows)
             self._commit()
 
-    def save(self, workout_id, shoe_id=None, feel=None, note="", clear=False):
+    def save(self, workout_id, shoe_id=None, feel=None, note="", clear=False, *, clear_feel=False):
+        with self.db._write_lock:
+            self._save(workout_id, shoe_id, feel, note, clear, clear_feel)
+
+    def _save(self, workout_id, shoe_id, feel, note, clear, clear_feel):
         """Save the check-in: the pair (the whole run on it), how it felt and a note. Saving again replaces it."""
         self._workout(workout_id)
         conn = self._conn()
-        note = " ".join(str(note or "").split())[:500]
+        note = " ".join(str(note or "").split())[:8000]
         rpe = None
         if feel not in (None, ""):
+            if clear_feel or type(feel) not in (int, str):
+                raise Invalid("Choose one effort from 1 to 10 or clear it.")
             try:
                 rpe = int(feel)
             except ValueError:
@@ -372,15 +378,16 @@ class ShoeStore:
                 raise Invalid("How it felt is 1 to 10.")
         if clear or shoe_id:
             self.replace(workout_id, [] if clear else [{"shoe_id": shoe_id}])
-        if rpe is not None or note:
+        if rpe is not None or note or clear_feel:
             old = conn.execute("SELECT id FROM trainer_run_reflections WHERE imported_workout_id = ? AND user_id = ? "
                                "ORDER BY id DESC LIMIT 1", (workout_id, self._user())).fetchone()
             if old:
-                conn.execute("UPDATE trainer_run_reflections SET rpe = COALESCE(?, rpe), notes = CASE WHEN ? != '' "
+                conn.execute("UPDATE trainer_run_reflections SET "
+                             "rpe = CASE WHEN ? THEN NULL ELSE COALESCE(?, rpe) END, notes = CASE WHEN ? != '' "
                              "THEN ? ELSE notes END, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                             (rpe, note, note, old["id"]))
+                             (clear_feel, rpe, note, note, old["id"]))
                 reflection_id = old["id"]
-            else:
+            elif rpe is not None or note:
                 reflection_id = conn.execute(
                     "INSERT INTO trainer_run_reflections (imported_workout_id, user_id, rpe, notes) "
                     "VALUES (?, ?, ?, ?)", (workout_id, self._user(), rpe, note)).lastrowid

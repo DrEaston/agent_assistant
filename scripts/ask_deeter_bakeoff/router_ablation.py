@@ -148,6 +148,8 @@ def multi_app_splits():
         _row("clarify", "Delete the project named Sunset", split_tag="write"),
         _row("clarify", "Add milk to my grocery list", split_tag="write"),
         _row("clarify", "Save a note about tea", split_tag="write"),
+        _row("clarify", "Easy run, stiff back after lifting boxes.", split_tag="write"),
+        _row("clarify", "Back pain 2/10, disappeared after five minutes. Neck 1/10.", split_tag="write"),
         _row("clarify", "Update my running shoe mileage", split_tag="write"),
         _row("clarify", "Remove the todo about taxes", split_tag="write"),
         _row("clarify", "Cancel the build in Studio", split_tag="write"),

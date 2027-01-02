@@ -23,10 +23,10 @@ class SemanticTests(unittest.TestCase):
         for name, metrics in card.items():
             self.assertTrue({"first", "top3", "args", "clarify_precision", "clarify_recall",
                              "unwanted_write_rate", "unwanted_read_rate", "p50_ms", "p95_ms"} <= metrics.keys())
-            self.assertEqual(metrics["cases"], 64)
+            self.assertEqual(metrics["cases"], 67)  # 32 standard and 35 hard, including three run notes
             groups = report["breakdown"][name]
             self.assertEqual(groups["standard"]["cases"], 32)
-            self.assertEqual(sum(g["cases"] for k, g in groups.items() if k != "overall"), 64)
+            self.assertEqual(sum(g["cases"] for k, g in groups.items() if k != "overall"), metrics["cases"])
         self.assertGreater(card["semantic_cascade"]["escalation_rate"], 0)
 
     def test_missing_model_stops_before_import(self):

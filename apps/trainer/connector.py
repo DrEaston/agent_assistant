@@ -15,6 +15,7 @@ Use trainer_supplement_run for running the watch missed. Rest between repeats is
 Use trainer_shoes for saved pairs. Only change the default when explicitly requested.
 "I wore ..." is a correction for one run (trainer_set_run_shoes). Prefer the current run page's run_id
 unless he named another run. Don't ask for shoe confirmation after a run.
+Pain ratings belong only in the note. Only use feel for explicitly stated overall effort or RPE.
 Run reflections and recovery check-ins are transactional
 unless he asks for analysis or coaching. Save every supplied field, then acknowledge only what was recorded in one
 short sentence (for example, "Logged — legs felt good, RPE 4."). Don't recap the run, invent a value, coach him
@@ -606,14 +607,17 @@ def save_run_reflection(args):
                                                     .total_seconds()) if r["start"] else 1e9 for r in g))]
     note = str(args.get("note") or "").strip()
     feel = args.get("feel")
-    if not note and feel in (None, ""):
+    clear = args.get("clear_feel") is True
+    if clear and feel not in (None, ""):
+        raise ToolError("Choose either feel or clear_feel.")
+    if not note and not clear and feel in (None, ""):
         raise ToolError("Give the note or how it felt (1 to 10).")
     try:
         for run in groups[0]:
-            store.save(run["id"], feel=feel, note=note)
+            store.save(run["id"], feel=feel, note=note, clear_feel=clear)
     except shoes.Invalid as exc:
         raise ToolError(str(exc)) from None
-    dismissed = recovery.answer_open_for_runs(
+    dismissed = None if clear and not note else recovery.answer_open_for_runs(
         db, notify_routes.store(), user, {key for run in groups[0] for key in sessions.ids(run)},
         note or f"Feel {feel}/10")
     result = {"saved": True, "dismissed_checkin": dismissed is not None, "suppressed_prompts": True,
@@ -1012,7 +1016,9 @@ def tools():
               "time": {"type": "string", "description": "When the session started, like 07:15, if he ran more "
                                                         "than once that day."},
               "note": {"type": "string", "description": "His own words."},
-              "feel": {"type": "integer", "minimum": 1, "maximum": 10}}),
+              "clear_feel": {"type": "boolean", "description": "Explicitly remove an incorrect effort."},
+              "feel": {"type": "integer", "minimum": 1, "maximum": 10,
+                       "description": "Only explicit overall effort, never pain severity."}}),
         Tool("trainer_injury_record", "Record an injury or symptom update",
              "Save one health/training statement exactly once, preserving the original words and provenance. Use "
              "for a symptom, trend, intervention or response the person just reported or an authorized assistant "
