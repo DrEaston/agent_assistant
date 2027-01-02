@@ -104,7 +104,7 @@ def list_invites(args):
     if wanted and wanted not in STATUSES:
         raise ToolError("status is pending, accepted, expired or revoked.")
     app = _app(args["app"]) if args.get("app") else ""
-    items = [_summary(item) for item in Invitations(db).list()["invitations"]]
+    items = [_summary(item) for item in Invitations(db).list()["invitations"] if item["app"] in APPS]
     items = [i for i in items if (not wanted or i["status"] == wanted) and (not app or i["app"] == app)]
     counts = {status: sum(1 for i in items if i["status"] == status) for status in STATUSES}
     return {"invites": items[:50], "counts": counts,
@@ -114,7 +114,7 @@ def list_invites(args):
 def cancel(args):
     db, _ = _admin()
     store = Invitations(db)
-    invites = store.list()["invitations"]
+    invites = [item for item in store.list()["invitations"] if item["app"] in APPS]
     if args.get("id") not in (None, ""):
         try:
             wanted = int(args["id"])

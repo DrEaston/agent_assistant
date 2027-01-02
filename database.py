@@ -1200,6 +1200,8 @@ class Database:
 
     def share_project(self, project_id, shared_with_user_id, permission="view"):
         """Share a project/plan with another user."""
+        if permission not in ("view", "edit"):
+            return False
         owner_user_id = self._active_user_id()
         self.connect()
         cursor = self.conn.cursor()
@@ -1207,7 +1209,10 @@ class Database:
             "SELECT 1 FROM projects WHERE id = ? AND user_id = ?",
             (project_id, owner_user_id),
         ).fetchone()
-        if not owned:
+        if not owned or cursor.execute(
+            "SELECT 1 FROM users WHERE id IN (?, ?) AND role='development_partner'",
+            (owner_user_id, shared_with_user_id),
+        ).fetchone():
             self.close()
             return False
         cursor.execute(
@@ -1261,7 +1266,7 @@ class Database:
             self.close()
             return False
         recipient = cursor.execute(
-            "SELECT 1 FROM users WHERE id = ? AND status = 'active'",
+            "SELECT 1 FROM users WHERE id = ? AND status = 'active' AND role <> 'development_partner'",
             (shared_with_user_id,),
         ).fetchone()
         if not recipient:
@@ -1342,7 +1347,7 @@ class Database:
             SELECT 'meal', recipe_complete_meals.id, recipe_complete_meals.user_id, users.id, 'view', 'household'
             FROM recipe_complete_meals
             JOIN users ON users.id != recipe_complete_meals.user_id
-            WHERE recipe_complete_meals.user_id IS NOT NULL
+            WHERE recipe_complete_meals.user_id IS NOT NULL AND users.role <> 'development_partner'
             {membership_filter}
             """
         )
@@ -1353,7 +1358,7 @@ class Database:
             SELECT 'component', recipe_components.id, recipe_components.user_id, users.id, 'view', 'household'
             FROM recipe_components
             JOIN users ON users.id != recipe_components.user_id
-            WHERE recipe_components.user_id IS NOT NULL
+            WHERE recipe_components.user_id IS NOT NULL AND users.role <> 'development_partner'
             {membership_filter}
             """
         )
@@ -1718,6 +1723,7 @@ class Database:
                 SELECT DISTINCT projects.*
                 FROM projects
                 LEFT JOIN project_shares ON project_shares.project_id = projects.id
+                    AND project_shares.permission IN ('view', 'edit')
                 WHERE projects.status = 'active'
                   AND (projects.user_id = ? OR project_shares.shared_with_user_id = ?)
                 ORDER BY projects.priority_score DESC, projects.updated_at DESC
@@ -1739,6 +1745,7 @@ class Database:
         if user_id:
             cursor.execute(f"""SELECT DISTINCT projects.* FROM projects
                 LEFT JOIN project_shares ON project_shares.project_id = projects.id
+                    AND project_shares.permission IN ('view', 'edit')
                 WHERE (projects.user_id = ? OR project_shares.shared_with_user_id = ?) {status_clause}
                 ORDER BY projects.priority_score DESC, projects.updated_at DESC""", (user_id, user_id))
         else:
@@ -1850,7 +1857,8 @@ class Database:
         )
         cursor.execute(
             "INSERT OR IGNORE INTO project_shares (project_id, owner_user_id, shared_with_user_id, permission) "
-            "SELECT ?, owner_user_id, shared_with_user_id, permission FROM project_shares WHERE project_id = ?",
+            "SELECT ?, owner_user_id, shared_with_user_id, permission FROM project_shares WHERE project_id = ? "
+            "AND permission IN ('view', 'edit')",
             (destination_project_id, source_project_id),
         )
         cursor.execute("DELETE FROM project_shares WHERE project_id = ?", (source_project_id,))
@@ -1880,6 +1888,7 @@ class Database:
                 SELECT DISTINCT projects.*
                 FROM projects
                 LEFT JOIN project_shares ON project_shares.project_id = projects.id
+                    AND project_shares.permission IN ('view', 'edit')
                 WHERE projects.id = ?
                   AND (projects.user_id = ? OR project_shares.shared_with_user_id = ?)
                 """,
@@ -1902,6 +1911,7 @@ class Database:
                 SELECT DISTINCT projects.*
                 FROM projects
                 LEFT JOIN project_shares ON project_shares.project_id = projects.id
+                    AND project_shares.permission IN ('view', 'edit')
                 WHERE projects.name = ?
                   AND (projects.user_id = ? OR project_shares.shared_with_user_id = ?)
                 """,

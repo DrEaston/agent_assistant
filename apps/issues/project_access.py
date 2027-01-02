@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS studio_shared_items (
     share_id INTEGER NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('task', 'draft', 'comment', 'artifact', 'review')),
     body TEXT NOT NULL,
+    report_item_id INTEGER,
     author_id INTEGER NOT NULL,
     updated_by INTEGER NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1
@@ -93,6 +94,16 @@ _SCOPE = """
 """
 
 
+def _upgrade_items(conn):
+    if "report_item_id" not in {row[1] for row in conn.execute("PRAGMA table_info(studio_shared_items)")}:
+        conn.execute("ALTER TABLE studio_shared_items ADD COLUMN report_item_id INTEGER")
+
+
+def initialize(db):
+    Invitations(db)._conn()
+    return db.run_schema_once("studio_project_access", SCHEMA, _upgrade_items)
+
+
 class ProjectWorkspace:
     """One recipient's shared version of a project, bound to the request actor."""
 
@@ -102,8 +113,7 @@ class ProjectWorkspace:
         self.share_id = share_id
         self.actor = get_current_user_id()
         self._params()
-        Invitations(db)._conn()  # Membership schema may not exist on an older installation.
-        db.run_schema_once("studio_project_access", SCHEMA)
+        initialize(db)
 
     def _params(self):
         if (any(type(value) is not int or value <= 0 for value in
@@ -138,7 +148,7 @@ class ProjectWorkspace:
 
     def items(self):
         rows = self.db.connect().execute(f"""
-            SELECT i.id, i.kind, i.body, i.author_id, i.updated_by, i.revision
+            SELECT i.id, i.kind, i.body, i.author_id, i.updated_by, i.revision, i.report_item_id
             FROM ({self._scope()}) s LEFT JOIN studio_shared_items i ON i.share_id = s.share_id
             ORDER BY i.id
         """, self._params()).fetchall()
@@ -158,14 +168,26 @@ class ProjectWorkspace:
             self.db._commit()
         return rows[0][0]
 
-    def add(self, kind, body):
+    def priority(self, score):
+        if score not in range(1, 6):
+            raise ValueError("Choose a priority from 1 to 5.")
+        self._write(f"""
+            UPDATE projects SET priority_score=:score, updated_at=CURRENT_TIMESTAMP
+            WHERE id=:project AND user_id=:actor AND EXISTS (SELECT 1 FROM ({self._scope()}))
+            RETURNING id
+        """, score=score)
+
+    def add(self, kind, body, report=None):
         if kind not in ("task", "draft", "comment", "artifact", "review"):
             raise ValueError("Unknown shared item kind")
         return self._write(f"""
-            INSERT INTO studio_shared_items(share_id, kind, body, author_id, updated_by)
-            SELECT share_id, :kind, :body, :actor, :actor FROM ({self._scope()})
+            INSERT INTO studio_shared_items(share_id, kind, body, author_id, updated_by, report_item_id)
+            SELECT share_id, :kind, :body, :actor, :actor, :report FROM ({self._scope()})
+            WHERE :report IS NULL OR (:kind='comment' AND EXISTS (
+                SELECT 1 FROM studio_shared_items WHERE id=:report AND share_id=:share AND kind='draft'
+            ))
             RETURNING id
-        """, kind=kind, body=body)
+        """, kind=kind, body=body, report=report)
 
     def edit(self, item_id, revision, body):
         """Require the revision seen by the editor. Only authors change their own remarks."""

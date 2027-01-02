@@ -522,6 +522,10 @@ def project_detail(request: Request, project_id: int):
     todos = [pages.todo_view(dict(r)) for r in _db().get_scheduler_items(status="open", limit=100)
              if dict(r).get("project_id") == project_id]
     lives_in = repo_store().lives_in(project_id)
+    project["can_share_studio"] = (
+        project.get("user_id") == get_current_user_id() and (request.state.current_user or {}).get("role") == "admin"
+        and project.get("project_type") in ("general", "technical") and project.get("status") == "active"
+        and not lives_in.startswith("local:"))
     from core import project_prompts
 
     try:

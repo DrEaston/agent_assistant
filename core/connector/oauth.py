@@ -28,6 +28,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core import ui
+from core.invitations import PARTNER
 
 SCOPE = "dieter"
 ACCESS_SECONDS = 60 * 60
@@ -371,11 +372,11 @@ class OAuth:
 
 
 def usable(user):
-    """A signed-in person who may connect Claude: active, and not the shared read-only guest."""
+    """Development Partners only use the scoped Studio web editor."""
     if not user:
         return None
     user = dict(user)
-    if user.get("status", "active") != "active" or user.get("role") == "guest" or not user.get("id"):
+    if user.get("status", "active") != "active" or user.get("role") in ("guest", PARTNER) or not user.get("id"):
         return None
     return user
 

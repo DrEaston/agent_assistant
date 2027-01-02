@@ -1,0 +1,97 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Shared Studio projects{% endblock %}
+{% block dock %}{% if owner %}{{ super() }}{% endif %}{% endblock %}
+{% block report %}{% endblock %}
+{% block content %}
+{% call ui.page_header(title or "Shared Studio projects") %}
+  {% if url or selection or preview %}<a class="button" href="{{ home }}">All shared projects</a>{% endif %}
+  {% if not owner %}<form method="post" action="/logout"><button>Log out</button></form>{% endif %}
+{% endcall %}
+<main class="wrap stack">
+  {% if preview %}
+    <h2>Share {{ preview.project.name }} with {{ preview.target.display_name }}?</h2>
+    <p>{{ preview.target.email }} will see the project name and all {{ preview.entries|length }} items below.
+      Check for private details. You can both edit this copy. Later private updates stay separate.</p>
+    {% for kind, text in preview.entries %}
+    <article class="card stack"><h3>{{ kinds[kind] }}</h3>
+      {% for line in text.splitlines() %}<div>{{ line }}</div>{% endfor %}
+    </article>
+    {% endfor %}
+    <form class="row" method="post" action="{{ home }}/{{ preview.project.id }}/confirm">
+      <input type="hidden" name="recipient" value="{{ preview.target.id }}">
+      <input type="hidden" name="token" value="{{ preview.token }}">
+      <button class="primary">Share this copy</button>
+      <a href="{{ home }}?project={{ preview.project.id }}">Cancel</a>
+    </form>
+  {% elif url %}
+    <p>This is a shared copy. Drafts and review notes stay here and never start a build.</p>
+    {% if "priority" in permissions %}
+    <form class="card row" method="post" action="{{ url }}/priority">
+      <label>Project priority<select name="score">
+      {% for score in range(1,6) %}<option {% if priority == score %}selected{% endif %}>{{ score }}</option>{% endfor %}
+      </select></label><button>Set priority</button>
+    </form>
+    {% endif %}
+    {% for entry in entries %}
+    <article class="card stack" id="item-{{ entry.id }}">
+      <h3>{{ kinds[entry.kind] }}{% if entry.kind == "draft" %} #{{ entry.id }}{% endif %}</h3>
+      {% if entry.report_item_id %}<a href="#item-{{ entry.report_item_id }}">On draft #{{ entry.report_item_id }}</a>{% endif %}
+      <p class="small muted">Last edited by {{ "you" if entry.updated_by == actor else "your collaborator" }}</p>
+      {% for line in entry.body.splitlines() %}<div>{{ line }}</div>{% endfor %}
+      {% if entry.kind not in ("comment", "review") or entry.author_id == actor %}
+      <details><summary>Edit</summary>
+        <form class="stack" method="post" action="{{ url }}/items">
+          <input type="hidden" name="item" value="{{ entry.id }}">
+          <input type="hidden" name="revision" value="{{ entry.revision }}">
+          <label>{{ kinds[entry.kind] }}<textarea name="body" required>{{ entry.body }}</textarea></label>
+          <button>Save changes</button>
+        </form>
+      </details>
+      {% endif %}
+      {% if entry.kind == "draft" %}
+      <form class="stack" method="post" action="{{ url }}/items">
+        <input type="hidden" name="report" value="{{ entry.id }}">
+        <input type="hidden" name="kind" value="comment">
+        <label>Comment on this draft<textarea name="body" required></textarea></label>
+        <button>Add comment</button>
+      </form>
+      {% endif %}
+    </article>
+    {% endfor %}
+    <form class="card stack" method="post" action="{{ url }}/items">
+      <label>Add to this copy<select name="kind">
+      {% for key, label in kinds.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+      </select></label>
+      <label>Text<textarea name="body" required></textarea></label>
+      <button class="primary">Add shared item</button>
+    </form>
+    {% if "revoke" in permissions %}
+    <form method="post" action="{{ url }}/revoke"><button>Stop sharing this copy</button></form>
+    {% endif %}
+  {% else %}
+    {% if selection %}
+    <h2>{{ selection.name }}</h2>
+    {% if recipients %}
+    <form class="card stack" method="post" action="{{ home }}/{{ selection.id }}/preview">
+      <label>Development Partner<select name="recipient">
+        {% for user in recipients %}<option value="{{ user.id }}">{{ user.display_name }} ({{ user.email }})</option>{% endfor %}
+      </select></label>
+      <button class="primary">Preview what they will see</button>
+    </form>
+    {% else %}<p>No additional partners available. <a href="/admin/members">Manage invitations in Members</a></p>{% endif %}
+    {% elif owner %}<p>To share a project, open it in <a href="/apps/assistant/projects">Projects</a> and choose Share with a Development Partner.</p>{% endif %}
+    {% for space in spaces %}
+    <article class="card stack">
+      {% if space.closed %}{{ space.title }} is unavailable.
+      {% else %}<a href="{{ home }}/{{ space.project_id }}/{{ space.share_id }}">{{ space.title }}</a>{% endif %}
+      {% if space.owner_user_id == actor %}
+      <form method="post" action="{{ home }}/{{ space.project_id }}/{{ space.share_id }}/revoke">
+        <button>Stop sharing with {{ space.recipient }}</button>
+      </form>
+      {% endif %}
+    </article>
+    {% else %}{{ ui.empty("No shared projects yet.") }}{% endfor %}
+  {% endif %}
+</main>
+{% endblock %}
