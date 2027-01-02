@@ -1,0 +1,91 @@
+"""Shared Academy classes with synthetic members and no external calls."""
+import secrets
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from apps.academy import routes
+from apps.academy.store import AcademyStore
+from core.invitations import Invitations, PARTNER
+from database import Database
+
+HOME = "/academy/shared"
+
+
+class SharedTests(unittest.TestCase):
+    def setUp(self):
+        import api
+        self.api = api
+        self.db = Database(":memory:")
+        self.db.init()
+        self.conn = self.db.connect()
+        self.addCleanup(self.conn.close)
+        self.enterContext(patch.object(api, "db", self.db))
+        self.enterContext(patch.object(routes, "store", AcademyStore(self.db)))
+        self.members = Invitations(self.db)
+        self.members._conn()
+        self.owner = self.account("creator", "admin")
+        self.editor = self.account("editor")
+        self.reader = self.account("reader")
+        self.reviewer = self.account("reviewer")
+        self.outside = self.account("outside")
+        self.url = self.create(self.owner, "Synthetic class")
+
+    def account(self, name, role=PARTNER):
+        email = name + "@example.org"
+        uid = self.db.create_user(email, name, "x", role)
+        if role == PARTNER:
+            self.conn.execute("""INSERT INTO app_memberships(app,normalized_email,user_id,created_at,activated_at)
+                VALUES (?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""", (PARTNER, email, uid))
+            self.db._commit()
+        client = TestClient(self.api.app, base_url="https://testserver", follow_redirects=False)
+        self.addCleanup(client.close)
+        token = secrets.token_urlsafe(24)
+        self.db.create_session(uid, self.api.hash_session_token(token), "2099-01-01")
+        client.cookies.set(self.api.SESSION_COOKIE_NAME, token)
+        client.uid, client.email = uid, email
+        return client
+
+    def create(self, client, title):
+        response = client.post(HOME, data=dict(title=title, creator=self.outside.uid))
+        self.assertEqual(303, response.status_code, response.text)
+        return response.headers["location"]
+
+    def grant(self, client, *rights, url=None, creator=None, previous=0):
+        response = (creator or self.owner).post((url or self.url) + "/grant", data=dict(
+            email=client.email, rights=list(rights), previous=previous))
+        self.assertEqual(303, response.status_code, response.text)
+
+    def test_membership_is_not_a_grant_and_only_creator_can_share(self):
+        second = self.create(self.editor, "<script>private</script>")
+        self.assertNotIn("<script>private", self.editor.get(second).text)
+        self.assertNotIn("Synthetic class", self.editor.get(HOME).text)
+        self.assertEqual(404, self.owner.get(second).status_code)
+        self.assertEqual(403, self.editor.get("/academy").status_code)
+        self.assertEqual(403, self.editor.get(HOME + "/1/other").status_code)
+        self.assertEqual(404, self.account("visitor", "user").get(HOME).status_code)
+        self.grant(self.editor, "edit")
+        page = self.editor.get(self.url)
+        self.assertIn("no-store", page.headers["cache-control"])
+        self.assertNotIn("Collaborators", page.text)
+        data = dict(email=self.outside.email, rights="learn")
+        self.assertEqual(404, self.editor.post(self.url + "/grant", data=data).status_code)
+        self.assertEqual(403, self.owner.post(self.url + "/grant", data=data,
+                                             headers={"origin": "https://other.example.org"}).status_code)
+        self.assertEqual(404, self.outside.get(self.url).status_code)
+        self.grant(self.owner, "learn", creator=self.editor, url=second)
+        self.assertEqual(200, self.owner.get(second).status_code)
+
+    def test_rejoining_does_not_restore_incoming_or_outgoing_access(self):
+        self.grant(self.editor, "edit")
+        other = self.create(self.editor, "Other")
+        self.grant(self.reader, "learn", creator=self.editor, url=other)
+        self.conn.execute("UPDATE app_memberships SET status='inactive' WHERE user_id=?", (self.editor.uid,))
+        self.db._commit()
+        self.assertEqual(404, self.editor.get(HOME).status_code)
+        self.conn.execute("UPDATE app_memberships SET status='active' WHERE user_id=?", (self.editor.uid,))
+        self.db._commit()
+        self.assertEqual(404, self.editor.get(self.url).status_code)
+        self.assertEqual(404, self.reader.get(other).status_code)
+        self.assertEqual(200, self.editor.get(other).status_code)

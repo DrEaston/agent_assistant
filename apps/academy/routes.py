@@ -1,9 +1,13 @@
 
+import re
+from contextlib import contextmanager
+
 from fastapi import APIRouter, Form, HTTPException, Request
+from core.invitations import Invitations, PARTNER
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from database import get_current_user_id
 from core.notify.store import clean_url, optional_learning
-from . import classes as academy_classes, grader, presentation
+from . import classes as academy_classes, grader, presentation, shared
 from .manifest import APP as ACADEMY_APP
 from .store import AcademyStore
 
@@ -42,7 +46,8 @@ def academy_home(request: Request):
     checks = store.assignment_checks(uid)
     for course in classes:
         academy_classes.add_progress(course, checks)
-    return render("academy_home.html", request=request, classes=classes, lessons=lessons, **data)
+    return render("academy_home.html", request=request, classes=classes, lessons=lessons,
+                  can_share=Invitations(store.db).is_owner(uid), **data)
 
 @router.get("/academy/classes/{class_slug}", response_class=HTMLResponse)
 def academy_class(request: Request, class_slug: str):
@@ -83,6 +88,68 @@ def academy_checkpoint(request: Request, class_slug: str, assignment_slug: str, 
     if hint > 0:
         path += f"?hint={hint}"
     return RedirectResponse(path + "#assignment-checks", 303)
+
+
+SHARED = "/academy/shared"
+
+
+def partner_path(method, path):
+    if method == "GET":
+        return bool(re.fullmatch(r"/academy/shared(?:/[0-9]+)?", path))
+    return method == "POST" and bool(re.fullmatch(
+        r"/academy/shared(?:/[0-9]+/(?:grant|save|review|publish|attempt|grade))?", path))
+
+
+@contextmanager
+def _classes(request):
+    write = request.method == "POST"
+    origin = request.headers.get("origin")
+    if write and ((origin and origin.rstrip("/") != str(request.base_url).rstrip("/"))
+                  or request.headers.get("sec-fetch-site") == "cross-site"):
+        raise HTTPException(403)
+    try:
+        with shared.transaction(store.db, write) as classes:
+            yield classes
+    except PermissionError:
+        raise HTTPException(404, "Class unavailable.") from None
+    except shared.Changed:
+        raise HTTPException(409, "This class changed. Reload it and try again.") from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+def _shared_page(request, **context):
+    page = render("academy_shared.html", request=request, home=SHARED, rights=shared.RIGHTS,
+                  partner=request.state.current_user["role"] == PARTNER, uid=get_current_user_id(), **context)
+    page.headers["Cache-Control"] = "private, no-store"
+    return page
+
+
+@router.get(SHARED)
+def shared_catalog(request: Request):
+    with _classes(request) as classes:
+        return _shared_page(request, catalog=classes.catalog())
+
+
+@router.post(SHARED)
+def shared_create(request: Request, title: str = Form(...)):
+    with _classes(request) as classes:
+        cid = classes.create(title)
+    return RedirectResponse(f"{SHARED}/{cid}", 303)
+
+
+@router.get(SHARED + "/{cid}")
+def shared_class(request: Request, cid: int):
+    with _classes(request) as classes:
+        return _shared_page(request, **classes.workspace(cid))
+
+
+@router.post(SHARED + "/{cid}/grant")
+def shared_grant(request: Request, cid: int, email: str = Form(...), previous: int = Form(0),
+                 rights: list[str] = Form([]), revoke: bool = Form(False)):
+    with _classes(request) as classes:
+        classes.grant(cid, email, [] if revoke else rights, previous)
+    return RedirectResponse(f"{SHARED}/{cid}", 303)
 
 
 @router.get("/academy/{campaign_id}", response_class=HTMLResponse)

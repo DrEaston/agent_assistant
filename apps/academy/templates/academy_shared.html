@@ -1,0 +1,57 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Shared classes{% endblock %}
+{% block dock %}{% if not partner %}{{ super() }}{% endif %}{% endblock %}
+{% block report %}{% endblock %}
+{% block content %}
+{% autoescape true %}
+{% call ui.page_header("Shared classes") %}
+  {% if course %}<a class="button quiet" href="{{ home }}">All shared classes</a>{% endif %}
+  {% if partner %}<a class="button quiet" href="/apps/issues/partners">Shared projects</a>
+  {% else %}<a class="button quiet" href="/academy">Academy</a>{% endif %}
+{% endcall %}
+<main class="wrap stack">
+{% if not course %}
+  <form method="post" action="{{ home }}" class="card stack">
+    <h2>Create a class</h2>
+    <label>Class title<input name="title" maxlength="120" required></label>
+    <p class="muted">Your draft stays private until you give someone access.</p>
+    <div><button>Create draft</button></div>
+  </form>
+  {% for c in catalog %}
+    <a class="card stack" href="{{ home }}/{{ c.id }}"><strong>{{ c.title }}</strong>
+      <span>{% if c.creator == uid %}Creator{% else %}{% for r in rights if c[r] %}{{ r|capitalize }} {% endfor %}{% endif %}</span>
+    </a>
+  {% else %}{{ ui.empty("No shared classes yet.") }}{% endfor %}
+{% else %}
+  {% set url = home ~ "/" ~ course.id %}
+  <h2>{{ course.title }}</h2>
+  {% if course.owner %}
+    <details class="card stack">
+      <summary>Collaborators ({{ members|length }})</summary>
+      <p>Learn opens published lessons. Edit changes drafts. Review checks the current draft. Publish releases an approved draft.</p>
+      {% for member in members|list + [none] %}
+        <form class="stack" method="post" action="{{ url }}/grant">
+          {% if member %}
+            <strong>{{ member.display_name }} · {{ member.email }}</strong>
+            <input type="hidden" name="email" value="{{ member.email }}">
+            <input type="hidden" name="previous" value="{{ member.id }}">
+          {% else %}
+            <label>Active partner or site owner email<input type="email" name="email" required></label>
+          {% endif %}
+          <div class="row">
+          {% for right in rights %}
+            <label><input type="checkbox" name="rights" value="{{ right }}" {% if member and member[right] %}checked{% endif %}> {{ right|capitalize }}</label>
+          {% endfor %}
+          </div>
+          <div class="row"><button>{{ "Update access" if member else "Give access" }}</button>
+            {% if member %}<button class="quiet" name="revoke" value="1">Revoke access</button>{% endif %}
+          </div>
+        </form>
+      {% endfor %}
+    </details>
+  {% endif %}
+{% endif %}
+</main>
+{% endautoescape %}
+{% endblock %}

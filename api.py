@@ -1362,8 +1362,9 @@ async def load_authenticated_user(request: Request, call_next):
             home = named_invitations.PARTNER_HOME
             if path == "/":
                 return RedirectResponse(url=home, status_code=303)
-            if not (path in ("/logout", "/login", home) or path.startswith(("/static/ui/", "/join/", home + "/"))):
-                return JSONResponse({"detail": "Shared Studio projects only."}, status_code=403)
+            if not (path in ("/logout", "/login", home) or path.startswith(("/static/ui/", "/join/", home + "/"))
+                    or academy_routes.partner_path(request.method, path)):
+                return JSONResponse({"detail": "Shared projects and classes only."}, status_code=403)
             nav_token = core_ui.set_visible_apps(set())
         elif pilot_apps is not None:
             nav_token = core_ui.set_visible_apps(pilot_apps)
