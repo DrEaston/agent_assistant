@@ -428,6 +428,21 @@ def remove_supplement(external_id: str, addition: str = Form(...)):
     return RedirectResponse(f"{BASE}/run/{key}", status_code=303)
 
 
+@router.post(BASE + "/run/{external_id}/grade")
+def run_grade(external_id: str, group: str = Form(...), grade: str = Form(""), reset: str = Form("")):
+    user = get_current_user_id()
+    if _viewing.get() or not user or not external_id.isalnum():
+        raise HTTPException(status_code=404, detail="No such run.")
+    try:
+        value = None if reset == "1" else float(grade)
+        changed = speed.set_group_grade(_state["db"], user, external_id, group, value)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Enter a grade between -100 and 100 percent.") from None
+    if not changed:
+        raise HTTPException(status_code=404, detail="Reload the run to see its current fast stretches.")
+    return RedirectResponse(f"{BASE}/run/{external_id}#fast-stretches", status_code=303)
+
+
 @router.post(BASE + "/run/{external_id}/pace-fit")
 def run_pace_fit(external_id: str, policy: str = Form("auto")):
     """Choose whether one run may contribute efforts to threshold-pace fitting."""

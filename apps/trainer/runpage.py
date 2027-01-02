@@ -206,6 +206,19 @@ def explore(db, user_id, external_id, races=None):
                 map_size=[projected[0], projected[1]] if projected else None)
 
 
+def _grade_groups(efforts):
+    out = []
+    first = 1
+    for g in speed.groups(efforts):
+        items = g["items"]
+        last = first + len(items) - 1
+        if not items[0].get("manual"):
+            out.append(dict(key=speed.grade_key(g), first=first, last=last, text=speed.describe(g),
+                            value=items[0]["grade"] if "detected_grade" in items[0] else None))
+        first = last + 1
+    return out
+
+
 def detail(db, user_id, external_id, races=None):
     workout = _workout(db, user_id, external_id)
     speed.ensure(db)
@@ -215,6 +228,10 @@ def detail(db, user_id, external_id, races=None):
         return None
     workout = workout or {}
     row = dict(row) if row else {}
+    if row.get("series") and row["version"] < speed.VERSION:
+        # A run can be opened before the background refresh reaches it.
+        _, row = speed._store(db, user_id, external_id, row["day"], row["series"], speed.easy_speed(db, user_id))
+        db._commit()
     series = speed.unpack(row.get("series") or "")
     efforts = json.loads(row.get("efforts_json") or "[]")
     for a, b in zip(efforts, efforts[1:]):
@@ -253,6 +270,7 @@ def detail(db, user_id, external_id, races=None):
         "avg_hr": round(workout["average_heartrate"]) if workout.get("average_heartrate") else None,
         "max_hr": max(hr) if hr else (round(workout["max_heartrate"]) if workout.get("max_heartrate") else None),
         "groups": [dict(g, text=speed.describe(g)) for g in speed.groups(efforts)],
+        "grade_groups": _grade_groups(efforts) if series else [],
         "efforts": [dict(e, n=i + 1, pace=speed.pace(e["avg_mps"]), top_pace="" if e.get("manual") else speed.pace(e["top_mps"]),
                          time=speed.clock(e["seconds"]), rest_text=speed.clock(e["rest"]) if e.get("rest") else "",
                          hill=speed.hill_view(e, model))

@@ -9,8 +9,11 @@ import unittest
 import zlib
 from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
-from apps.trainer import coach, runpage, speed, strava
+from fastapi import HTTPException
+
+from apps.trainer import coach, routes, runpage, speed, strava
 from database import Database
 
 REP_SPEED, REP_SECONDS = 4.92, 61       # 300 m in 61 s: 5:27/mi
@@ -207,6 +210,54 @@ class ReadingTests(unittest.TestCase):
             view = runpage.detail(self.db, self.user, source)
             self.assertEqual(view["hill_reps"], 6)
             self.assertTrue(all(e["hill"]["flat_pace"] for e in view["efforts"]))
+
+    def test_manual_grade_without_altitude_survives_resummary_and_can_be_cleared(self):
+        data = short_repeats()
+        del data["altitude"]
+        # A different watch lap in the middle splits these strides into separate groups.
+        data["laps"] = [{"start": 970, "seconds": 40, "metres": 200}]
+        self.add("group", "2026-11-20T15:00:00Z")
+        speed._keep(self.db, self.user, "group", "2026-11-20", data, 2.8)
+        page = lambda: runpage.detail(self.db, self.user, "group")
+        key = page()["grade_groups"][0]["key"]
+        self.assertFalse(speed.set_group_grade(self.db, self.user + 1, "group", key, 5))
+        self.assertFalse(speed.set_group_grade(self.db, self.user, "group", "unknown", 5))
+        with patch.dict(routes._state, db=self.db), patch.object(routes, "get_current_user_id", return_value=self.user):
+            for bad in ("nan", "inf", "-101", "bad"):
+                with self.assertRaises(HTTPException):
+                    routes.run_grade("group", key, bad, "")
+            token = routes._viewing.set(self.user)
+            try:
+                with self.assertRaises(HTTPException):
+                    routes.run_grade("group", key, "5", "")
+            finally:
+                routes._viewing.reset(token)
+            self.assertEqual(routes.run_grade("group", key, "5", "").status_code, 303)
+            self.db.connect().execute("UPDATE tr_run_speed SET version=14")
+            view = page()  # opening before the background refresh also preserves the override
+            self.assertEqual(view["hill_reps"], 2)
+            self.assertTrue(all(e["grade"] == 5 and e["hist"] for e in view["efforts"][:2]))
+            self.assertTrue(all("grade" not in e for e in view["efforts"][2:]))
+            self.assertGreater(speed.hill_points(view["efforts"], MODEL["cs"]), 0)
+            html = routes.render("trainer_run.html", title="Run", r=view, current=routes.BASE, page_url="x",
+                                 checkin_run=None, saved=None, shoe_list=[], feels=routes.shoes.FEELS,
+                                 run_session=None, race=None, race_here=False).body.decode()
+            self.assertIn("Use detected grade", html)
+            self.assertIn("no elevation", html)
+            self.assertIn("scored as", html)
+            routes.run_grade("group", key, "", "1")
+            self.assertTrue(all("hist" not in e and "grade" not in e for e in page()["efforts"]))
+
+    def test_zero_override_removes_credit_and_shows_original_detection(self):
+        self.add("hill", "2026-11-20T15:00:00Z")
+        speed._keep(self.db, self.user, "hill", "2026-11-20", short_repeats(), 2.8)
+        key = runpage.detail(self.db, self.user, "hill")["grade_groups"][0]["key"]
+        self.assertTrue(speed.set_group_grade(self.db, self.user, "hill", key, 0))
+        view = runpage.detail(self.db, self.user, "hill")
+        self.assertEqual(view["hill_reps"], 0)
+        self.assertTrue(all(e["detected_grade"] >= 4.5 and "hist" not in e for e in view["efforts"]))
+        self.assertTrue(speed.set_group_grade(self.db, self.user, "hill", key, None))
+        self.assertEqual(runpage.detail(self.db, self.user, "hill")["hill_reps"], 6)
 
     def test_runs_years_back_are_read(self):
         self.add("12682212748", "2024-10-17T13:00:00Z")

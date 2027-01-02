@@ -102,7 +102,7 @@ COLUMNS = (("version", "INTEGER DEFAULT 0"), ("efforts_json", "TEXT DEFAULT '[]'
            ("hist_json", "TEXT DEFAULT '{}'"), ("bests_json", "TEXT DEFAULT '{}'"), ("series", "TEXT DEFAULT ''"),
            ("durs_json", "TEXT DEFAULT '{}'"), ("alt_read", "INTEGER DEFAULT 0"),
            ("net_elevation_m", "REAL"), ("net_grade_pct", "REAL"),
-           ("pace_fit_policy", "TEXT DEFAULT 'auto'"))
+           ("pace_fit_policy", "TEXT DEFAULT 'auto'"), ("grade_overrides_json", "TEXT DEFAULT '{}'"))
 # alt_read: its kept series was read with elevation (Strava's altitude stream, or the FIT file's), even if the run had
 # none (a treadmill). Runs with fast stretches read before that are read from Strava once more (_waiting).
 
@@ -608,8 +608,11 @@ def _late_climb(e, times, speeds, alts, ll, stop):
     fell = any(t > at and a <= peak - 0.55 * (peak - floor) for t, a in smooth)
     route = [(times[i], ll[i // LL_STEP]) for i in range(left + (-left % LL_STEP), right, LL_STEP)
              if i // LL_STEP < len(ll) and ll[i // LL_STEP]]
-    origin = next((p for t, p in route if abs(t - start) <= GRADE_ENDS), None)
-    finish = next((p for t, p in route if abs(t - end) <= GRADE_ENDS), None)
+    def nearest(when):
+        points = [(abs(t - when), p) for t, p in route if abs(t - when) <= GRADE_ENDS]
+        return min(points, default=(None, None), key=lambda pair: pair[0])[1]
+
+    origin, finish = nearest(start), nearest(end)
     if origin and finish and _distance(origin, finish) > metres * 0.6:
         away = _distance(origin, finish)
         recovery = [_distance(origin, p) for t, p in route if end + 5 <= t <= at + 15]
@@ -623,7 +626,7 @@ def _late_climb(e, times, speeds, alts, ll, stop):
 
 
 def _delayed_grades(efforts, times, speeds, alts, ll):
-    """Pool troughs only on consecutive repeats of the same GPS segment."""
+    """Use a complete climb for incomplete descents only on consecutive repeats of the same GPS segment."""
     previous = None
     grades = {}
     for i, e in enumerate(efforts):
@@ -637,8 +640,9 @@ def _delayed_grades(efforts, times, speeds, alts, ll):
         if previous and origin and finish:
             low, high, a, b = previous
             if (a and b and _distance(origin, a) < 20 and _distance(finish, b) < 20
-                    and abs(peak - high) <= 2 and abs(floor - low) <= 3):
-                floor = min(floor, low)
+                    and abs(peak - high) <= 2 and 0 < floor - low <= 3 and peak - floor < high - low):
+                # Keep the endpoints paired so barometer drift cannot inflate the climb.
+                floor, peak = low, high
         previous = floor, peak, origin, finish
         grade = round(100 * (peak - floor) / e["metres"], 1)
         if grade >= HILL_GRADE:
@@ -646,15 +650,31 @@ def _delayed_grades(efforts, times, speeds, alts, ll):
     return grades
 
 
-def add_grades(efforts, times, speeds, alts, *, correct_lag=False, ll=None):
+def grade_key(group):
+    """Match the recorded stretches, never a group number that could move after reanalysis."""
+    return ",".join(str(e["at"]) for e in group["items"])
+
+
+def add_grades(efforts, times, speeds, alts, *, correct_lag=False, ll=None, overrides=None):
     """Give each rep its grade; a hill rep (|grade| >= HILL_GRADE) also keeps its own speed histogram, so its
     hill credit can be scored at whatever threshold pace and top speed he has then."""
     # Keep the frozen research scores on their original endpoint rule.
     delayed = _delayed_grades(efforts, times, speeds, alts, ll or []) if correct_lag and alts else {}
+    manual = {}
+    if overrides:
+        for g in groups(efforts):
+            value = overrides.get(grade_key(g))
+            if value is not None:
+                manual.update({e["at"]: value for e in g["items"]})
     for i, e in enumerate(efforts):
+        for key in ("grade", "detected_grade", "hist"):
+            e.pop(key, None)
         grade = rep_grade(e, times, alts)
         if i in delayed and grade is not None and -HILL_GRADE < grade < delayed[i]:
             grade = delayed[i]
+        if e["at"] in manual:
+            e["detected_grade"] = grade
+            grade = manual[e["at"]]
         if grade is None:
             continue
         e["grade"] = grade
@@ -825,11 +845,11 @@ def unpack(text):
             "laps": s.get("laps") or []}
 
 
-def summarize(series, easy=None):
+def summarize(series, easy=None, overrides=None):
     """Everything kept about one run, from its series."""
     times, speeds, dists = series.get("t") or [], series.get("v") or [], series.get("d") or []
     efforts, usual = find_efforts(times, speeds, dists, easy, series.get("laps"))
-    add_grades(efforts, times, speeds, series.get("a"), correct_lag=True, ll=series.get("ll"))
+    add_grades(efforts, times, speeds, series.get("a"), correct_lag=True, ll=series.get("ll"), overrides=overrides)
     altitude = [(d, a) for d, a in zip(dists, series.get("a") or []) if d is not None and a is not None]
     net_elevation = altitude[-1][1] - altitude[0][1] if len(altitude) >= 2 else None
     net_distance = altitude[-1][0] - altitude[0][0] if len(altitude) >= 2 else 0
@@ -850,6 +870,34 @@ def fit_excluded(run):
         return True
     return (run.get("net_elevation_m") is not None and run["net_elevation_m"] <= -25 and
             run.get("net_grade_pct") is not None and run["net_grade_pct"] <= -1.0)
+
+
+def set_group_grade(db, user_id, external_id, group, grade):
+    """Rescore just the measured efforts. None restores detection, zero explicitly means flat."""
+    if grade is not None and not -100 <= grade <= 100:
+        raise ValueError("Enter a grade between -100 and 100 percent.")
+    conn = ensure(db)
+    key = (user_id, str(external_id))
+    row = conn.execute("SELECT series, efforts_json, grade_overrides_json FROM tr_run_speed "
+                       "WHERE user_id=? AND external_id=?", key).fetchone()
+    if not row or not row["series"]:
+        return False
+    efforts = json.loads(row["efforts_json"])
+    if not any(grade_key(g) == group for g in groups(efforts)):
+        return False
+    overrides = json.loads(row["grade_overrides_json"] or "{}")
+    if grade is None:
+        overrides.pop(group, None)
+    else:
+        overrides[group] = round(grade, 1)
+    series = unpack(row["series"])
+    add_grades(efforts, series["t"], series["v"], series["a"], correct_lag=True,
+               ll=series["ll"], overrides=overrides)
+    changed = conn.execute("UPDATE tr_run_speed SET grade_overrides_json=?, efforts_json=? "
+                           "WHERE user_id=? AND external_id=? AND efforts_json=?",
+                           (json.dumps(overrides), json.dumps(efforts), *key, row["efforts_json"])).rowcount
+    db._commit()
+    return bool(changed)
 
 
 def set_fit_policy(db, user_id, external_id, policy):
@@ -907,11 +955,14 @@ def _store(db, user_id, external_id, day, packed, easy):
     series = unpack(packed)
     if series and not series.get("laps"):   # a Strava run: his laps come with its details
         series["laps"] = strava_laps(db, user_id, external_id, series.get("t") or [])
-    row = {"user_id": user_id, "external_id": str(external_id), "day": str(day)[:10], "version": VERSION,
-           "series": packed, "alt_read": int(bool(series.get("alt_read"))), **summarize(series, easy)}
     conn = ensure(db)
-    existing = conn.execute("SELECT pace_fit_policy FROM tr_run_speed WHERE user_id=? AND external_id=?",
+    existing = conn.execute("SELECT pace_fit_policy, grade_overrides_json FROM tr_run_speed "
+                            "WHERE user_id=? AND external_id=?",
                             (user_id, str(external_id))).fetchone()
+    saved = (existing["grade_overrides_json"] if existing else None) or "{}"
+    row = {"user_id": user_id, "external_id": str(external_id), "day": str(day)[:10], "version": VERSION,
+           "series": packed, "alt_read": int(bool(series.get("alt_read"))), "grade_overrides_json": saved,
+           **summarize(series, easy, json.loads(saved))}
     if existing:
         row["pace_fit_policy"] = existing["pace_fit_policy"] or "auto"
     conn.execute(f"INSERT OR REPLACE INTO tr_run_speed ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
