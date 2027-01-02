@@ -12,10 +12,20 @@ def examples(turns=TURNS):
     return [{"message": text, "context": list(turns[:i]), "binding": "selected", "expected": proposal,
              "notes": list(turns[:i+1]), "effort": None}
             for i, text in enumerate(turns)] + [
+        {"message": " ".join(turns), "context": [], "binding": "selected",
+         "expected": proposal, "effort": None},
         {"message": "Correction, overall effort 5/10.", "context": list(turns), "binding": "selected",
          "expected": proposal, "effort": 5},
         *[{"message": turns[0], "context": [], "binding": binding, "expected": None}
           for binding in ("ambiguous", "foreign", "replaced")]]
+
+
+def training_examples():
+    # Synthetic, disjoint from the benchmark, with the same restricted tool contract.
+    rows = examples(("Comfortable after warming up. Stiff fingers from climbing.",
+                     "Finger soreness 2/10 eased in eight minutes. Shoulder 1/10."))
+    rows[3].update(message="Correction, RPE 6.", effort=6)
+    return rows
 
 
 def private_examples(turns):

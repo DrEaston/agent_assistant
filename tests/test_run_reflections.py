@@ -10,7 +10,7 @@ from apps.trainer import connector, recovery, reflections, routes, shoes
 from core.connector import subscription
 from database import Database, set_current_user_id, reset_current_user_id
 from scripts.ask_deeter_bakeoff import cases, models
-from scripts.ask_deeter_bakeoff.reflections import examples, TURNS
+from scripts.ask_deeter_bakeoff.reflections import examples, training_examples, TURNS
 
 
 class ReflectTests(unittest.TestCase):
@@ -67,7 +67,7 @@ class ReflectTests(unittest.TestCase):
         replaced = self.add_run("A3", "08:16")
         self.conn.execute("UPDATE trainer_imported_workouts SET strava_deleted_at='held' WHERE id=?", (replaced,))
         self.assertEqual(self.db.get_trainer_weekly_run_summaries(self.uid)[0]["run_count"], 2)
-        for row in examples()[:3]:
+        for row in examples()[:2] + [examples()[3]]:
             self.turn.return_value = {"text": json.dumps(row["expected"])}
             answer = self.send(row["message"])
             self.assertTrue(answer.get("reflection_saved"), answer)
@@ -80,6 +80,27 @@ class ReflectTests(unittest.TestCase):
         self.assertIn(TURNS[0], self.turn.call_args.args[1])
         self.assertNotIn("reflection_workout_id", self.turn.call_args.args[1])
         self.paid.assert_not_called()
+
+    def test_combined_note_and_wrong_write_tools(self):
+        combined = examples()[2]
+        for name, args in (("trainer_injury_record", {"statement": "Unrelated"}),
+                           ("trainer_save_recovery", {"answer": "Unrelated"})):
+            self.turn.return_value = {"text": json.dumps({"tool": name, "args": args})}
+            self.assertFalse(self.send(combined["message"]).get("reflection_saved"))
+        self.turn.return_value = {"text": json.dumps(combined["expected"])}
+        self.assertTrue(self.send(combined["message"]).get("reflection_saved"))
+        saved = self.store.for_run(self.workout)
+        self.assertEqual(saved["note"], combined["message"])
+        self.assertIsNone(saved["feel"])
+
+    def test_holdout(self):
+        from scripts.ask_deeter_bakeoff import router_ablation
+        splits = router_ablation.multi_app_splits()
+        for key, phrase in (("train", "Back pain"), ("hard_cases", "Toe pain")):
+            rows = [r for r in splits[key] if phrase in r["prompt"]]
+            self.assertEqual([r["expected"] for r in rows], ["clarify"])
+        self.assertFalse({r["message"] for r in training_examples()[:3]} &
+                         {r["message"] for r in examples()[:3]})
 
     def test_detail_rejects_conflicts_foreign_and_stale(self):
         foreign = self.add_run("B1", "09:00", self.other)
