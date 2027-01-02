@@ -4,8 +4,10 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
 from PIL import Image
@@ -198,6 +200,67 @@ class Backup(TestCase):
             drive._verify_write(folder / "alias", dict(id="alias"), "temporary copy")
         self.assertEqual(stopped.exception.status, "unsafe")
         sleep.assert_not_called()
+
+    @skipUnless(os.name == "nt", "Windows volume capabilities")
+    def test_windows_volume_check_fails_closed(self):
+        import ctypes
+        from ctypes import wintypes
+
+        with self.model.open("rb") as stream:
+            # This test volume supports hard links (also exercised by the alias tests).
+            self.assertFalse(backup._volume_excludes_hard_links(stream))
+            for ok, flags, excluded in [(0, 2, False), (1, 0, False), (1, 0x00400002, False), (1, 2, True)]:
+                def volume(handle, label, size, serial, limit, output, fs_name, length):
+                    ctypes.cast(output, ctypes.POINTER(wintypes.DWORD))[0] = flags
+                    return ok
+
+                with patch.object(ctypes.windll.kernel32, "GetVolumeInformationByHandleW", side_effect=volume):
+                    self.assertEqual(backup._volume_excludes_hard_links(stream), excluded)
+
+    def test_folder_missing_link_count_requires_volume_proof_and_verified_restore(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        write_json(self.parent / "drive.json", dict(mode="folder", folder=str(folder), enabled=True))
+        notice = self.parent / "backup-status" / (self.manifest["run"] + ".json")
+        receipt = self.root / "restore-check.json"
+        def no_count(fd):
+            info = os.fstat(fd)
+            return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size, st_nlink=0)
+
+        # POSIX temporary directory cleanup needs real descriptor metadata.
+        mounted_os = Mock(wraps=os, fstat=no_count)
+        mounted_os.name = os.name
+        with patch.object(backup, "os", mounted_os), \
+                patch.object(backup, "_volume_excludes_hard_links", return_value=False) as check:
+            backup.reconcile(self.parent)
+            self.assertEqual(json.loads(notice.read_text()), backup.backup_event(self.manifest, "unsafe"))
+            self.assertEqual(json.loads(notice.with_suffix(".check").read_text()),
+                             dict(status="unsafe", step="temporary copy file safety - missing link count"))
+            self.assertFalse(receipt.exists())
+            self.assertFalse(list(folder.iterdir()))
+            check.return_value = True
+            backup.reconcile(self.parent)
+            self.assertEqual(json.loads(notice.read_text()), backup.backup_event(self.manifest, "verified"))
+            self.assertIn(backup.digest(self.model), receipt.read_text())
+            key = backup.prefix("calcium", self.manifest["run"])
+            (folder / (key + "out-SUPPORT.pt")).write_bytes(b"changed")
+            backup.reconcile(self.parent)
+            self.assertEqual(json.loads(notice.read_text()), backup.backup_event(self.manifest, "corrupt"))
+
+    def test_folder_opened_links_and_reparse_points_never_use_volume_fallback(self):
+        folder = self.parent / "mounted"
+        folder.mkdir()
+        drive = backup.FolderDrive(folder, self.root)
+        (folder / "copy").write_bytes(b"sample")
+        for count, attrs, reason in [(2, 0, "opened multiple links"),
+                                     (0, stat.FILE_ATTRIBUTE_REPARSE_POINT, "opened reparse point")]:
+            info = SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=count, st_file_attributes=attrs)
+            with patch.object(backup, "os", Mock(fstat=Mock(return_value=info))), \
+                    patch.object(backup, "_volume_excludes_hard_links") as check, \
+                    self.assertRaises(backup.Pause) as stopped:
+                drive.find("copy")
+            check.assert_not_called()
+            self.assertEqual(stopped.exception.status, "unsafe")
+            self.assertEqual(drive.checkpoint, "existing copy - " + reason)
 
     def test_folder_rejects_links(self):
         folder = self.parent / "copies"
