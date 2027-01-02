@@ -48,7 +48,7 @@ def hill_session(grade=5.0, reps=10):
             "altitude": {"data": a}}
 
 
-def short_repeats(gps=True, uphill_recovery=False, return_down=True):
+def short_repeats(gps=True, uphill_recovery=False, return_down=True, runout=0, exit_last=False):
     """Synthetic 5% out-and-backs with a delayed, sometimes incomplete descent."""
     v, a, ll, d = [], [], [], []
     distance = 0
@@ -67,10 +67,16 @@ def short_repeats(gps=True, uphill_recovery=False, return_down=True):
         floor = 2 if gps and i and not uphill_recovery else 0
         for t in range(125):
             offset = 5.2 * t if t < 25 else 130 - (t - 25) * 1.3
+            if runout and t >= 25:
+                # Coast past the lap line, turn, then jog back to the start.
+                offset = (130 + runout * (t - 25) / 8 if t < 33
+                          else (130 + runout) * (125 - t) / 92)
+            if exit_last and i == 5 and t >= 25:
+                offset = 130 + (t - 25) * 1.5
             if uphill_recovery:
                 offset = i * 260 + (130 + (t - 25) * 1.3 if t >= 25 else offset)
             rise = max(0, min(1, (t - (25 if uphill_recovery else lag)) / (lag if uphill_recovery else 25)))
-            if return_down:
+            if return_down and not (exit_last and i == 5):
                 rise = min(rise, (125 - t) / (100 - lag))
             base = i * 6.5 if not return_down else 0
             sample(5.2 if t < 25 else 1.3, base + max(floor, 6.5 * rise), offset)
@@ -98,6 +104,31 @@ def summary_of(streams):
 
 
 class GradeTests(unittest.TestCase):
+    def test_turn_past_lap_and_exit_after_final_repeat(self):
+        hist, efforts = summary_of(short_repeats(runout=25, exit_last=True))
+        self.assertEqual(len(efforts), 6)
+        for e in efforts:
+            self.assertAlmostEqual(e["grade"], 5, delta=0.3)
+            self.assertTrue(speed.hill_view(e, MODEL)["flat_pace"])
+        self.assertGreater(speed.run_load(hist, efforts, MODEL)[0], speed.d_prime_used(hist, MODEL["cs"]))
+
+    def test_exit_needs_the_same_hill_and_a_matching_peak(self):
+        for mismatch in ("route", "peak"):
+            data = short_repeats(exit_last=True)
+            if mismatch == "route":
+                for point in data["latlng"]["data"][-125:]:
+                    point[1] += 0.001
+            else:
+                heights = data["altitude"]["data"]
+                heights[-125:] = [min(a, 4) for a in heights[-125:]]
+            _, efforts = summary_of(data)
+            self.assertTrue(speed.uphill(efforts[-2]))
+            self.assertFalse(speed.uphill(efforts[-1]), mismatch)
+
+    def test_distant_turn_after_uphill_recovery_does_not_count(self):
+        _, efforts = summary_of(short_repeats(runout=55))
+        self.assertFalse(any(speed.uphill(e) for e in efforts))
+
     def test_late_peaks_credit_only_the_sprints(self):
         for gps in (True, False):
             hist, efforts = summary_of(short_repeats(gps=gps))
@@ -202,8 +233,9 @@ class ReadingTests(unittest.TestCase):
             self.add(source, "2026-11-20T15:00:00Z")
             self.db.connect().execute("UPDATE trainer_imported_workouts SET source=? WHERE external_id=?",
                                       (source, source))
-            speed._keep(self.db, self.user, source, "2026-11-20", short_repeats(), 2.8)
-        self.db.connect().execute("UPDATE tr_run_speed SET version=14, efforts_json='[]'")
+            data = short_repeats(runout=25, exit_last=True)
+            speed._keep(self.db, self.user, source, "2026-11-20", data, 2.8)
+        self.db.connect().execute("UPDATE tr_run_speed SET version=15, efforts_json='[]'")
         self.assertEqual(speed.refresh(self.db, self.user), 2)
         self.assertEqual(speed._waiting(self.db, self.user, 10), [])
         for source in ("coros", "strava"):

@@ -51,9 +51,9 @@ import zlib
 from datetime import date, timedelta
 from .clock import today as local_today
 
-VERSION = 15                        # bump when the summary changes: older rows are read again
+VERSION = 16                        # bump when the summary changes: older rows are read again
                                     # (12: Strava runs use his watch laps too; 13: auto-lap splits joined;
-                                    # 14: each rep's grade; 15: delayed altitude on short hill repeats)
+                                    # 14: each rep's grade; 15: delayed altitude; 16: turns past the lap line)
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS tr_run_speed (
         user_id INTEGER NOT NULL, external_id TEXT NOT NULL, day TEXT NOT NULL, version INTEGER DEFAULT 0,
@@ -585,7 +585,7 @@ def _distance(a, b):
 
 
 def _late_climb(e, times, speeds, alts, ll, stop):
-    """A delayed peak with evidence of a jog back. A continued climb alone could be the recovery."""
+    """Return the delayed climb, GPS endpoints and whether the recovery confirms a return."""
     start, metres = e["at"], e["metres"]
     end = start + e["seconds"]
     left = bisect_left(times, start - GRADE_ENDS)
@@ -615,14 +615,19 @@ def _late_climb(e, times, speeds, alts, ll, stop):
     origin, finish = nearest(start), nearest(end)
     if origin and finish and _distance(origin, finish) > metres * 0.6:
         away = _distance(origin, finish)
-        recovery = [_distance(origin, p) for t, p in route if end + 5 <= t <= at + 15]
-        if recovery:
-            # A jog continuing past the finish up a different hill overrides an apparent altitude cycle.
-            if max(recovery) > away + 15:
-                return None
-            if min(recovery) < away - 10:
-                return floor, peak, origin, finish
-    return (floor, peak, origin, finish) if fell else None
+        # The lap can end before the runner brakes and turns. Allow a short runout only
+        # if the track comes back inside the lap line, even when the peak came early.
+        for t, p in route:
+            if end + 5 <= t <= end + 60:
+                beyond = _distance(origin, p) - away
+                # Allow another sample's worth of distance for the coarse GPS finish.
+                if beyond > 35:
+                    return floor, peak, origin, finish, False
+                if beyond < -10:
+                    return floor, peak, origin, finish, True
+                if beyond > 15:
+                    fell = False  # an altitude cycle alone could be an uphill recovery
+    return floor, peak, origin, finish, fell
 
 
 def _delayed_grades(efforts, times, speeds, alts, ll):
@@ -636,11 +641,21 @@ def _delayed_grades(efforts, times, speeds, alts, ll):
         if not climb:
             previous = None
             continue
-        floor, peak, origin, finish = climb
+        floor, peak, origin, finish, returned = climb
+        match = None
         if previous and origin and finish:
             low, high, a, b = previous
             if (a and b and _distance(origin, a) < 20 and _distance(finish, b) < 20
-                    and abs(peak - high) <= 2 and 0 < floor - low <= 3 and peak - floor < high - low):
+                    and abs(peak - high) <= 2 and abs(floor - low) <= 3):
+                match = low, high
+        # The runner can leave at the top after the last repeat. Only reuse a
+        # confirmed climb here, never the rise from an onward recovery jog.
+        if not returned and not (match and i == len(efforts) - 1):
+            previous = None
+            continue
+        if match:
+            low, high = match
+            if not returned or (floor > low and peak - floor < high - low):
                 # Keep the endpoints paired so barometer drift cannot inflate the climb.
                 floor, peak = low, high
         previous = floor, peak, origin, finish
