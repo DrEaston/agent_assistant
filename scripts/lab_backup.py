@@ -13,6 +13,7 @@ import time
 from contextlib import contextmanager
 
 from core.chat import lab_trials as trials
+from core.chat.lab_recipes import HELDOUT_ADAPT, HELDOUT_HYBRID, UNSEEN_GUARD
 from scripts.calcium_bakeoff.clip import FILENAME as CLIP
 from scripts.research_artifacts import outside_git, write_json
 
@@ -60,6 +61,48 @@ def backup_event(manifest, status, shortfall=0):
     return event
 
 
+def _adapter_files(root, folder):
+    """Only the trained weights and the settings needed to reload them."""
+    weights = folder / "adapter_model.safetensors"
+    config = folder / "adapter_config.json"
+    if not regular(weights) or not regular(config):
+        raise Pause("missing")
+    cfg = json.loads(config.read_text(encoding="utf8"))
+    modules = cfg.get("target_modules")
+    if (cfg.get("peft_type") != "LORA" or cfg.get("r") not in (8, 16)
+            or not isinstance(modules, list) or not modules
+            or not set(modules) <= {"q_proj", "k_proj", "v_proj", "o_proj",
+                                    "gate_proj", "up_proj", "down_proj"}):
+        raise Pause("unsafe")
+    safe = dict(peft_type="LORA", task_type="CAUSAL_LM", r=cfg["r"], target_modules=modules,
+                lora_alpha=32, lora_dropout=.05, inference_mode=True)
+    sanitized = root / (folder.name + "-config.json")
+    write_json(sanitized, safe)
+    yield folder.name + "-weights.safetensors", weights
+    yield sanitized.name, sanitized
+
+
+def _adapted_checkpoints(out, rid, completed, recordings):
+    # Only the fitted arms create checkpoints. Zero-shot reuses the top-level model.
+    arms = trials.ADAPT_ARMS[1:] if rid == HELDOUT_ADAPT else trials.HYBRID_ARMS
+    if completed and not regular(out / "SUPPORT.pt"):
+        raise Pause("missing")
+    for index in (1, 2, 3):
+        recording = out / f"recording-{index}"
+        required = completed and (index <= 2 or index in recordings or recording.exists())
+        if not recording.is_dir() or not unlinked(recording):
+            if required:
+                raise Pause("missing")
+            continue
+        for arm in arms:
+            folder = recording / arm
+            checkpoint = folder / "SUPPORT.pt"
+            if folder.is_dir() and unlinked(folder) and regular(checkpoint):
+                yield f"{recording.name}-{arm}-SUPPORT.pt", checkpoint
+            elif required:
+                raise Pause("missing")
+
+
 def outputs(root, manifest):
     """Yield closed outputs only. Derive safe logs and results instead of copying arbitrary JSON."""
     out = root / "out"
@@ -91,22 +134,17 @@ def outputs(root, manifest):
                 if manifest["state"] == "completed":
                     raise Pause("missing")
                 continue
-            weights = folder / "adapter_model.safetensors"
-            if not regular(weights) or not regular(folder / "adapter_config.json"):
-                raise Pause("missing")
-            # Preserve the trained weights, never the base path or tokenizer.
-            yield f"adapter-{i:02d}-weights.safetensors", weights
-            cfg = json.loads((folder / "adapter_config.json").read_text(encoding="utf8"))
-            if (cfg.get("peft_type") != "LORA" or cfg.get("r") not in (8, 16)
-                    or not isinstance(cfg.get("target_modules"), list)
-                    or not set(cfg["target_modules"]) <= {"q_proj", "k_proj", "v_proj", "o_proj",
-                                                         "gate_proj", "up_proj", "down_proj"}):
-                raise Pause("unsafe")
-            safe = dict(peft_type="LORA", task_type="CAUSAL_LM", r=cfg["r"], target_modules=cfg["target_modules"],
-                        lora_alpha=32, lora_dropout=.05, inference_mode=True)
-            config = root / f"adapter-{i:02d}-config.json"
-            write_json(config, safe)
-            yield config.name, config
+            yield from _adapter_files(root, folder)
+    elif rid == UNSEEN_GUARD:
+        folder = out / "masked"
+        # Unlike a sweep, this fit has no result marker. On interruption the
+        # subsequent tokenizer save proves the model save returned.
+        completed = manifest["state"] == "completed"
+        if folder.is_dir() and unlinked(folder):
+            if completed or regular(folder / "tokenizer_config.json"):
+                yield from _adapter_files(root, folder)
+        elif completed:
+            raise Pause("missing")
     elif rid.startswith("calcium_"):
         if manifest.get("clip_sha256"):
             if clip_digest(root, manifest) != manifest["clip_sha256"]:
@@ -130,16 +168,21 @@ def outputs(root, manifest):
             write_json(path, epochs)
             yield path.name, path
     # The outbox contains validated numbers, including the selected arm and splits.
+    recordings = set()
     for path in sorted((root.parent / "trial-queue").glob(manifest["run"] + "-*")):
         if path.suffix not in (".sent", ".json") or not regular(path) or not unlinked(path.parent):
             continue
         batch = json.loads(path.read_text(encoding="utf8"))
         if trials.valid(batch) and all(batch[k] == manifest[k] for k in ("run", "version", "recipe")):
+            if rid in (HELDOUT_ADAPT, HELDOUT_HYBRID):
+                recordings.update(row["settings"]["recording"] for row in batch["rows"])
             # Serialize the validated object. Never upload the source bytes
             # (a JSON document could contain shadowed duplicate keys).
             safe = root / f"results-{batch['offset']:04d}.json"
             write_json(safe, batch)
             yield safe.name, safe
+    if rid in (HELDOUT_ADAPT, HELDOUT_HYBRID):
+        yield from _adapted_checkpoints(out, rid, manifest["state"] == "completed", recordings)
 
 
 def private(item):
@@ -205,6 +248,25 @@ class Drive:
             _, done = download.next_chunk(num_retries=2)
 
 
+def _volume_excludes_hard_links(stream):
+    """Only a positive capability check on this Windows handle can replace a missing count."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    flags = wintypes.DWORD()
+    file_supports_hard_links = 0x00400000
+    try:
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(stream.fileno()))
+        ok = ctypes.windll.kernel32.GetVolumeInformationByHandleW(
+            handle, None, 0, None, None, ctypes.byref(flags), None, 0)
+    except (AttributeError, OSError):
+        return False
+    return bool(ok and flags.value and not flags.value & file_supports_hard_links)
+
+
 class FolderDrive:
     """A dedicated, already mounted folder. Never recreate a missing mount."""
     def __init__(self, root, state):
@@ -235,17 +297,35 @@ class FolderDrive:
         self._check_root()
         return self.root / name
 
+    def _unsafe(self, reason):
+        # Fixed labels only. The checkpoint stays in the local .check file.
+        self.checkpoint += " - " + reason
+        raise Pause("unsafe")
+
     @contextmanager
     def _open(self, path):
         # A mounted directory listing can lag behind a closed write. Check the
         # actual open file, keeping the link checks on both sides of the open.
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or not unlinked(path) or info.st_nlink > 1:
-            raise Pause("unsafe")
+        if not stat.S_ISREG(info.st_mode):
+            self._unsafe("not a regular file")
+        if not unlinked(path):
+            self._unsafe("link or reparse point")
+        if info.st_nlink > 1:
+            self._unsafe("multiple links")
         with path.open("rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise Pause("unsafe")
+            if not stat.S_ISREG(info.st_mode):
+                self._unsafe("opened nonregular file")
+            if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                self._unsafe("opened reparse point")
+            if info.st_nlink == 0:
+                # A virtual volume may omit link counts. Keep source files and
+                # volumes that support hard links subject to the one-link rule.
+                if not _volume_excludes_hard_links(stream):
+                    self._unsafe("missing link count")
+            elif info.st_nlink != 1:
+                self._unsafe("opened multiple links")
             yield stream, info.st_size
 
     def _inspect(self, path, name):

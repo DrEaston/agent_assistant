@@ -440,6 +440,44 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(failure["stderr_excerpt"], "RuntimeError: Codex App Server went away | "
                          "connection reset by peer | stream disconnected | broken pipe")
 
+    def test_studio_514_turn_without_reply_reports_status_and_only_safe_evidence(self):
+        cases = [
+            ("failed", "", "", "turn_failed", "Codex turn failed without a reply"),
+            ("interrupted", "HTTP 502 token=private", "broken pipe /private/file",
+             "turn_interrupted", "Codex turn interrupted without a reply | HTTP 502 | broken pipe"),
+            ("completed", "", "", "no_reply", "Codex turn completed without a reply"),
+            ("private", "private text", "", "turn_failed", "Codex turn ended without a reply"),
+            ("failed", "usage limit token=private", "", "provider_quota", "Codex turn failed without a reply | usage limit"),
+        ]
+        for status, error, stderr, reason, excerpt in cases:
+            turn = {"id": "turn", "status": status}
+            if error:
+                turn["error"] = {"message": error}
+            events = [
+                {"id": 1, "result": {}},
+                {"id": 2, "result": {"account": {"type": "chatgpt"}}},
+                {"id": 3, "result": {"thread": {"id": "thread"}}},
+                {"id": 4, "result": {"turn": {"id": "turn"}}},
+                {"method": "turn/completed", "params": {"threadId": "thread", "turn": turn}},
+            ]
+            child = mock.MagicMock()
+            child.stdin = io.StringIO()
+            child.stdout = io.StringIO("\n".join(map(json.dumps, events)))
+            child.stderr = io.StringIO(stderr)
+            with self.subTest(status=status, reason=reason), \
+                    mock.patch.dict(os.environ, DIETER_CODEX_INTERACTIVE="1"), \
+                    mock.patch.object(worker, "run_interactive", self._interactive), \
+                    mock.patch.object(worker.subprocess, "Popen") as launch, \
+                    mock.patch.object(worker, "build_api", return_value={}), \
+                    mock.patch.object(worker.urllib.request, "urlopen") as post:
+                launch.return_value.__enter__.return_value = child
+                self.assertEqual(worker.build(9, self.runner(), "t"), "failed")
+                body = json.loads(post.call_args.args[0].data)
+                self.assertEqual(body["failure"]["reason"], reason)
+                self.assertEqual(body["failure"]["stderr_excerpt"], excerpt)
+                self.assertIsNone(body["failure"]["exit_code"])
+                self.assertEqual(body["plan_limit"], reason == "provider_quota")
+
     def test_studio_514_launch_error_without_session_evidence_keeps_type_and_message(self):
         ordinary = self.runner()
 

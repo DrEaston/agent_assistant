@@ -4,8 +4,10 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
 from PIL import Image
@@ -199,6 +201,67 @@ class Backup(TestCase):
         self.assertEqual(stopped.exception.status, "unsafe")
         sleep.assert_not_called()
 
+    @skipUnless(os.name == "nt", "Windows volume capabilities")
+    def test_windows_volume_check_fails_closed(self):
+        import ctypes
+        from ctypes import wintypes
+
+        with self.model.open("rb") as stream:
+            # This test volume supports hard links (also exercised by the alias tests).
+            self.assertFalse(backup._volume_excludes_hard_links(stream))
+            for ok, flags, excluded in [(0, 2, False), (1, 0, False), (1, 0x00400002, False), (1, 2, True)]:
+                def volume(handle, label, size, serial, limit, output, fs_name, length):
+                    ctypes.cast(output, ctypes.POINTER(wintypes.DWORD))[0] = flags
+                    return ok
+
+                with patch.object(ctypes.windll.kernel32, "GetVolumeInformationByHandleW", side_effect=volume):
+                    self.assertEqual(backup._volume_excludes_hard_links(stream), excluded)
+
+    def test_folder_missing_link_count_requires_volume_proof_and_verified_restore(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        write_json(self.parent / "drive.json", dict(mode="folder", folder=str(folder), enabled=True))
+        notice = self.parent / "backup-status" / (self.manifest["run"] + ".json")
+        receipt = self.root / "restore-check.json"
+        def no_count(fd):
+            info = os.fstat(fd)
+            return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size, st_nlink=0)
+
+        # POSIX temporary directory cleanup needs real descriptor metadata.
+        mounted_os = Mock(wraps=os, fstat=no_count)
+        mounted_os.name = os.name
+        with patch.object(backup, "os", mounted_os), \
+                patch.object(backup, "_volume_excludes_hard_links", return_value=False) as check:
+            backup.reconcile(self.parent)
+            self.assertEqual(json.loads(notice.read_text()), backup.backup_event(self.manifest, "unsafe"))
+            self.assertEqual(json.loads(notice.with_suffix(".check").read_text()),
+                             dict(status="unsafe", step="temporary copy file safety - missing link count"))
+            self.assertFalse(receipt.exists())
+            self.assertFalse(list(folder.iterdir()))
+            check.return_value = True
+            backup.reconcile(self.parent)
+            self.assertEqual(json.loads(notice.read_text()), backup.backup_event(self.manifest, "verified"))
+            self.assertIn(backup.digest(self.model), receipt.read_text())
+            key = backup.prefix("calcium", self.manifest["run"])
+            (folder / (key + "out-SUPPORT.pt")).write_bytes(b"changed")
+            backup.reconcile(self.parent)
+            self.assertEqual(json.loads(notice.read_text()), backup.backup_event(self.manifest, "corrupt"))
+
+    def test_folder_opened_links_and_reparse_points_never_use_volume_fallback(self):
+        folder = self.parent / "mounted"
+        folder.mkdir()
+        drive = backup.FolderDrive(folder, self.root)
+        (folder / "copy").write_bytes(b"sample")
+        for count, attrs, reason in [(2, 0, "opened multiple links"),
+                                     (0, stat.FILE_ATTRIBUTE_REPARSE_POINT, "opened reparse point")]:
+            info = SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=count, st_file_attributes=attrs)
+            with patch.object(backup, "os", Mock(fstat=Mock(return_value=info))), \
+                    patch.object(backup, "_volume_excludes_hard_links") as check, \
+                    self.assertRaises(backup.Pause) as stopped:
+                drive.find("copy")
+            check.assert_not_called()
+            self.assertEqual(stopped.exception.status, "unsafe")
+            self.assertEqual(drive.checkpoint, "existing copy - " + reason)
+
     def test_folder_rejects_links(self):
         folder = self.parent / "copies"
         folder.mkdir()
@@ -243,6 +306,103 @@ class Backup(TestCase):
         self.model.unlink()
         with self.assertRaises(backup.Pause):
             backup.archive(self.root, self.manifest, self.drive)
+
+    def test_masked_adapter_recovery_excludes_tokenizer_and_base_paths(self):
+        self.manifest["recipe"] = "ask_unseen_guard"
+        folder = self.root / "out" / "masked"
+        folder.mkdir()
+        with self.assertRaises(backup.Pause):
+            backup.archive(self.root, self.manifest, self.drive)
+        weights = folder / "adapter_model.safetensors"
+        weights.write_bytes(b"masked model")
+        config = folder / "adapter_config.json"
+        write_json(config, dict(peft_type="LORA", r=16, target_modules=["q_proj"],
+                                base_model_name_or_path="private"))
+        (folder / "tokenizer.json").write_text("private")
+        (folder / "model.safetensors").write_text("private")
+        interrupted = self.manifest | dict(state="stopped")
+        self.assertNotIn("masked-weights.safetensors", dict(backup.outputs(self.root, interrupted)))
+        (folder / "tokenizer_config.json").write_text("private")
+        self.assertIn("masked-weights.safetensors", dict(backup.outputs(self.root, interrupted)))
+        backup.archive(self.root, self.manifest, self.drive)
+        self.assertNotIn("private", str(self.drive.files))
+        args = self.drive, "kiwi", self.manifest["run"]
+        recovered = backup.restore(*args, "masked-weights.safetensors", self.parent / "weights")
+        self.assertEqual(recovered.read_bytes(), weights.read_bytes())
+        settings = backup.restore(*args, "masked-config.json", self.parent / "settings")
+        self.assertEqual(json.loads(settings.read_text())["target_modules"], ["q_proj"])
+        write_json(config, dict(peft_type="LORA", r=16, target_modules=["unknown"]))
+        with self.assertRaises(backup.Pause) as stopped:
+            backup.archive(self.root, self.manifest, self.drive)
+        self.assertEqual(stopped.exception.status, "unsafe")
+
+    def test_sweep_keeps_existing_adapter_roles_and_requires_result_markers(self):
+        folder = self.root / "out" / "adapter-01"
+        folder.mkdir()
+        (folder / "adapter_model.safetensors").write_bytes(b"weights")
+        write_json(folder / "adapter_config.json", dict(peft_type="LORA", r=8, target_modules=["k_proj"]))
+        manifest = self.manifest | dict(recipe="ask_qlora_sweep", state="failed")
+        self.assertNotIn("adapter-01-config.json", dict(backup.outputs(self.root, manifest)))
+        write_json(folder / "result.json", {"completed": True})
+        paths = dict(backup.outputs(self.root, manifest))
+        self.assertEqual(paths["adapter-01-weights.safetensors"].read_bytes(), b"weights")
+        self.assertEqual(json.loads(paths["adapter-01-config.json"].read_text())["r"], 8)
+
+    def test_heldout_fits_are_recoverable_by_recording_and_arm(self):
+        self.manifest["recipe"] = "calcium_heldout_adapt"
+        for index in (1, 2):
+            recording = self.root / "out" / f"recording-{index}"
+            for arm in ("SelfSupTarget", "P4Finetune", "ZeroShotAnscombe", "PooledHybrid", "unknown"):
+                folder = recording / arm
+                folder.mkdir(parents=True)
+                (folder / "SUPPORT.pt").write_text(f"{index}-{arm}")
+                (folder / "SUPPORT.tmp").write_text("private")
+            (recording / "movie.npy").write_text("private")
+        backup.archive(self.root, self.manifest, self.drive)
+        backup.archive(self.root, self.manifest, self.drive)
+        self.assertEqual(len(self.drive.files), 7)  # shared model, four fits, log, manifest
+        self.assertNotIn("private", str(self.drive.files))
+        for index in (1, 2):
+            for arm in ("SelfSupTarget", "P4Finetune"):
+                role = f"recording-{index}-{arm}-SUPPORT.pt"
+                path = backup.restore(self.drive, "calcium", self.manifest["run"], role,
+                                      self.parent / f"fresh-{index}-{arm}")
+                self.assertEqual(path.read_text(), f"{index}-{arm}")
+
+    def test_hybrid_missing_and_linked_checkpoints_never_verify(self):
+        self.manifest["recipe"] = "calcium_heldout_hybrid_loss"
+        for index in (1, 2, 3):
+            for arm in ("JumpL1Target", "HybridLossTarget", "PooledHybrid"):
+                folder = self.root / "out" / f"recording-{index}" / arm
+                folder.mkdir(parents=True)
+                checkpoint = folder / "SUPPORT.pt"
+                checkpoint.write_bytes(b"fit")
+        self.assertEqual(len(dict(backup.outputs(self.root, self.manifest))), 11)
+        (self.parent / "alias").hardlink_to(checkpoint)
+        with self.assertRaises(backup.Pause) as stopped:
+            backup.archive(self.root, self.manifest, self.drive)
+        self.assertEqual(stopped.exception.status, "missing")
+        self.assertFalse(self.drive.files)
+        partial = dict(backup.outputs(self.root, self.manifest | dict(state="failed")))
+        self.assertNotIn("recording-3-PooledHybrid-SUPPORT.pt", partial)
+        self.assertIn("recording-3-HybridLossTarget-SUPPORT.pt", partial)
+
+    def test_trial_evidence_requires_third_recording_even_if_folder_is_missing(self):
+        self.manifest.update(recipe="calcium_heldout_adapt", batches=1)
+        for index in (1, 2):
+            for arm in ("SelfSupTarget", "P4Finetune"):
+                folder = self.root / "out" / f"recording-{index}" / arm
+                folder.mkdir(parents=True)
+                (folder / "SUPPORT.pt").write_bytes(b"fit")
+        row = dict(ordinal=0, evaluation="recording", selected=False, metrics={"spike_correlation": 0.1},
+                   settings=dict(recording=3, window=8, loss=4, method=backup.trials.METHODS.index("P4Finetune")))
+        batch = dict(schema=1, run=self.manifest["run"], version=self.manifest["version"],
+                     recipe=self.manifest["recipe"], revision="", complete=True, offset=0, total=1, rows=[row])
+        self.assertTrue(backup.trials.valid(batch))
+        write_json(self.parent / "trial-queue" / (batch["run"] + "-0000.sent"), batch)
+        with self.assertRaises(backup.Pause) as stopped:
+            dict(backup.outputs(self.root, self.manifest))
+        self.assertEqual(stopped.exception.status, "missing")
 
     def test_no_permission_or_space(self):
         self.drive.space = 1

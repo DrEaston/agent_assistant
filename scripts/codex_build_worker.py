@@ -622,6 +622,7 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
             completed = params.get("turn") or {}
             if completed.get("id") == turn:
                 see_error(completed.get("error"))
+                observed["turn_status"] = completed.get("status")
                 return finish("completed" if completed.get("status") == "completed" else "failed")
     request("turn/interrupt", {"threadId": thread, "turnId": turn})
     raise TimeoutError("Codex turn timed out")
@@ -655,13 +656,17 @@ def read_diagnostics(stream, tail):
             tail.append(detail)
 
 
+def session_excerpt(summary, observed, error):
+    lines = [summary, diagnostic_line(error), *observed.get("diagnostics", ())]
+    return " | ".join(line for line in lines if line)[:500]
+
+
 def exception_excerpt(exc, observed, error):
     detail = diagnostic_line(str(exc))
     if not detail:
         detail = "OS error running Codex" if isinstance(exc, OSError) else "Codex session interrupted"
     # Leave room for the exception even when the provider's final message is very long.
-    lines = [f"{type(exc).__name__}: {detail}", diagnostic_line(error), *observed.get("diagnostics", ())]
-    return " | ".join(line for line in lines if line)[:500]
+    return session_excerpt(f"{type(exc).__name__}: {detail}", observed, error)
 
 
 def run_interactive(number, token, worktree, env, prompt, timeout, worker=None, attempt="", lost=None,
@@ -810,6 +815,7 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
         minutes = float(os.environ.get("DIETER_CODEX_MINUTES") or 60)
         observed = {}  # the model Codex itself reported running (Studio #215)
         exit_code = None
+        outcome = None
         prompt = ""
         try:
             prompt = prompt_text(worktree) if not (repo or local_repo) else \
@@ -855,8 +861,18 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             env.update(runner_model_env(observed.get("model")))  # dieter_chat.py sends it (Studio #215)
             reply = runner([sys.executable, script, "reply"], worktree, env)
             return "replied" if reply.returncode == 0 else "reply-failed"
+        reason, excerpt = "", None
+        if outcome is not None:
+            # A turn can end normally from the worker's perspective but leave no reply file.
+            # Never forward arbitrary status or error text from the App Server.
+            status = observed.get("turn_status", outcome)
+            if status not in ("completed", "failed", "interrupted"):
+                status = "ended"
+            reason = {"completed": "no_reply", "interrupted": "turn_interrupted"}.get(status, "turn_failed")
+            excerpt = session_excerpt(f"Codex turn {status} without a reply", observed, tail)
         report_failure(number, tail, token, worker=me, attempt=attempt,
-                       runner_model=failure_model(observed.get("model")), exit_code=exit_code)
+                       runner_model=failure_model(observed.get("model")), exit_code=exit_code,
+                       reason=reason, excerpt=excerpt)
         return "failed"
     finally:
         marker.unlink(missing_ok=True)

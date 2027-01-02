@@ -214,6 +214,12 @@ These details stay on the workstation. A failed check leaves the original
 in place for the next reconciliation. Only a successful sample restore can
 produce the first Verified receipt.
 
+If the mounted copy fails a file safety check, the local step names the
+reason. A missing link count is acceptable only when Windows reports that
+the open file's volume cannot create hard links. A failed or empty volume
+query leaves the backup paused. Multiple links and reparse points always
+stop the check. This exception never applies to the original Lab outputs.
+
 ### Connect Google Drive on Bertha with OAuth
 
 This option needs an existing desktop OAuth client with the Drive API available and
@@ -249,6 +255,15 @@ files in the private user profile, outside Git. Never send them to Studio.
    `manifest.json`. The manifest contains file roles, sizes, SHA-256 checksums
    and private references. The original Lab files stay in place. Unknown older
    directories without proof of their Lab ID remain untouched.
+
+   For Kiwi Unseen Guard, restore both `masked-weights.safetensors` and
+   `masked-config.json` into separate fresh folders. These are the trained
+   adapter and its filtered settings. Use the original base model and tokenizer
+   locally. For Calcium's held-out adaptation and hybrid loss runs,
+   `out-SUPPORT.pt` is the shared model. Each separate fit has a role such as
+   `recording-1-P4Finetune-SUPPORT.pt`. The number identifies a recording
+   within that run. No recording is included in the checkpoint.
+
 2. Before showing **Verified**, Lab retrieves the manifest and restores the
    smallest archived file to a temporary folder. It checks the file against
    the original checksum, removes the temporary copy and keeps a local receipt.
