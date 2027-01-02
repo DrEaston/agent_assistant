@@ -1,6 +1,8 @@
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).parents[1] / ".github" / "scripts" / "should_deploy.py"
@@ -76,6 +78,21 @@ class Studio273DeploySkipTests(unittest.TestCase):
         workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "automerge.yml").read_text()
         self.assertIn("gh workflow run deploy.yml --ref main -f skip_eligible=true", workflow)
         self.assertIn('gh run list --workflow deploy.yml --branch main --commit "$MERGE_SHA"', workflow)
+
+    def test_studio_522_already_live_commit_skips_only_eligible_deploys(self):
+        sha = "1234567890abcdef" * 2 + "12345678"
+        for live, eligible, expected in ((sha[:12], "true", "false"), (sha, "true", "false"),
+                                         (sha[:12], "false", "true")):
+            with self.subTest(live=live, eligible=eligible), tempfile.TemporaryDirectory() as folder:
+                output = Path(folder) / "output"
+                argv = [str(SCRIPT), "--event", "workflow_dispatch", "--skip-eligible", eligible,
+                        "--deployed-sha", live, "--sha", sha]
+                with patch("sys.argv", argv), patch.dict("os.environ", GITHUB_OUTPUT=str(output)):
+                    should_deploy.main()
+                lines = output.read_text().splitlines()
+                self.assertIn(f"deploy={expected}", lines)
+                if expected == "false":
+                    self.assertIn("reason=commit already live", lines)
 
 
 if __name__ == "__main__":
