@@ -16,7 +16,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from apps.issues import routes as studio_routes
-from apps.issues.research_authority import APPROVE, DECLINE, StudioAuthority, owner_router
+from apps.issues.research_authority import APPROVE, DECLINE, StudioAuthority, install_simulation, owner_router
 from apps.issues.research_clearance import (
     ClaimRegistration, ClearanceCheck, Decision, Reservations, StageReceipt, answer, reservation_ref,
 )
@@ -555,10 +555,98 @@ class ResearchClearance(unittest.TestCase):
             request.state.current_user = self.request.state.current_user
             return await call_next(request)
 
-        app.include_router(owner_router(self.authority, origin))
+        install_simulation(app, self.authority, origin)
         self.url = f"/apps/issues/research/{self.question}/"
         self.headers = {"Origin": origin, "X-Research-Binding": self.authority.binding}
         return self.enterContext(TestClient(app, base_url=origin))
+
+    def now_client(self):
+        from core import now
+        from core.chat import builds
+
+        client = self.owner_client()
+        client.app.add_api_route(studio_routes.NOW, studio_routes.studio_now)
+        self.enterContext(patch.dict(studio_routes._state, db=self.db, store=self.studio))
+        self.enterContext(patch.object(builds, "ready", return_value=["disabled"]))
+        self.enterContext(patch.object(builds.build_caps, "policy", return_value=None))
+        self.enterContext(patch.object(routes, "builds", return_value=Mock(
+            always_on=Mock(return_value={"on": True}), stuck=Mock(return_value=[]))))
+        self.enterContext(patch.multiple(studio_routes, _codex_slots=Mock(return_value=None),
+                                        _machine_lanes=Mock(return_value=None), _lanes_status=Mock(return_value=[]),
+                                        _incidents=Mock(return_value=[]), now_list=Mock(return_value=now.build_now(
+                                            builds=[], for_you=[], questions=[], startables=[]))))
+        return client
+
+    def test_now_owner_controls_follow_verified_stage_state_without_granting_a_launch(self):
+        client = self.now_client()
+        page = client.get(studio_routes.NOW)
+        self.assertEqual(page.headers["cache-control"], "private, no-store")
+        for value in ("Research simulation #7", f'href="/projects/{self.spec.project}"',
+                      f'href="/apps/issues/{self.spec.report}"', f'href="/apps/issues/{self.dependency}"',
+                      "Prepare (CPU)", "Train (GPU)", "Evaluate (CPU)", APPROVE, DECLINE,
+                      f'data-binding="{self.authority.binding}"', f'data-url="{self.url}"'):
+            self.assertIn(value, page.text)
+        self.assertEqual(self.bucket.generation, 1)
+        self.assertTrue(self.studio.question(self.question)["open"])
+        self.assertEqual(client.post(self.url + "approve", headers=self.headers).status_code, 200)
+        token = "e" * 48
+        self.assertIn("research_registered", self.send(self.registration(token)))
+        self.assertIn("Reserved.", client.get(studio_routes.NOW).text)
+        self.assertIn("research_accepted", self.send(self.new_check(token)))
+        self.assertTrue(client.post(self.url + "withdraw", headers=self.headers).json()["launch_pending_exit"])
+        generation = self.bucket.generation
+        page = client.get(studio_routes.NOW)
+        self.assertIn("Permission withdrawn", page.text)
+        self.assertIn("Process status unknown", page.text)
+        for private in (token, reservation_ref(token), self.spec.revision, self.spec.source_digest, "data-decision="):
+            self.assertNotIn(private, page.text)
+        self.assertEqual(self.bucket.generation, generation)
+
+    def test_now_rejects_changed_prerequisites_and_hides_inaccessible_links(self):
+        client = self.now_client()
+        self.studio.set_order(self.spec.report, after=[])
+        self.assertEqual(client.post(self.url + "approve", headers=self.headers).status_code, 409)
+        self.studio.set_order(self.spec.report, after=[self.dependency])
+        self.studio.delete(self.dependency)
+        page = client.get(studio_routes.NOW)
+        self.assertNotIn(f'href="/apps/issues/{self.dependency}"', page.text)
+        self.assertIn("required report is unavailable", page.text)
+        self.assertNotIn('data-decision="approve"', page.text)
+        self.assertEqual(client.post(self.url + "approve", headers=self.headers).status_code, 409)
+        self.assertTrue(self.studio.question(self.question)["open"])
+        self.studio.restore(self.dependency)
+        self.studio.set_status(self.dependency, "open")
+        self.assertEqual(client.post(self.url + "approve", headers=self.headers).status_code, 200)
+        self.assertIn("Waiting for report prerequisites", client.get(studio_routes.NOW).text)
+        self.assertNotIn("research_accepted", self.send(self.new_check()))
+
+    def test_now_is_opt_in_and_requires_the_same_active_owner_and_project(self):
+        client = self.now_client()
+        user = self.request.state.current_user
+        for change in (dict(id=2), dict(status="disabled"), dict(role="user")):
+            self.request.state.current_user = dict(user, **change)
+            self.assertNotIn(self.authority.binding, client.get(studio_routes.NOW).text)
+        self.request.state.current_user = user
+        del client.app.state.research_simulation
+        self.assertNotIn("Research simulation", client.get(studio_routes.NOW).text)
+        client.app.state.research_simulation = self.authority
+        self.db.connect().execute("UPDATE projects SET user_id = NULL")
+        self.db._commit()
+        self.assertNotIn("Research simulation", client.get(studio_routes.NOW).text)
+
+    def test_now_lost_reply_and_missing_storage_do_not_promote_permission(self):
+        client = self.now_client()
+        self.bucket.lose_reply = True
+        self.assertEqual(client.post(self.url + "approve", headers=self.headers).status_code, 503)
+        self.assertIn("Retry confirmation", client.get(studio_routes.NOW).text)
+        self.assertEqual(self.bucket.generation, 2)
+        self.bucket.lose_reply = False
+        self.assertEqual(client.post(self.url + "approve", headers=self.headers).status_code, 200)
+        self.bucket.data = None
+        page = client.get(studio_routes.NOW)
+        self.assertIn("Status unknown", page.text)
+        self.assertNotIn('data-decision="approve"', page.text)
+        self.assertNotIn("research_accepted", self.send(self.new_check()))
 
     def test_research_actions_require_owner_origin_and_exact_job(self):
         client = self.owner_client()

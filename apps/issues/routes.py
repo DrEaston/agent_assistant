@@ -1006,6 +1006,19 @@ def tick(user_id):
     core_now.push_digest(notify_routes.push(), user_id, data, time.time(), push_module.ZONE)
 
 
+def _research_job(request):
+    authority = getattr(request.app.state, "research_simulation", None)
+    if authority is None:
+        return None
+    try:
+        return authority.now(request)
+    except (PermissionError, HTTPException):
+        return None
+    except Exception as exc:
+        logging.warning("Research simulation unavailable (%s)", type(exc).__name__)
+        return None
+
+
 @router.get(NOW)
 def studio_now(request: Request):
     admin(request)
@@ -1023,13 +1036,17 @@ def studio_now(request: Request):
         regressions = None
     from core.cost_monitor import CostStore
     costs = CostStore(_state["db"]).view(user)
-    return render("studio_now.html", request, title="Now", now=now_list(request), costs=costs,
+    job = _research_job(request)
+    page = render("studio_now.html", request, title="Now", now=now_list(request), costs=costs,
                   builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
                   daily_caps=chat_builds.build_caps.policy(builds, user),
                   codex_slots=_codex_slots(builds, user), machine_lanes=_machine_lanes(builds, user),
-                  research=chat_routes.research_view(user),
+                  research=chat_routes.research_view(user), research_job=job,
                   lanes=_lanes_status(builds, user), incidents=_incidents(user))
+    if job:
+        page.headers["Cache-Control"] = "private, no-store"
+    return page
 
 
 LAB = "/lab"

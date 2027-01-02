@@ -97,6 +97,12 @@ class SharedSequence(ReservationStore):
         _, generation, record = self._bound(spec)
         return generation, record["approved"], record["dependencies_met"], record["revoked"]
 
+    def progress(self, spec):
+        """One validated snapshot for display. Never expose reservation references."""
+        _, _, record = self._bound(spec)
+        return (record["approved"], record["dependencies_met"], record["revoked"],
+                tuple(item["state"] for item in record["stages"]))
+
     def record_approval(self, spec, generation):
         """Mirror an existing owner approval. Dependencies remain blocked.
 
