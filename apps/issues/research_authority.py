@@ -31,6 +31,88 @@ CREATE TABLE IF NOT EXISTS studio_research_edits (
     report_id INTEGER PRIMARY KEY,
     token TEXT NOT NULL
 );
+-- Protect even a withdrawal whose shared acknowledgement may have been lost.
+CREATE VIEW IF NOT EXISTS studio_research_protected AS
+    SELECT d.owner, d.build, d.binding, j.value AS report_id
+    FROM studio_research_decisions d, json_each(d.dependencies) j
+    WHERE d.state != 'pending';
+
+-- A membership reservation alone never permits a write. The trusted writer
+-- inserts this row only after closing admission on every dependent sequence.
+-- The update and removal are part of that same SQLite statement, so no other
+-- writer can borrow the permission, even on the shared connection.
+CREATE TABLE IF NOT EXISTS studio_research_writes (
+    report_id INTEGER PRIMARY KEY,
+    token TEXT NOT NULL,
+    status TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS studio_research_write_status
+AFTER INSERT ON studio_research_writes
+BEGIN
+    SELECT RAISE(ABORT, 'Stale research edit') WHERE NOT EXISTS (
+        SELECT 1 FROM studio_research_edits WHERE report_id = NEW.report_id AND token = NEW.token
+    );
+    UPDATE app_feedback_reports SET status = NEW.status, updated_at = CURRENT_TIMESTAMP
+        WHERE id = NEW.report_id;
+    DELETE FROM studio_research_writes WHERE report_id = NEW.report_id;
+END;
+CREATE TRIGGER IF NOT EXISTS studio_research_guard_status
+BEFORE UPDATE OF status ON app_feedback_reports
+WHEN EXISTS (SELECT 1 FROM studio_research_protected WHERE report_id = OLD.id)
+ AND NOT EXISTS (SELECT 1 FROM studio_research_writes WHERE report_id = OLD.id AND status = NEW.status)
+BEGIN
+    SELECT RAISE(ABORT, 'Protected research prerequisite');
+END;
+CREATE TRIGGER IF NOT EXISTS studio_research_guard_delete
+BEFORE INSERT ON studio_deleted_reports
+WHEN EXISTS (SELECT 1 FROM studio_research_protected WHERE report_id = NEW.report_id)
+BEGIN
+    SELECT RAISE(ABORT, 'Protected research prerequisite');
+END;
+-- SQLite REPLACE can skip delete triggers. Reject the replacement itself.
+CREATE TRIGGER IF NOT EXISTS studio_research_guard_replace
+AFTER INSERT ON app_feedback_reports
+WHEN EXISTS (SELECT 1 FROM studio_research_protected WHERE report_id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT, 'Protected research prerequisite');
+END;
+CREATE TRIGGER IF NOT EXISTS studio_research_guard_remove
+BEFORE DELETE ON app_feedback_reports
+WHEN EXISTS (SELECT 1 FROM studio_research_protected WHERE report_id = OLD.id)
+BEGIN
+    SELECT RAISE(ABORT, 'Protected research prerequisite');
+END;
+CREATE TRIGGER IF NOT EXISTS studio_research_guard_owner
+BEFORE UPDATE OF user_id, id ON app_feedback_reports
+WHEN (NEW.user_id IS NOT OLD.user_id OR NEW.id IS NOT OLD.id)
+ AND EXISTS (SELECT 1 FROM studio_research_protected WHERE report_id = OLD.id)
+BEGIN
+    SELECT RAISE(ABORT, 'Protected research prerequisite');
+END;
+CREATE VIEW IF NOT EXISTS studio_research_orders AS
+    SELECT q.report_id, d.dependencies FROM studio_research_decisions d
+    JOIN studio_questions q ON q.id = d.question_id WHERE d.state != 'pending';
+CREATE TRIGGER IF NOT EXISTS studio_research_guard_order
+BEFORE INSERT ON studio_report_order
+WHEN EXISTS (SELECT 1 FROM studio_research_orders
+             WHERE report_id = NEW.report_id AND dependencies IS NOT NEW.after_json)
+BEGIN
+    SELECT RAISE(ABORT, 'Protected research prerequisite list');
+END;
+CREATE TRIGGER IF NOT EXISTS studio_research_guard_reorder
+BEFORE UPDATE OF after_json, report_id ON studio_report_order
+WHEN EXISTS (SELECT 1 FROM studio_research_orders
+             WHERE report_id IN (OLD.report_id, NEW.report_id)
+               AND (NEW.report_id IS NOT OLD.report_id OR dependencies IS NOT NEW.after_json))
+BEGIN
+    SELECT RAISE(ABORT, 'Protected research prerequisite list');
+END;
+CREATE TRIGGER IF NOT EXISTS studio_research_guard_unorder
+BEFORE DELETE ON studio_report_order
+WHEN EXISTS (SELECT 1 FROM studio_research_orders WHERE report_id = OLD.report_id)
+BEGIN
+    SELECT RAISE(ABORT, 'Protected research prerequisite list');
+END;
 """
 
 APPROVE = "Approve this simulation once"
@@ -41,6 +123,7 @@ def install_simulation(app, authority, origin):
     """Install both halves on the same test app. No production configuration."""
     app.include_router(owner_router(authority, origin))
     app.state.research_simulation = authority
+    authority.bind_status_writer()
 
 
 def owner_router(authority, origin):
@@ -86,6 +169,7 @@ class StudioAuthority:
         self.sequence = SharedSequence(bucket, self.lookup)
 
     def _conn(self):
+        self.studio._conn()  # The opt-in triggers reference Studio's tables.
         return self.studio.db.run_schema_once("studio_research_decisions", SCHEMA)
 
     def _owner(self, request, *, method="POST"):
@@ -123,7 +207,6 @@ class StudioAuthority:
 
     def ask(self):
         """Trusted provisioning only. Never infer permission from an existing question."""
-        self.studio._conn()
         report = self._report()
         if not report or report["status"] not in routes.STARTABLE:
             raise ValueError("Research job unavailable")
@@ -330,7 +413,29 @@ class StudioAuthority:
                 or not any(dep["number"] == number for dep in deps)):
             raise ValueError("Unknown research prerequisite")
 
-    def set_prerequisite_status(self, number, status, *, peers=()):
+    def bind_status_writer(self, *peers):
+        """Route ordinary status edits on this simulation's store through the shared fences."""
+        jobs = (self, *peers)
+
+        def route(number, status, note, internal_transition):
+            rows = self._conn().execute("""
+                SELECT owner, build, binding FROM studio_research_protected WHERE report_id = ?
+            """, (number,))
+            keys = {(r["owner"], r["build"], r["binding"]) for r in rows}
+            if not keys:
+                return None  # A concurrent approval is still covered by the database trigger.
+            matched = [job for job in jobs if (job.spec.owner, job.spec.build, job.binding) in keys]
+            if not matched:
+                raise store.Invalid("The simulation for this prerequisite is unavailable.")
+            try:
+                return matched[0].set_prerequisite_status(
+                    number, status, peers=matched[1:], note=note, internal_transition=internal_transition)
+            except (ValueError, OSError) as exc:
+                raise store.Invalid("Studio could not confirm this prerequisite change. Check the simulation.") from exc
+
+        self.studio.research_status_writer = route
+
+    def set_prerequisite_status(self, number, status, *, peers=(), note="", internal_transition=False):
         """Trusted fixture writer. Require every dependent job on the same Studio store."""
         jobs = (self, *peers)
         if (not positive(number) or status not in store.STATUSES
@@ -368,7 +473,7 @@ class StudioAuthority:
                     fences.close()
                     raise
                 uncertain = True
-                result = self.studio.set_status(number, status)
+                result = self.studio._save_status(number, status, note, internal_transition, research_token=token)
                 saved = self._dependency(number)
                 if result["status_unchanged"] or not saved or saved["status"] != status:
                     raise ValueError("Unconfirmed research prerequisite")
@@ -380,6 +485,7 @@ class StudioAuthority:
                 self.studio.db._commit()
         for job in jobs:
             job.sync()
+        return result
 
     def sync(self):
         """Re-evaluate after each generation read, including on recovery from a lost reply."""

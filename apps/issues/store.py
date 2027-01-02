@@ -253,6 +253,7 @@ def _plain_summary(text, limit=220):
 class StudioStore:
     def __init__(self, db):
         self.db, self._ready = db, False
+        self.research_status_writer = None
 
     def project_workspace(self, project_id, share_id):
         """Shared copies have a separate store and never enter the report queue."""
@@ -698,13 +699,24 @@ class StudioStore:
     def set_status(self, report_id, status, note="", internal_transition=False):
         if status not in STATUSES:
             raise ValueError(status)
+        return self._save_status(report_id, status, note, internal_transition)
+
+    def _save_status(self, report_id, status, note, internal_transition, *, research_token=None):
         active = None if internal_transition else self._active_build(report_id)
         if active:
             result = self.add_note(report_id, note or f"Requested {STATUS_LABELS[status]}.", "status")
             result["status_unchanged"] = True
             return result
-        self._conn().execute("UPDATE app_feedback_reports SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                             (status, report_id))
+        if research_token is not None:
+            self._conn().execute("INSERT INTO studio_research_writes (report_id, token, status) VALUES (?, ?, ?)",
+                                 (report_id, research_token, status))
+        else:
+            if self.research_status_writer:
+                result = self.research_status_writer(report_id, status, note, internal_transition)
+                if result is not None:
+                    return result
+            self._conn().execute("UPDATE app_feedback_reports SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                 (status, report_id))
         self._commit()
         self.db.append_app_feedback_report_action(report_id, "status", note or f"Marked {STATUS_LABELS[status]}.")
         return {"saved_for_next_build": False, "message": "saved.", "status_unchanged": False}
