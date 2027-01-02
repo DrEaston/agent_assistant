@@ -43,15 +43,17 @@ Planned strides that day are ticked when strides are found.
 """
 
 import base64
+from bisect import bisect_left, bisect_right
 import json
+import math
 import statistics
 import zlib
 from datetime import date, timedelta
 from .clock import today as local_today
 
-VERSION = 14                        # bump when the summary changes: older rows are read again
+VERSION = 15                        # bump when the summary changes: older rows are read again
                                     # (12: Strava runs use his watch laps too; 13: auto-lap splits joined;
-                                    # 14: each rep's grade, for hill credit)
+                                    # 14: each rep's grade; 15: delayed altitude on short hill repeats)
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS tr_run_speed (
         user_id INTEGER NOT NULL, external_id TEXT NOT NULL, day TEXT NOT NULL, version INTEGER DEFAULT 0,
@@ -577,11 +579,82 @@ def rep_grade(effort, times, alts):
     return round((b - a) / effort["metres"] * 100, 1)
 
 
-def add_grades(efforts, times, speeds, alts):
+def _distance(a, b):
+    """Local distance in metres for two nearby route samples."""
+    return 111320 * math.hypot(a[0] - b[0], (a[1] - b[1]) * math.cos(math.radians(a[0])))
+
+
+def _late_climb(e, times, speeds, alts, ll, stop):
+    """A delayed peak with evidence of a jog back. A continued climb alone could be the recovery."""
+    start, metres = e["at"], e["metres"]
+    end = start + e["seconds"]
+    left = bisect_left(times, start - GRADE_ENDS)
+    right = bisect_left(times, min(stop, end + 151))
+    samples = [(times[i], alts[i]) for i in range(left, min(right, len(alts))) if alts[i] is not None]
+    # Reject one-sample spikes at either extreme. The bottom can lag into the next stride too.
+    smooth = [(t, statistics.median((a, b, c))) for (_, a), (t, b), (_, c)
+              in zip(samples, samples[1:], samples[2:])]
+    bottom = [a for t, a in smooth if t <= end]
+    late = [(a, t) for t, a in smooth if end + GRADE_ENDS < t <= end + 35]
+    if not bottom or not late:
+        return None
+    peak, at = max(late, key=lambda pair: pair[0])
+    floor = min(bottom)
+    if peak - floor < 2 or peak - bottom[-1] < 1:
+        return None
+    jog = [v for v in speeds[bisect_right(times, end):bisect_right(times, at)] if v is not None]
+    if len(jog) < 3 or statistics.median(jog) >= 0.8 * e["avg_mps"]:
+        return None
+    fell = any(t > at and a <= peak - 0.55 * (peak - floor) for t, a in smooth)
+    route = [(times[i], ll[i // LL_STEP]) for i in range(left + (-left % LL_STEP), right, LL_STEP)
+             if i // LL_STEP < len(ll) and ll[i // LL_STEP]]
+    origin = next((p for t, p in route if abs(t - start) <= GRADE_ENDS), None)
+    finish = next((p for t, p in route if abs(t - end) <= GRADE_ENDS), None)
+    if origin and finish and _distance(origin, finish) > metres * 0.6:
+        away = _distance(origin, finish)
+        recovery = [_distance(origin, p) for t, p in route if end + 5 <= t <= at + 15]
+        if recovery:
+            # A jog continuing past the finish up a different hill overrides an apparent altitude cycle.
+            if max(recovery) > away + 15:
+                return None
+            if min(recovery) < away - 10:
+                return floor, peak, origin, finish
+    return (floor, peak, origin, finish) if fell else None
+
+
+def _delayed_grades(efforts, times, speeds, alts, ll):
+    """Pool troughs only on consecutive repeats of the same GPS segment."""
+    previous = None
+    grades = {}
+    for i, e in enumerate(efforts):
+        stop = efforts[i + 1]["at"] if i + 1 < len(efforts) else math.inf
+        climb = (_late_climb(e, times, speeds, alts, ll, stop)
+                 if 15 <= e["seconds"] <= 45 and e["metres"] and stop > e["at"] + e["seconds"] else None)
+        if not climb:
+            previous = None
+            continue
+        floor, peak, origin, finish = climb
+        if previous and origin and finish:
+            low, high, a, b = previous
+            if (a and b and _distance(origin, a) < 20 and _distance(finish, b) < 20
+                    and abs(peak - high) <= 2 and abs(floor - low) <= 3):
+                floor = min(floor, low)
+        previous = floor, peak, origin, finish
+        grade = round(100 * (peak - floor) / e["metres"], 1)
+        if grade >= HILL_GRADE:
+            grades[i] = grade
+    return grades
+
+
+def add_grades(efforts, times, speeds, alts, *, correct_lag=False, ll=None):
     """Give each rep its grade; a hill rep (|grade| >= HILL_GRADE) also keeps its own speed histogram, so its
     hill credit can be scored at whatever threshold pace and top speed he has then."""
-    for e in efforts:
+    # Keep the frozen research scores on their original endpoint rule.
+    delayed = _delayed_grades(efforts, times, speeds, alts, ll or []) if correct_lag and alts else {}
+    for i, e in enumerate(efforts):
         grade = rep_grade(e, times, alts)
+        if i in delayed and grade is not None and -HILL_GRADE < grade < delayed[i]:
+            grade = delayed[i]
         if grade is None:
             continue
         e["grade"] = grade
@@ -756,7 +829,7 @@ def summarize(series, easy=None):
     """Everything kept about one run, from its series."""
     times, speeds, dists = series.get("t") or [], series.get("v") or [], series.get("d") or []
     efforts, usual = find_efforts(times, speeds, dists, easy, series.get("laps"))
-    add_grades(efforts, times, speeds, series.get("a"))
+    add_grades(efforts, times, speeds, series.get("a"), correct_lag=True, ll=series.get("ll"))
     altitude = [(d, a) for d, a in zip(dists, series.get("a") or []) if d is not None and a is not None]
     net_elevation = altitude[-1][1] - altitude[0][1] if len(altitude) >= 2 else None
     net_distance = altitude[-1][0] - altitude[0][0] if len(altitude) >= 2 else 0
