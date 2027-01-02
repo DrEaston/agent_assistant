@@ -5,6 +5,8 @@ The companion has access to the sequence check only, never the owner methods.
 """
 
 import json
+import secrets
+from contextlib import ExitStack
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
@@ -24,6 +26,10 @@ CREATE TABLE IF NOT EXISTS studio_research_decisions (
     dependencies TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'pending',
     PRIMARY KEY (owner, build)
+);
+CREATE TABLE IF NOT EXISTS studio_research_edits (
+    report_id INTEGER PRIMARY KEY,
+    token TEXT NOT NULL
 );
 """
 
@@ -134,11 +140,13 @@ class StudioAuthority:
         # question ID needs reconciliation, never a second automatic question.
         inserted = self._conn().execute("""
             INSERT INTO studio_research_decisions(owner, build, binding, dependencies)
-            VALUES (?, ?, ?, ?) ON CONFLICT(owner, build) DO NOTHING
-        """, (self.spec.owner, self.spec.build, self.binding, dependencies)).rowcount
+            SELECT ?, ?, ?, ? WHERE NOT EXISTS (
+                SELECT 1 FROM studio_research_edits e JOIN json_each(?) d ON d.value = e.report_id
+            ) ON CONFLICT(owner, build) DO NOTHING
+        """, (self.spec.owner, self.spec.build, self.binding, dependencies, dependencies)).rowcount
         self.studio.db._commit()
         if inserted != 1:
-            raise ValueError("Research job already reserved")
+            raise ValueError("Research job already reserved or prerequisite being edited")
         question, context = self._prompt()
         saved = self.studio.ask(self.spec.report, question, [APPROVE, DECLINE], context=context)
         self._conn().execute("UPDATE studio_research_decisions SET question_id = ? WHERE binding = ?",
@@ -315,19 +323,63 @@ class StudioAuthority:
             ready = self._reports_ready(report, self._dependencies(row, report))
             return Decision(spec, stage, "", True, False, ready, allow_registration=True)
 
-    def set_prerequisite_status(self, number, status):
-        """Trusted fixture writer for a prerequisite exclusive to this simulation."""
+    def _check_prerequisite(self, number):
         row, report = self._row(), self._report()
         deps = self._dependencies(row, report) if row and report else None
-        if (not positive(number) or status not in store.STATUSES or not deps or row["state"] != "approved"
+        if (not deps or row["state"] != "approved"
                 or not any(dep["number"] == number for dep in deps)):
             raise ValueError("Unknown research prerequisite")
-        with self.sequence.dependency_edit(self.spec):
-            result = self.studio.set_status(number, status)
-            saved = self._dependency(number)
-            if result["status_unchanged"] or not saved or saved["status"] != status:
-                raise ValueError("Unconfirmed research prerequisite")
-        self.sync()
+
+    def set_prerequisite_status(self, number, status, *, peers=()):
+        """Trusted fixture writer. Require every dependent job on the same Studio store."""
+        jobs = (self, *peers)
+        if (not positive(number) or status not in store.STATUSES
+                or any(job.studio.db is not self.studio.db or job.spec.owner != self.spec.owner
+                       or job.sequence.bucket is not self.sequence.bucket for job in jobs)):
+            raise ValueError("Unknown research prerequisite")
+        self._check_prerequisite(number)
+        # Serialize membership with ask() before enumerating jobs. Do not hold
+        # a database transaction across storage requests or Studio commits.
+        token = secrets.token_hex(16)
+        claimed = self._conn().execute("""
+            INSERT INTO studio_research_edits VALUES (?, ?) ON CONFLICT DO NOTHING
+        """, (number, token)).rowcount
+        self.studio.db._commit()
+        if not claimed:
+            raise ValueError("Research prerequisite busy")
+        uncertain = False
+        try:
+            rows = self._conn().execute("""
+                SELECT owner, build, binding FROM studio_research_decisions
+                WHERE EXISTS (SELECT 1 FROM json_each(dependencies) WHERE value = ?)
+            """, (number,))
+            expected = {(r["owner"], r["build"], r["binding"]) for r in rows}
+            if len(expected) != len(jobs) or expected != {
+                (job.spec.owner, job.spec.build, job.binding) for job in jobs
+            }:
+                raise ValueError("Incomplete research job list")
+            with ExitStack() as fences:
+                try:
+                    for job in sorted(jobs, key=lambda item: item.spec.build):
+                        job._check_prerequisite(number)
+                        fences.enter_context(job.sequence.dependency_edit(job.spec))
+                except Exception:
+                    # No mutation yet. Release known tokens, leaving readiness false.
+                    fences.close()
+                    raise
+                uncertain = True
+                result = self.studio.set_status(number, status)
+                saved = self._dependency(number)
+                if result["status_unchanged"] or not saved or saved["status"] != status:
+                    raise ValueError("Unconfirmed research prerequisite")
+                uncertain = False
+        finally:
+            if not uncertain:
+                self._conn().execute("DELETE FROM studio_research_edits WHERE report_id = ? AND token = ?",
+                                     (number, token))
+                self.studio.db._commit()
+        for job in jobs:
+            job.sync()
 
     def sync(self):
         """Re-evaluate after each generation read, including on recovery from a lost reply."""
