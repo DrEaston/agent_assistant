@@ -16,3 +16,21 @@ Academy authoring, worker sharing, live invitations and production access are ou
    checks. OAuth changes require the high-risk merge gate. No invitation is part of rollout.
 
 Another app can reuse Members for identity and expose only its own scoped pages and records.
+
+## Voluntary jobs (Studio #498, partner phase 3)
+
+1. Either member requests work on an exact shared draft revision. A trusted project
+   policy pins the commit and allowed files and tools. Store these requests separately
+   so unattended workers and account recovery cannot ever pick them up.
+2. Simulate a verified device session for one signed-in contributor. Require a fresh
+   acceptance for each attempt. Withdrawal or failure ends that attempt. Recheck the
+   share, draft and policy for every claim and completion. Count starts, including
+   failures, against daily UTC limits for both participants and the project.
+3. Exercise two members and an outsider with fake devices. Another app can use
+   the same queue selector with its own authorized candidates and start history.
+
+No production worker, route, account credentials or paid calls in this phase.
+Before live use, verify provider terms and obtain owner approval. Require authenticated
+device enrollment, local sign-in with paid fallback disabled, and a sandbox enforcing
+the exact checkout and file/tool scope. Recheck authority during execution and stop
+on withdrawal. A device label alone cannot authenticate a real machine.
