@@ -143,7 +143,7 @@ class BakeoffTests(unittest.TestCase):
             train.assert_not_called()
         config = json.loads(stream.getvalue())
         self.assertEqual(config["bits"], 4)
-        self.assertEqual(config["examples"], 4 + 3 * 4)
+        self.assertEqual(config["examples"], sum(4 if name == "clarify" else 1 for name, _, _ in cases.TRAIN))
         for _, target in train_qlora_router.samples(cases.load(training=True), 2):
             models.decode(json.loads(target))
 
