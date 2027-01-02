@@ -625,7 +625,8 @@ def speed_week(monday: str):
 def this_week(request: Request, week: str = ""):
     catch_up()
     start = _start(week)
-    view = store().week_view(start)
+    calendar = store()
+    view = calendar.week_view(start)
     try:
         ride_evidence = multiweek.ride_week_evidence(
             _state["db"], get_current_user_id(), start, plan.race_bests(store().settings()))
@@ -633,7 +634,8 @@ def this_week(request: Request, week: str = ""):
         print(f"Warning: Trainer ride suggestion failed: {exc!r}")
         ride_evidence = {"substantial": False}
     return render("trainer_week.html", title="This week", view=view, current=BASE + "/week",
-                  page_url=f"{BASE}?week={view['start']}", this_monday=plan.week_start(clock.today()).isoformat(),
+                  page_url=f"{BASE}/week?week={view['start']}", this_monday=plan.week_start(clock.today()).isoformat(),
+                  upcoming=calendar.upcoming_weeks(),
                   ride_evidence=ride_evidence)
 
 
@@ -652,12 +654,15 @@ def _multiweek_anchors(settings, start, fallback_miles=0):
 
 @router.get(BASE + "/plan")
 def multiweek_page():
-    settings = store().settings()
+    calendar = store()
+    settings = calendar.settings()
     start = plan.next_week_start().isoformat()
     anchors = _multiweek_anchors(settings, start, settings.get("miles") or 0)
     anchors["ambitious_eligible"], anchors["ambitious_reason"] = multiweek.ambitious_gate(**anchors)
+    anchors["usual_days"] = plan.usual_days(settings, anchors.get("typical_run_days"))
     return render("trainer_multiweek.html", title="Plan a training block", current=BASE + "/plan",
                   page_url=BASE + "/plan", draft=None, draft_json="", settings=settings,
+                  current_block=calendar.block_overview(),
                   anchors=anchors, start=start, days=plan.DAYS, blocks=multiweek.BLOCKS,
                   coaches=coaching().my_coaches(), review_access=[])
 
@@ -759,7 +764,7 @@ def multiweek_accept(draft_json: str = Form(...), weeks_limit: str = Form(""),
                       accept_error=str(exc))
     except multiweek.Invalid as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    return back(f"{BASE}?week={draft['weeks'][0]['start']}")
+    return back(f"{BASE}/plan")
 
 
 @router.post(BASE + "/plan/adjust")
