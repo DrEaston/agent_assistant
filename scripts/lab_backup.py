@@ -205,6 +205,25 @@ class Drive:
             _, done = download.next_chunk(num_retries=2)
 
 
+def _volume_excludes_hard_links(stream):
+    """Only a positive capability check on this Windows handle can replace a missing count."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    flags = wintypes.DWORD()
+    file_supports_hard_links = 0x00400000
+    try:
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(stream.fileno()))
+        ok = ctypes.windll.kernel32.GetVolumeInformationByHandleW(
+            handle, None, 0, None, None, ctypes.byref(flags), None, 0)
+    except (AttributeError, OSError):
+        return False
+    return bool(ok and flags.value and not flags.value & file_supports_hard_links)
+
+
 class FolderDrive:
     """A dedicated, already mounted folder. Never recreate a missing mount."""
     def __init__(self, root, state):
@@ -235,17 +254,35 @@ class FolderDrive:
         self._check_root()
         return self.root / name
 
+    def _unsafe(self, reason):
+        # Fixed labels only. The checkpoint stays in the local .check file.
+        self.checkpoint += " - " + reason
+        raise Pause("unsafe")
+
     @contextmanager
     def _open(self, path):
         # A mounted directory listing can lag behind a closed write. Check the
         # actual open file, keeping the link checks on both sides of the open.
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or not unlinked(path) or info.st_nlink > 1:
-            raise Pause("unsafe")
+        if not stat.S_ISREG(info.st_mode):
+            self._unsafe("not a regular file")
+        if not unlinked(path):
+            self._unsafe("link or reparse point")
+        if info.st_nlink > 1:
+            self._unsafe("multiple links")
         with path.open("rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise Pause("unsafe")
+            if not stat.S_ISREG(info.st_mode):
+                self._unsafe("opened nonregular file")
+            if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                self._unsafe("opened reparse point")
+            if info.st_nlink == 0:
+                # A virtual volume may omit link counts. Keep source files and
+                # volumes that support hard links subject to the one-link rule.
+                if not _volume_excludes_hard_links(stream):
+                    self._unsafe("missing link count")
+            elif info.st_nlink != 1:
+                self._unsafe("opened multiple links")
             yield stream, info.st_size
 
     def _inspect(self, path, name):

@@ -214,6 +214,12 @@ These details stay on the workstation. A failed check leaves the original
 in place for the next reconciliation. Only a successful sample restore can
 produce the first Verified receipt.
 
+If the mounted copy fails a file safety check, the local step names the
+reason. A missing link count is acceptable only when Windows reports that
+the open file's volume cannot create hard links. A failed or empty volume
+query leaves the backup paused. Multiple links and reparse points always
+stop the check. This exception never applies to the original Lab outputs.
+
 ### Connect Google Drive on Bertha with OAuth
 
 This option needs an existing desktop OAuth client with the Drive API available and
