@@ -451,6 +451,33 @@ def stop_tag(kind, identity):
 on_github_merges = None
 
 
+def voluntary_pick(candidates, starts, person_limit, project_limit):
+    """Select among authorized jobs for ONE contributor/device under the queue lock.
+
+    Starts are oldest first across all shares. Charge both people once per start,
+    even after a failure. Within one priority, serve the least recently served
+    requester first, then FIFO. Private builds never enter this queue.
+    """
+    people, projects, last = {}, {}, {}
+    for turn, row in enumerate(starts):
+        last[row["project"], row["priority"], row["requester"]] = turn
+        if row["today"]:
+            for person in {row["requester"], row["contributor"]}:
+                people[person] = people.get(person, 0) + 1
+            project = row["project"]
+            projects[project] = projects.get(project, 0) + 1
+
+    def order(job):
+        key = job["project"], job["priority"], job["requester"]
+        return -job["priority"], last.get(key, -1), job["id"]
+
+    return min((j for j in candidates
+                if projects.get(j["project"], 0) < project_limit
+                and people.get(j["requester"], 0) < person_limit
+                and people.get(j["contributor"], 0) < person_limit),
+               key=order, default=None)
+
+
 class Builds:
     # One reservation boundary for the in-process scheduler. Dieter uses one Python
     # process and one shared SQLite connection; the conditional UPDATE below is the
