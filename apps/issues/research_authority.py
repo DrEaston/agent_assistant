@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from . import routes
 from .research_clearance import Decision, _scope
-from .research_jobs import positive
+from .research_jobs import STAGES, positive
 from .research_sequence import NAMES, SharedSequence
 
 
@@ -29,6 +29,12 @@ CREATE TABLE IF NOT EXISTS studio_research_decisions (
 
 APPROVE = "Approve this simulation once"
 DECLINE = "Keep it blocked"
+
+
+def install_simulation(app, authority, origin):
+    """Install both halves on the same test app. No production configuration."""
+    app.include_router(owner_router(authority, origin))
+    app.state.research_simulation = authority
 
 
 def owner_router(authority, origin):
@@ -76,11 +82,11 @@ class StudioAuthority:
     def _conn(self):
         return self.studio.db.run_schema_once("studio_research_decisions", SCHEMA)
 
-    def _owner(self, request):
+    def _owner(self, request, *, method="POST"):
         routes.admin(request)
         user = getattr(request.state, "current_user", None) or {}
         owner = routes._user_id()
-        if (request.method != "POST" or not positive(owner) or not positive(user.get("id"))
+        if (request.method != method or not positive(owner) or not positive(user.get("id"))
                 or owner != self.spec.owner or user["id"] != owner
                 or user.get("role") != "admin" or user.get("status") != "active"):
             raise PermissionError("Research decision requires the signed-in owner")
@@ -144,13 +150,106 @@ class StudioAuthority:
         return (q and q["report_id"] == self.spec.report and q["options"] == [APPROVE, DECLINE]
                 and (q["question"], q["context"]) == self._prompt())
 
+    def _dependency(self, number):
+        return self._conn().execute("""
+            SELECT r.status FROM app_feedback_reports r WHERE r.id = ? AND r.user_id = ?
+            AND NOT EXISTS (SELECT 1 FROM studio_deleted_reports WHERE report_id = r.id)
+        """, (number, self.spec.owner)).fetchone()
+
+    def _dependencies(self, row, report):
+        if row["dependencies"] != report["after_json"]:
+            return None
+        after = json.loads(row["dependencies"])
+        if type(after) is not list or not all(positive(n) and n != self.spec.report for n in after):
+            return None
+        result = []
+        for number in after:
+            dep = self._dependency(number)
+            result.append(dict(number=number if dep else None,
+                               ready=bool(dep and dep["status"] in ("done", "watching"))))
+        return result
+
+    def now(self, request):
+        """Read-only owner projection. A launch commitment is not proof of a process."""
+        self._owner(request, method="GET")
+        spec = self.spec
+        if not self._report() or not self._row():
+            return None
+        try:
+            approved, met, revoked, states = self.sequence.progress(spec)
+        except (ValueError, OSError):
+            approved = met = revoked = False
+            states = None
+
+        # The report or its owner could have changed during the storage read.
+        report, row = self._report(), self._row()
+        if not report or not row or not positive(row["question_id"]):
+            return None
+        question = self.studio.question(row["question_id"])
+        if not self._matches(question):
+            return None
+        dependencies = self._dependencies(row, report)
+
+        actions = []
+        finished = states == ("completed",) * len(STAGES)
+        if states is None:
+            status = "Status unknown. Studio could not verify this job."
+            actions = [("withdraw", "Withdraw permission")]
+        elif revoked:
+            status = ("Simulation declined. No launches allowed." if question["answer"] == DECLINE
+                      else "Permission withdrawn. No further launches.")
+        elif row["state"] == "revoked":
+            status = "Withdrawal unconfirmed. Retry to block further launches."
+            actions = [("withdraw", "Retry withdrawal")]
+        elif row["state"] == "pending" and question["open"] and not approved:
+            status = "Allow one simulation using sample data?"
+            if dependencies is not None and all(dep["number"] for dep in dependencies):
+                actions.append(("approve", APPROVE))
+            else:
+                status = "Blocked. The prerequisites changed or are unavailable."
+            actions.append(("decline", DECLINE))
+        elif (row["state"] != "approved" or question["open"]
+              or question["answered_by"] != "curtis" or question["answer"] != APPROVE):
+            status = "Blocked. Studio could not verify a direct approval."
+            actions = [("withdraw", "Withdraw permission")]
+        elif finished:
+            status = "Simulation complete. Results stay on the paired computer."
+        elif states and states[-1] in ("failed", "cancelled", "checkpointed"):
+            status = "Stopped. No automatic restart."
+        else:
+            if dependencies is None:
+                status = "Blocked. The prerequisites changed."
+            elif not self._reports_ready(report, dependencies):
+                status = "Blocked. Waiting for report prerequisites or approvals."
+            elif not approved or not met:
+                status = "Approval saved. The shared check is unconfirmed."
+                actions.append(("approve", "Retry confirmation"))
+            else:
+                status = "Approved for simulation. Each stage still requires local checks."
+            actions.append(("withdraw", "Withdraw permission"))
+
+        stages = []
+        for index, (name, lane, _, _) in enumerate(STAGES):
+            state = "unknown" if states is None else "not started"
+            if states and index < len(states):
+                state = states[index]
+            stages.append(dict(name=name, lane=lane.upper(), state=state))
+        return dict(build=spec.build, project=spec.project, report=spec.report,
+                    dependencies=dependencies or [], stages=stages, status=status, actions=actions,
+                    question=row["question_id"], binding=self.binding)
+
     def answer(self, request, question_id, choice):
         """Called only from an authenticated owner action, outside ordinary build restart."""
         self._owner(request)
         row = self._row()
+        report = self._report()
         if (not row or not positive(question_id) or row["question_id"] != question_id
-                or choice not in (APPROVE, DECLINE) or not self._report()):
+                or choice not in (APPROVE, DECLINE) or not report):
             raise ValueError("Invalid research decision")
+        if choice == APPROVE:
+            dependencies = self._dependencies(row, report)
+            if dependencies is None or not all(dep["number"] for dep in dependencies):
+                raise ValueError("Research prerequisites changed")
         question = self.studio.question(question_id)
         if not self._matches(question):
             raise ValueError("Invalid research question")
@@ -192,19 +291,12 @@ class StudioAuthority:
         self.studio.db._commit()
         return self.sequence.revoke(self.spec)
 
-    def _ready(self, row, report):
+    def _reports_ready(self, report, dependencies):
         if (report["status"] not in routes.STARTABLE or self.studio.pending_approvals(self.spec.report)
                 or self._conn().execute("SELECT 1 FROM studio_questions WHERE report_id = ? AND answered_at IS NULL",
                                         (self.spec.report,)).fetchone()):
             return False
-        current = report["after_json"]
-        if current != row["dependencies"]:
-            return False
-        return all(self._conn().execute("""
-            SELECT 1 FROM app_feedback_reports r WHERE r.id = ? AND r.user_id = ?
-            AND r.status IN ('done', 'watching')
-            AND NOT EXISTS (SELECT 1 FROM studio_deleted_reports WHERE report_id = r.id)
-        """, (n, self.spec.owner)).fetchone() for n in json.loads(current))
+        return dependencies is not None and all(dep["ready"] for dep in dependencies)
 
     def lookup(self, owner, device, build, stage):
         spec = self.spec
@@ -220,7 +312,8 @@ class StudioAuthority:
         q = self.studio.question(row["question_id"])
         if (row["state"] == "approved" and self._matches(q) and not q["open"]
                 and q["answered_by"] == "curtis" and q["answer"] == APPROVE):
-            return Decision(spec, stage, "", True, False, self._ready(row, report), allow_registration=True)
+            ready = self._reports_ready(report, self._dependencies(row, report))
+            return Decision(spec, stage, "", True, False, ready, allow_registration=True)
 
     def sync(self):
         """Re-evaluate after each generation read, including on recovery from a lost reply."""

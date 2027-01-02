@@ -1,0 +1,73 @@
+{% set job = research_job %}
+<section class="card stack" id="research-job" aria-labelledby="research-job-title">
+  <strong id="research-job-title">Research simulation #{{ job.build }}</strong>
+  <div class="row">
+    <a href="/projects/{{ job.project }}">Project #{{ job.project }}</a>
+    <a href="/apps/issues/{{ job.report }}">Report #{{ job.report }}</a>
+  </div>
+  <p>{{ job.status }}</p>
+  {% for dep in job.dependencies %}
+    <div class="small">
+      {% if dep.number %}Requires <a href="/apps/issues/{{ dep.number }}">report #{{ dep.number }}</a>
+        · {{ "ready" if dep.ready else "waiting" }}
+      {% else %}A required report is unavailable.{% endif %}
+    </div>
+  {% endfor %}
+  <ol>
+    {% for stage in job.stages %}
+      <li>{{ stage.name|capitalize }} ({{ stage.lane }}) ·
+        {% if stage.state == "committed" %}Launch authorized. Process status unknown until exit is verified.
+        {% elif stage.state == "registered" %}Reserved. Waiting for launch checks.
+        {% else %}{{ stage.state }}{% endif %}
+      </li>
+    {% endfor %}
+  </ol>
+  <p class="small muted">Sample data only. Real training is disabled. Withdrawing permission blocks future launches. It cannot stop a job already underway.</p>
+  {% if job.actions %}
+    <div class="row" data-binding="{{ job.binding }}" data-url="/apps/issues/research/{{ job.question }}/">
+      {% for action, label in job.actions %}
+        <button type="button" data-decision="{{ action }}">{{ label }}</button>
+      {% endfor %}
+    </div>
+    <div role="status" aria-live="polite"></div>
+    <noscript>Turn on JavaScript to record a decision.</noscript>
+    <script>
+    (() => {
+      const card = document.getElementById("research-job");
+      const controls = card.querySelector("[data-binding]");
+      const message = card.querySelector('[role="status"]');
+      const buttons = controls.querySelectorAll("button");
+      for (const button of buttons) {
+        button.addEventListener("click", async () => {
+          const action = button.dataset.decision;
+          buttons.forEach(item => item.disabled = true);
+          message.textContent = "Recording your decision…";
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 15000);
+          try {
+            const response = await fetch(controls.dataset.url + action, {
+              method: "POST", mode: "same-origin", redirect: "error", signal: controller.signal,
+              headers: {"X-Research-Binding": controls.dataset.binding}
+            });
+            if (response.status === 409 || response.status === 403 || response.status === 404) {
+              message.textContent = "The job or your access changed. Reload Now to check.";
+              return;
+            }
+            if (!response.ok) throw new Error();
+            const result = await response.json();
+            if (action === "withdraw" ? result.withdrawn !== true : result.recorded !== action) {
+              throw new Error();
+            }
+            window.location.reload();
+          } catch {
+            message.textContent = "No confirmation. Retry the same decision or reload Now.";
+            button.disabled = false;
+          } finally {
+            clearTimeout(timeout);
+          }
+        });
+      }
+    })();
+    </script>
+  {% endif %}
+</section>
