@@ -479,3 +479,18 @@ of a single approval, but blocks admission until it is satisfied and
 synchronized. These checks do not serialize prerequisite edits with
 launch commitment across instances. Shared storage protection, recovery,
 live status and result history, GPU coverage and rollout remain gated.
+
+### Single-job prerequisite changes in the simulation
+
+For a prerequisite used by only one approved simulation, another app can
+call the trusted adapter's `set_prerequisite_status(number, status)`.
+The conditional write blocks admission before Studio changes the report.
+A launch that committed first blocks the edit until its exit is known.
+The writer verifies the saved status before clearing its edit token.
+Only a fresh authority check can then reopen admission.
+
+An interrupted or deferred edit can leave a durable block. Never clear it
+on a timer or replay the mutation automatically. Withdrawal remains available.
+This assumes one current Studio database and intact shared storage. Ordinary
+Studio writers and prerequisites shared across jobs still need coordination
+before rollout, along with recovery and protection against restored records.

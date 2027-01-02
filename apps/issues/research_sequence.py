@@ -6,6 +6,8 @@ on check-in: losing a launch record must not make a job eligible again.
 
 import json
 import re
+import secrets
+from contextlib import contextmanager
 from dataclasses import replace
 
 from .research_clearance import ReservationStore, _scope, eligible, revoked_exit
@@ -32,7 +34,10 @@ def _unique_fields(pairs):
 
 def _validate(record):
     if (type(record) is not dict
-            or set(record) != {"version", "binding", "revoked", "approved", "dependencies_met", "stages"}
+            or set(record) - {"edit"} != {"version", "binding", "revoked", "approved", "dependencies_met", "stages"}
+            or ("edit" in record and (type(record["edit"]) is not str
+                or not re.fullmatch("[0-9a-f]{32}", record["edit"])
+                or record["dependencies_met"] or not record["approved"]))
             or type(record["approved"]) is not bool or type(record["dependencies_met"]) is not bool
             or (not record["approved"] and (record["dependencies_met"] or record["stages"]))
             or type(record["version"]) is not int or record["version"] != 1
@@ -119,11 +124,29 @@ class SharedSequence(ReservationStore):
         """Trusted writer only. Return whether launch already committed without an exit."""
         blob, current, record = self._bound(spec)
         if (type(generation) is not int or current != generation or type(met) is not bool
-                or record["revoked"] or not record["approved"]):
+                or record["revoked"] or not record["approved"] or "edit" in record):
             raise ValueError("Research authority changed")
         record["dependencies_met"] = met
         self._write(blob, generation, record)
         return any(item["state"] == "committed" for item in record["stages"])
+
+    @contextmanager
+    def dependency_edit(self, spec):
+        """Hold admission closed across a trusted, single-job Studio mutation."""
+        blob, generation, record = self._bound(spec)
+        if (not record["approved"] or record["revoked"] or "edit" in record
+                or any(item["state"] == "committed" for item in record["stages"])):
+            raise ValueError("Cannot edit research prerequisites")
+        token = secrets.token_hex(16)
+        record.update(edit=token, dependencies_met=False)
+        self._write(blob, generation, record)
+        # An uncertain mutation must stay fenced, even after a restart.
+        yield
+        blob, generation, record = self._bound(spec)
+        if record.get("edit") != token or record["revoked"]:
+            raise ValueError("Research authority changed")
+        del record["edit"]
+        self._write(blob, generation, record)
 
     def _check(self, record, owner, device, build, stage, reference, verify, *, outcome=None):
         if record["revoked"]:
