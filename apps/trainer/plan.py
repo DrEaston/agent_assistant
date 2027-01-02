@@ -697,7 +697,7 @@ class PlanStore:
 
     # ------------------------------------------------------------ the week, put together
 
-    def week_view(self, start, today=None):
+    def week_view(self, start, today=None, *, source_allowed=None):
         today = today or clock.today()
         start = week_start(start)
         end = start + timedelta(days=6)
@@ -710,16 +710,25 @@ class PlanStore:
         for offset in range(7):
             day = start + timedelta(days=offset)
             iso = day.isoformat()
+            activities = strava.get(iso, [])
+            if source_allowed is not None:
+                # Keep the daily list and every activity-derived total on the same sources.
+                activities = [a for a in activities if source_allowed(a.get("source"))]
             days.append({"date": iso, "name": DAY_NAMES[DAYS[offset]], "short": day.strftime("%a"),
                          "label": f"{day.strftime('%a')}, {day.strftime('%b')} {day.day}",
                          "is_today": day == today, "is_past": day < today,
                          "sessions": [s for s in sessions if s["day"] == iso],
-                         "strava": strava.get(iso, []), "habits": habits.get(iso) or {"water": 0, "fueled": 0, "note": ""}})
+                         "strava": activities, "habits": habits.get(iso) or {"water": 0, "fueled": 0, "note": ""}})
         run_miles = sum(a["miles"] for d in days for a in d["strava"] if a["is_run"])
         planned_miles = sum(s["miles"] or 0 for s in sessions if s["is_run"])
         count = lambda kind: (sum(1 for s in sessions if s["kind"] == kind and s["done"]),
                               sum(1 for s in sessions if s["kind"] == kind))
-        strides_done = sum(1 for s in sessions if s["strides"] and s["strides_done"])
+        # A synced stride day fills in for a missing check-off, even on an unplanned day.
+        strides_done = 0
+        for day in days:
+            checked = sum(1 for s in day["sessions"] if s["strides"] and s["strides_done"])
+            detected = any(a["is_run"] and (a.get("strides") or 0) > 0 for a in day["strava"])
+            strides_done += max(checked, int(detected))
         strides_planned = sum(1 for s in sessions if s["strides"])
         totals = {
             "miles_target": info["miles_target"] or settings["miles"], "miles_planned": round(planned_miles, 1),

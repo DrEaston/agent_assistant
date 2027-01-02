@@ -8,13 +8,23 @@ import uuid
 import warnings
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from apps.trainer import injuries, plan
+from apps.trainer import connector, injuries, plan, routes, speed
 from database import Database, reset_current_user_id, set_current_user_id
 
 MONDAY = date(2026, 11, 30)
+
+
+def synced_activity(db, user, key, day, strides, source="coros", kind="Run"):
+    db.add_trainer_imported_workout(key, source=source, user_id=user, activity_type=kind,
+                                    started_at=f"{day}T08:00:00", distance_meters=1609.344)
+    speed.ensure(db)
+    db.connect().execute("INSERT INTO tr_run_speed (user_id, external_id, day, strides) VALUES (?, ?, ?, ?)",
+                         (user, key, str(day), strides))
+    db._commit()
 
 
 class DraftTests(unittest.TestCase):
@@ -90,6 +100,32 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(view["totals"]["miles_run"], 10.0)
         self.assertEqual(view["days"][1]["strava"][0]["title"], "Morning Run")
 
+    def test_strides_count_once_per_detected_day_and_keep_checked_sessions(self):
+        first = self.store.add_session(MONDAY, "easy", strides=4)
+        second = self.store.add_session(MONDAY + timedelta(days=1), "easy", strides=4)
+        self.store.update_session(first["id"], strides_done=1)
+        synced_activity(self.db, self.user, "same", MONDAY, 4)
+        synced_activity(self.db, self.user, "ride", MONDAY + timedelta(days=2), 3, kind="Ride")
+        synced_activity(self.db, self.user, "easy", MONDAY + timedelta(days=3), 0)
+        self.assertEqual(self.store.week_view(MONDAY)["totals"]["strides"], (1, 2))
+
+        self.store.update_session(second["id"], strides_done=1)
+        synced_activity(self.db, self.user, "watch", MONDAY + timedelta(days=4), 6)
+        synced_activity(self.db, self.user, "copy", MONDAY + timedelta(days=4), 6, source="strava")
+        self.assertEqual(self.store.week_view(MONDAY)["totals"]["strides"], (3, 2))
+
+    def test_connector_counts_only_allowed_runs_and_manual_strides(self):
+        session = self.store.add_session(MONDAY, "easy", strides=4)
+        self.store.update_session(session["id"], strides_done=1)
+        synced_activity(self.db, self.user, "private", MONDAY + timedelta(days=1), 4, source="strava")
+        synced_activity(self.db, self.user, "watch", MONDAY + timedelta(days=2), 3)
+        self.assertEqual(self.store.week_view(MONDAY)["totals"]["strides"], (3, 1))
+        with patch.dict(routes._state, db=self.db), patch.object(connector, "ai_allowed", return_value=True):
+            week = connector.this_week({"week": MONDAY.isoformat()})
+        self.assertEqual(week["totals"]["strides"], (2, 1))
+        self.assertEqual(week["totals"]["miles_run"], 1.0)
+        self.assertEqual(week["days"][1]["strava"], [])
+
     def test_sunday_check_in(self):
         self.store.save_week(MONDAY, miles_target="42", goals=["strides twice", "", "fuel before Tuesday"],
                              checked_in=True)
@@ -163,6 +199,17 @@ class PageTests(unittest.TestCase):
             "day": week, "kind": "easy", "title": "Shakeout", "miles": "5", "slot": "07:00", "status": "done"})
         page = self.client.get(f"/apps/trainer/sessions/{session_id}")
         self.assertIn("Shakeout", page.text)
+
+    def test_week_counts_off_schedule_strides_across_new_year(self):
+        start = date(2024, 12, 30)
+        store = plan.PlanStore(self.db)
+        for offset in (2, 3):
+            store.add_session(start + timedelta(days=offset), "easy", strides=4)
+        for offset in (1, 4):
+            synced_activity(self.db, self.user_id, f"offday{offset}", start + timedelta(days=offset), 4)
+        page = self.client.get(f"/apps/trainer/week?week={start}")
+        self.assertIn("Strides 2/2", page.text)
+        self.assertFalse(any(s["strides_done"] for s in store.sessions(start)))
 
     def test_overview_is_the_landing_page(self):
         page = self.client.get("/apps/trainer")

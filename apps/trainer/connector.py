@@ -139,9 +139,8 @@ def _weekday(iso_date):
 
 def this_week(args):
     _user()
-    view = routes.store().week_view(args.get("week") or clock.today())
-    view["totals"]["miles_run"] = round(sum(a["miles"] for day in view["days"] for a in day["strava"]
-                                            if a["is_run"] and source_policy.allows(a.get("source"), "ai")), 1)
+    view = routes.store().week_view(args.get("week") or clock.today(),
+                                    source_allowed=lambda source: source_policy.allows(source, "ai"))
     return {"week": view["label"], "totals": view["totals"], "goals": view["week"]["goals"],
             "days": [{"date": d["date"], "weekday": _weekday(d["date"]),
                       "sessions": [{"id": s["id"], "kind": s["kind"], "title": s["title"],
@@ -149,8 +148,7 @@ def this_week(args):
                                     "strides": s["strides"], "strides_done": bool(s["strides_done"])}
                                    for s in d["sessions"]],
                       "strava": [{k: v for k, v in activity.items() if k != "source"}
-                                 for activity in d["strava"]
-                                 if source_policy.allows(activity.get("source"), "ai")],
+                                 for activity in d["strava"]],
                       "fueled": bool(d["habits"]["fueled"])}
                      for d in view["days"]],
             "url": site_url(f"/apps/trainer?week={view['start']}")}
