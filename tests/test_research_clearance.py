@@ -800,6 +800,60 @@ class ResearchClearance(unittest.TestCase):
         self.assertNotIn("research_accepted", self.send(self.new_check(token)))
         self.assertEqual(json.loads(self.bucket.data)["stages"][0]["state"], "registered")
 
+    def test_prerequisite_edit_fences_stale_launch_and_resync(self):
+        self.owner_fixture()
+        self.authority.answer(self.request, self.question, APPROVE)
+        token = "a" * 48
+        self.assertIn("research_registered", self.send(self.registration(token)))
+        original = self.studio.set_status
+
+        def change(number, status):
+            other = StudioAuthority(StudioStore(self.db), self.bucket, self.spec)
+            with self.assertRaises(ValueError):
+                other.sync()
+            with self.assertRaises(ValueError):
+                other.set_prerequisite_status(number, "done")
+            self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+            return original(number, status)
+
+        def reopen():
+            self.bucket.before_write = None
+            with patch.object(self.studio, "set_status", change):
+                self.authority.set_prerequisite_status(self.dependency, "open")
+
+        self.bucket.before_write = reopen
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+        self.assertEqual(self.authority._dependency(self.dependency)["status"], "open")
+        self.assertNotIn("research_accepted", self.send(self.new_check(token)))
+        self.authority.set_prerequisite_status(self.dependency, "done")
+        self.assertIn("research_accepted", self.send(self.new_check(token)))
+        with self.assertRaises(ValueError):
+            self.authority.set_prerequisite_status(self.dependency, "open")
+        self.assertEqual(self.authority._dependency(self.dependency)["status"], "done")
+
+    def test_deferred_prerequisite_change_cannot_reopen_admission(self):
+        self.owner_fixture()
+        self.authority.answer(self.request, self.question, APPROVE)
+        with patch.object(self.studio, "set_status", return_value={"status_unchanged": True}):
+            with self.assertRaisesRegex(ValueError, "Unconfirmed"):
+                self.authority.set_prerequisite_status(self.dependency, "open")
+        self.assertNotIn("research_accepted", self.send(self.new_check()))
+
+    def test_uncertain_prerequisite_edit_stays_blocked_after_restart(self):
+        self.owner_fixture()
+        self.authority.answer(self.request, self.question, APPROVE)
+        with self.assertRaises(ValueError):
+            self.authority.set_prerequisite_status(self.spec.report, "done")
+        with patch.object(self.studio, "set_status", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                self.authority.set_prerequisite_status(self.dependency, "open")
+        other = StudioAuthority(StudioStore(self.db), self.bucket, self.spec)
+        with self.assertRaises(ValueError):
+            other.sync()
+        self.assertNotIn("research_accepted", self.send(self.new_check()))
+        self.assertFalse(other.revoke(self.request))
+        self.assertTrue(json.loads(self.bucket.data)["revoked"])
+
     def test_owner_withdrawal_fences_stale_commit_and_lost_ack(self):
         self.owner_fixture()
         self.authority.answer(self.request, self.question, APPROVE)

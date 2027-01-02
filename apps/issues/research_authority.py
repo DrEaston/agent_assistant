@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 
-from . import routes
+from . import routes, store
 from .research_clearance import Decision, _scope
 from .research_jobs import STAGES, positive
 from .research_sequence import NAMES, SharedSequence
@@ -314,6 +314,20 @@ class StudioAuthority:
                 and q["answered_by"] == "curtis" and q["answer"] == APPROVE):
             ready = self._reports_ready(report, self._dependencies(row, report))
             return Decision(spec, stage, "", True, False, ready, allow_registration=True)
+
+    def set_prerequisite_status(self, number, status):
+        """Trusted fixture writer for a prerequisite exclusive to this simulation."""
+        row, report = self._row(), self._report()
+        deps = self._dependencies(row, report) if row and report else None
+        if (not positive(number) or status not in store.STATUSES or not deps or row["state"] != "approved"
+                or not any(dep["number"] == number for dep in deps)):
+            raise ValueError("Unknown research prerequisite")
+        with self.sequence.dependency_edit(self.spec):
+            result = self.studio.set_status(number, status)
+            saved = self._dependency(number)
+            if result["status_unchanged"] or not saved or saved["status"] != status:
+                raise ValueError("Unconfirmed research prerequisite")
+        self.sync()
 
     def sync(self):
         """Re-evaluate after each generation read, including on recovery from a lost reply."""
