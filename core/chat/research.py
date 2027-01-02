@@ -49,7 +49,8 @@ class ResearchMonitor:
                 age = self.clock() - last[0]
                 if 0 <= age < VIEW_TTL:
                     return dict(last[1], sample_age=int(age))
-        return _summary({})
+                return {"cpu": "Unknown", "gpu": "GPU reading expired. Waiting for a fresh sample."}
+        return {"cpu": "Unknown", "gpu": "Waiting for a GPU reading."}
 
 
 def _summary(event):
@@ -64,44 +65,52 @@ def _summary(event):
     memory_util = reading("memory_util", 100)
     temp_c = reading("temp_c", 130)
     competing = reading("competing", 1000)
+    compute = reading("compute_clients", 1000)
+    desktop = reading("desktop_clients", 1000)
     gpu = event.get("gpu")
     reason = event.get("reason")
 
     metrics = []
     if gpu_util is not None:
-        metrics.append(f"{gpu_util}% GPU util")
-    if reason == "activity" and memory_util is not None and memory_util > 25:
-        metrics.append(f"{memory_util}% mem util")
+        metrics.append(f"{gpu_util}% GPU load")
+    if reason == "activity" and memory_util is not None:
+        metrics.append(f"{memory_util}% memory load")
     if vram:
         metrics.append(f"{vram} MiB VRAM free")
     if temp_c:
         metrics.append(f"{temp_c} °C")
     details = ", ".join(metrics)
 
+    # This is one advisory sample. The local launch check has its own
+    # sampling window and reservations, and older probes send no reason.
     if gpu == "clear" and vram:
-        gpu_status = f"Ready · {details}"
+        lead = "GPU check clear"
+        if desktop and competing == 0:
+            lead = "Desktop graphics present. No competing workload detected"
     elif gpu == "busy":
         if reason == "hot":
             lead = "Blocked: GPU temperature above 82 °C"
         elif reason == "memory":
             lead = "Blocked: low free VRAM"
         elif reason == "clients":
-            if competing and competing > 0:
-                noun = "workload" if competing == 1 else "workloads"
-                lead = f"Blocked: {competing} competing GPU {noun}"
+            if competing and compute and compute <= competing:
+                noun = "process" if compute == 1 else "processes"
+                lead = f"Blocked: {compute} GPU compute {noun} detected"
+            elif competing and compute == 0:
+                lead = "Blocked: a graphics app has a large GPU memory allocation"
             else:
-                lead = "Blocked: competing GPU workload"
+                lead = "Blocked: possible competing GPU workload"
         elif reason == "activity":
-            lead = "Blocked: high GPU utilization"
+            lead = "Blocked: GPU or memory load exceeded 25% in this sample"
+            if competing == 0:
+                lead += ". No competing workload detected"
         else:
-            lead = "Blocked by GPU activity"
-        gpu_status = f"{lead} ({details})" if details else lead
+            lead = "GPU check blocked. This reading can't distinguish graphics from compute"
     else:
-        lead = "Blocked until GPU use can be verified"
-        gpu_status = f"{lead} ({details})" if details else lead
+        lead = "GPU check incomplete"
     return {
         "cpu": f"{cpu}% free, {ram} MiB RAM available" if None not in (cpu, ram) else "Unknown",
-        "gpu": gpu_status,
+        "gpu": f"{lead} ({details})" if details else lead,
     }
 
 

@@ -219,7 +219,8 @@ def gpu_sample(xml_query=_nvidia_xml, usage=_windows_usage, adapter_lookup=_adap
         if vram < MIN_FREE_VRAM_MIB:
             return {**base, "gpu": "busy", "reason": "memory"}
         if pure_compute > 0:
-            return {**base, "gpu": "busy", "reason": "clients", "competing": pure_compute}
+            return {**base, "gpu": "busy", "reason": "clients", "competing": pure_compute,
+                    "compute_clients": pure_compute}
         return {**base, "gpu": "unknown", "reason": "unknown"}
 
     desktop = 0
@@ -238,7 +239,9 @@ def gpu_sample(xml_query=_nvidia_xml, usage=_windows_usage, adapter_lookup=_adap
     if vram < MIN_FREE_VRAM_MIB:
         return {**base, "gpu": "busy", "reason": "memory"}
     if competing > 0:
-        return {**base, "gpu": "busy", "reason": "clients"}
+        # A large graphics allocation also blocks this check. Only a C client
+        # is positive evidence of a compute process. Send aggregate counts only.
+        return {**base, "gpu": "busy", "reason": "clients", "compute_clients": pure_compute}
     if max(gpu_util, memory_util) > MAX_UTIL_PERCENT:
         return {**base, "gpu": "busy", "reason": "activity"}
     return {**base, "gpu": "clear", "reason": "ready"}

@@ -52,8 +52,8 @@ class ResearchCheckins(unittest.TestCase):
         for owner, device, pinned in [(1, "b", "a"), (1, "a", None), (1, "a", "b")]:
             self.assertEqual({}, self.exchange(owner, device, pinned, self.event))
         self.exchange(2, "a", "a", self.event)
-        self.assertIn("Blocked", self.view(2, "a")["gpu"])
-        self.assertIn("Blocked", self.view(1, "a")["gpu"])
+        self.assertEqual("Waiting for a GPU reading.", self.view(2, "a")["gpu"])
+        self.assertEqual("Waiting for a GPU reading.", self.view(1, "a")["gpu"])
         self.exchange(1, "a", "a", self.event)
         self.assertIn("1024", self.view(1, "a")["gpu"])
         self.assertEqual("Unknown", self.view(1, "b")["cpu"])
@@ -64,10 +64,13 @@ class ResearchCheckins(unittest.TestCase):
         self.now += 9
         self.exchange(1, "a", "a", dict(self.event, gpu="busy"))
         self.exchange(1, "a", "a", self.event)
-        self.assertEqual("Blocked by GPU activity (1024 MiB VRAM free)", self.view(1, "a")["gpu"])
+        self.assertEqual(
+            "GPU check blocked. This reading can't distinguish graphics from compute (1024 MiB VRAM free)",
+            self.view(1, "a")["gpu"],
+        )
         self.now += 16
         self.assertEqual("Unknown", self.view(1, "a")["cpu"])
-        self.assertIn("Blocked", ResearchMonitor().view(1, "a")["gpu"])
+        self.assertEqual("GPU reading expired. Waiting for a fresh sample.", self.view(1, "a")["gpu"])
 
     def test_idle_polling_keeps_display_fresh_until_polling_stops(self):
         poll, probe = 5, 2.5
@@ -98,7 +101,7 @@ class ResearchCheckins(unittest.TestCase):
         self.assertEqual("Unknown", self.view(1, "a")["cpu"])
         self.exchange(1, "a", "a", dict(self.event, lease=token, cpu=True, vram="secret"))
         self.assertEqual("Unknown", self.view(1, "a")["cpu"])
-        self.assertIn("Blocked", self.view(1, "a")["gpu"])
+        self.assertEqual("GPU check incomplete", self.view(1, "a")["gpu"])
 
     @patch("scripts.research_probe.time.time", return_value=100)
     def test_normal_windows_desktop_clients_report_clear_with_metrics(self, _clock):
@@ -117,9 +120,40 @@ class ResearchCheckins(unittest.TestCase):
             "desktop_clients": 2, "competing": 0,
         }, event)
         self.exchange(1, "a", "a", dict(event, lease=self.lease))
-        self.assertEqual("Ready · 15% GPU util, 23280 MiB VRAM free, 34 °C", self.view(1, "a")["gpu"])
+        self.assertEqual(
+            "Desktop graphics present. No competing workload detected (15% GPU load, 23280 MiB VRAM free, 34 °C)",
+            self.view(1, "a")["gpu"],
+        )
         for leaked in ("101", "102", "1740", TARGET):
             self.assertNotIn(leaked, str(self.view(1, "a")))
+
+    @patch("scripts.research_probe.time.time", return_value=100)
+    def test_graphics_spike_clears_on_next_sample_and_expires(self, _clock):
+        rows = counter_row(101, 1536 * MIB) + counter_row(102, 0)
+        lease = self.lease
+        for load in (26, 25):
+            sample = gpu_sample(lambda: gpu_xml(util=load), lambda: rows, lambda _: TARGET)
+            self.exchange(1, "a", "a", dict(sample, lease=lease))
+            message = self.view(1, "a")["gpu"]
+            self.assertIn("No competing workload detected", message)
+            self.assertIn(f"{load}% GPU load", message)
+            if load == 26:
+                self.assertIn("exceeded 25% in this sample", message)
+                self.now += 10
+                lease = self.exchange(1, "a", "a", {})["research_probe"]
+            else:
+                self.assertIn("Desktop graphics present", message)
+                self.assertNotIn("Blocked", message)
+        self.now += 25
+        self.assertEqual("GPU reading expired. Waiting for a fresh sample.", self.view(1, "a")["gpu"])
+
+    def test_old_or_invalid_client_counts_do_not_identify_a_compute_process(self):
+        lease = self.lease
+        for counts in ({}, {"compute_clients": True}, {"compute_clients": 2}, {"compute_clients": "private"}):
+            self.exchange(1, "a", "a", dict(lease=lease, gpu="busy", reason="clients", competing=1, **counts))
+            self.assertEqual("Blocked: possible competing GPU workload", self.view(1, "a")["gpu"])
+            self.now += 10
+            lease = self.exchange(1, "a", "a", {})["research_probe"]
 
     @patch("scripts.research_probe.time.time", return_value=100)
     def test_safety_limits_and_block_reasons(self, _clock):
@@ -134,7 +168,7 @@ class ResearchCheckins(unittest.TestCase):
         self.assertEqual(("busy", "clients", 1), (compute["gpu"], compute["reason"], compute["competing"]))
         self.exchange(1, "a", "a", dict(compute, lease=self.lease))
         self.assertEqual(
-            "Blocked: 1 competing GPU workload (15% GPU util, 23280 MiB VRAM free, 34 °C)",
+            "Blocked: 1 GPU compute process detected (15% GPU load, 23280 MiB VRAM free, 34 °C)",
             self.view(1, "a")["gpu"],
         )
 
@@ -145,6 +179,13 @@ class ResearchCheckins(unittest.TestCase):
             lambda _pci: TARGET,
         )
         self.assertEqual(("busy", "clients", 1), (heavy["gpu"], heavy["reason"], heavy["competing"]))
+        self.now += 10
+        lease = self.exchange(1, "a", "a", {})["research_probe"]
+        self.exchange(1, "a", "a", dict(heavy, lease=lease))
+        self.assertEqual(
+            "Blocked: a graphics app has a large GPU memory allocation (15% GPU load, 23280 MiB VRAM free, 34 °C)",
+            self.view(1, "a")["gpu"],
+        )
 
         # 3. Temperature > 82 C blocks as hot.
         hot = gpu_sample(lambda: gpu_xml(temp=83), lambda: desktop, lambda _pci: TARGET)
@@ -153,7 +194,7 @@ class ResearchCheckins(unittest.TestCase):
         lease = self.exchange(1, "a", "a", {})["research_probe"]
         self.exchange(1, "a", "a", dict(hot, lease=lease))
         self.assertEqual(
-            "Blocked: GPU temperature above 82 °C (15% GPU util, 23280 MiB VRAM free, 83 °C)",
+            "Blocked: GPU temperature above 82 °C (15% GPU load, 23280 MiB VRAM free, 83 °C)",
             self.view(1, "a")["gpu"],
         )
 
@@ -164,7 +205,7 @@ class ResearchCheckins(unittest.TestCase):
         lease = self.exchange(1, "a", "a", {})["research_probe"]
         self.exchange(1, "a", "a", dict(low_mem, lease=lease))
         self.assertEqual(
-            "Blocked: low free VRAM (15% GPU util, 20479 MiB VRAM free, 34 °C)",
+            "Blocked: low free VRAM (15% GPU load, 20479 MiB VRAM free, 34 °C)",
             self.view(1, "a")["gpu"],
         )
 
@@ -180,7 +221,8 @@ class ResearchCheckins(unittest.TestCase):
         lease = self.exchange(1, "a", "a", {})["research_probe"]
         self.exchange(1, "a", "a", dict(active, lease=lease))
         self.assertEqual(
-            "Blocked: high GPU utilization (10% GPU util, 26% mem util, 23280 MiB VRAM free, 34 °C)",
+            "Blocked: GPU or memory load exceeded 25% in this sample. No competing workload detected "
+            "(10% GPU load, 26% memory load, 23280 MiB VRAM free, 34 °C)",
             self.view(1, "a")["gpu"],
         )
 
@@ -216,7 +258,7 @@ class ResearchCheckins(unittest.TestCase):
         self.assertEqual(("unknown", "unknown", 23280), (failed["gpu"], failed["reason"], failed["vram"]))
         self.exchange(1, "a", "a", dict(failed, lease=self.lease))
         self.assertEqual(
-            "Blocked until GPU use can be verified (15% GPU util, 23280 MiB VRAM free, 34 °C)",
+            "GPU check incomplete (15% GPU load, 23280 MiB VRAM free, 34 °C)",
             self.view(1, "a")["gpu"],
         )
 

@@ -19,11 +19,11 @@ from .lab_recipes import CAMPAIGNS, FAMILIES, RECIPES, RULES, recipe, recipe_ver
 from .lab_scoring import CALIBRATION, champion, clean_scorecard, summary, with_calibration_counts
 
 GPU_WAIT_NOTES = {
-    "blocked": "Waiting: Bertha's GPU wasn't free.",
+    "blocked": "Waiting: Lab couldn't verify GPU readiness.",
     "hot": "Cooling down: GPU above 82 C",
     "memory": "Waiting: under 20 GiB VRAM free.",
-    "clients": "Waiting: another app is using Bertha's GPU.",
-    "activity": "Waiting: GPU utilization above 10%.",
+    "clients": "Waiting: Lab found a possible competing GPU workload.",
+    "activity": "Waiting: GPU or memory load was high in the last Lab sample.",
     "reserved": "Waiting: Bertha's GPU is reserved.",
     "sampling": "Waiting: confirming the GPU is quiet.",
 }
