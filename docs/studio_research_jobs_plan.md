@@ -456,3 +456,26 @@ Retry the identical action after an uncertain reply. A recorded answer
 confirms the decision only. Admission still checks prerequisites. A retry
 can synchronize a durable direct decision but cannot promote a generic
 answer or undo withdrawal. A conflict requires checking Studio again.
+
+### Owner status and decisions in Now
+
+In a disposable Studio app with the existing Now route and session checks,
+call `install_simulation(app, authority, origin)` once for the server-selected
+directive. Another app can supply its linked project and report through
+that same directive. No production app installs it.
+
+The signed-in owner sees one simulation with its project, report, visible
+prerequisites and CPU or GPU stage outcomes. The card reads a single
+validated sequence snapshot. Reserved means the claim was registered.
+A launch commitment cannot prove a process is running. Only a verified
+exit receipt can show completion. No process details, files or reservation
+references are included. Refreshing Now never confirms an approval or
+retries a launch.
+
+The buttons use the protected actions above. A lost response allows only
+the same decision to be retried from that screen. Changed or inaccessible
+prerequisites prevent approval. A pending prerequisite can still be part
+of a single approval, but blocks admission until it is satisfied and
+synchronized. These checks do not serialize prerequisite edits with
+launch commitment across instances. Shared storage protection, recovery,
+live status and result history, GPU coverage and rollout remain gated.

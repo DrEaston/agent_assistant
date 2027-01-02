@@ -159,8 +159,11 @@ class StudioAuthority:
     def _dependencies(self, row, report):
         if row["dependencies"] != report["after_json"]:
             return None
+        after = json.loads(row["dependencies"])
+        if type(after) is not list or not all(positive(n) and n != self.spec.report for n in after):
+            return None
         result = []
-        for number in json.loads(row["dependencies"]):
+        for number in after:
             dep = self._dependency(number)
             result.append(dict(number=number if dep else None,
                                ready=bool(dep and dep["status"] in ("done", "watching"))))
@@ -193,7 +196,8 @@ class StudioAuthority:
             status = "Status unknown. Studio could not verify this job."
             actions = [("withdraw", "Withdraw permission")]
         elif revoked:
-            status = "Permission withdrawn. No further launches."
+            status = ("Simulation declined. No launches allowed." if question["answer"] == DECLINE
+                      else "Permission withdrawn. No further launches.")
         elif row["state"] == "revoked":
             status = "Withdrawal unconfirmed. Retry to block further launches."
             actions = [("withdraw", "Retry withdrawal")]
@@ -210,16 +214,16 @@ class StudioAuthority:
             actions = [("withdraw", "Withdraw permission")]
         elif finished:
             status = "Simulation complete. Results stay on the paired computer."
+        elif states and states[-1] in ("failed", "cancelled", "checkpointed"):
+            status = "Stopped. No automatic restart."
         else:
             if dependencies is None:
                 status = "Blocked. The prerequisites changed."
-            elif not self._ready(row, report):
+            elif not self._reports_ready(report, dependencies):
                 status = "Blocked. Waiting for report prerequisites or approvals."
             elif not approved or not met:
                 status = "Approval saved. The shared check is unconfirmed."
                 actions.append(("approve", "Retry confirmation"))
-            elif states and states[-1] in ("failed", "cancelled", "checkpointed"):
-                status = "Stopped. No automatic restart."
             else:
                 status = "Approved for simulation. Each stage still requires local checks."
             actions.append(("withdraw", "Withdraw permission"))
@@ -287,12 +291,11 @@ class StudioAuthority:
         self.studio.db._commit()
         return self.sequence.revoke(self.spec)
 
-    def _ready(self, row, report):
+    def _reports_ready(self, report, dependencies):
         if (report["status"] not in routes.STARTABLE or self.studio.pending_approvals(self.spec.report)
                 or self._conn().execute("SELECT 1 FROM studio_questions WHERE report_id = ? AND answered_at IS NULL",
                                         (self.spec.report,)).fetchone()):
             return False
-        dependencies = self._dependencies(row, report)
         return dependencies is not None and all(dep["ready"] for dep in dependencies)
 
     def lookup(self, owner, device, build, stage):
@@ -309,7 +312,8 @@ class StudioAuthority:
         q = self.studio.question(row["question_id"])
         if (row["state"] == "approved" and self._matches(q) and not q["open"]
                 and q["answered_by"] == "curtis" and q["answer"] == APPROVE):
-            return Decision(spec, stage, "", True, False, self._ready(row, report), allow_registration=True)
+            ready = self._reports_ready(report, self._dependencies(row, report))
+            return Decision(spec, stage, "", True, False, ready, allow_registration=True)
 
     def sync(self):
         """Re-evaluate after each generation read, including on recovery from a lost reply."""

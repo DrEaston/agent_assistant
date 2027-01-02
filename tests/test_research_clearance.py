@@ -630,9 +630,16 @@ class ResearchClearance(unittest.TestCase):
         del client.app.state.research_simulation
         self.assertNotIn("Research simulation", client.get(studio_routes.NOW).text)
         client.app.state.research_simulation = self.authority
-        self.db.connect().execute("UPDATE projects SET user_id = NULL")
-        self.db._commit()
-        self.assertNotIn("Research simulation", client.get(studio_routes.NOW).text)
+        progress = self.authority.sequence.progress
+
+        def reassign_during_read(spec):
+            self.db.connect().execute("UPDATE projects SET user_id = NULL")
+            self.db._commit()
+            return progress(spec)
+
+        with patch.object(self.authority.sequence, "progress", side_effect=reassign_during_read) as read:
+            self.assertNotIn("Research simulation", client.get(studio_routes.NOW).text)
+            read.assert_called_once()
 
     def test_now_lost_reply_and_missing_storage_do_not_promote_permission(self):
         client = self.now_client()
@@ -647,6 +654,21 @@ class ResearchClearance(unittest.TestCase):
         self.assertIn("Status unknown", page.text)
         self.assertNotIn('data-decision="approve"', page.text)
         self.assertNotIn("research_accepted", self.send(self.new_check()))
+
+    def test_now_stopped_stages_cannot_offer_a_restart(self):
+        client = self.now_client()
+        self.assertEqual(client.post(self.url + "approve", headers=self.headers).status_code, 200)
+        record = json.loads(self.bucket.data)
+        for state in ("checkpointed", "failed", "cancelled"):
+            record["stages"] = [dict(reference="1" * 64, state="completed"),
+                                dict(reference="2" * 64, state=state)]
+            self.bucket.data = json.dumps(record).encode()
+            page = client.get(studio_routes.NOW)
+            self.assertIn("Stopped. No automatic restart.", page.text)
+            self.assertIn(state, page.text)
+            self.assertNotIn("data-decision=", page.text)
+            self.assertNotIn("2" * 64, page.text)
+            self.assertNotIn("research_accepted", self.send(self.new_check()))
 
     def test_research_actions_require_owner_origin_and_exact_job(self):
         client = self.owner_client()
@@ -800,8 +822,8 @@ class ResearchClearance(unittest.TestCase):
         self.assertNotIn("research_accepted", self.send(self.new_check(token)))
 
     def test_paired_sequence_across_restarts_and_lost_exit_acknowledgements(self):
-        self.owner_fixture()
-        self.authority.answer(self.request, self.question, APPROVE)
+        client = self.now_client()
+        self.assertEqual(client.post(self.url + "approve", headers=self.headers).status_code, 200)
         local = Path(self.enterContext(tempfile.TemporaryDirectory())) / "local.db"
         outputs = {}
 
@@ -853,6 +875,11 @@ class ResearchClearance(unittest.TestCase):
         self.assertEqual(self.bucket.generation, 12)
         self.assertEqual([s["state"] for s in json.loads(self.bucket.data)["stages"]], ["completed"] * 3)
         self.assertEqual(journal.summary(7)["state"], "completed")
+        page = client.get(studio_routes.NOW)
+        self.assertIn("Simulation complete.", page.text)
+        self.assertNotIn("data-decision=", page.text)
+        self.assertNotIn("local only", page.text)
+        self.assertEqual(self.bucket.generation, 12)
         for stage, *_ in STAGES:
             self.assertNotIn("research_accepted", self.send(ClearanceCheck(self.spec, stage)))
 

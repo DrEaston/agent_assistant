@@ -18,10 +18,11 @@
 {% elif n.todo_id %}<div class="row"><form method="post" action="/scheduler/{{ n.todo_id }}/complete"><input type="hidden" name="next" value="/apps/issues/now"><button type="submit" class="primary">Mark done</button></form><a class="button" href="{{ n.url }}">Open</a></div>
 {% else %}<div class="row"><a class="button primary" href="{{ n.url }}">{{ n.cta_label }}</a>{% if n.posted and n.notification_id %}<form method="post" action="/notifications/{{ n.notification_id }}/dismiss"><button type="submit" class="quiet">Dismiss</button></form>{% endif %}</div>{% endif %}
 </div></div>{% endfor %}</div>
-{% elif not research_job %}<div class="card"><strong>All clear</strong> — nothing needs your click right now. Everything below is automatic read-only status.</div>{% endif %}
-{% if research_job %}{% include "studio_research_job.html" %}{% endif %}
+{% elif research_job %}<p class="small muted">See the research simulation below for its current status and controls.</p>
+{% else %}<div class="card"><strong>All clear</strong> — nothing needs your click right now. Everything below is automatic read-only status.</div>{% endif %}
 {% endcall %}
 </section>
+{% if research_job %}{% include "studio_research_job.html" %}{% endif %}
 <p class="small muted gap-above">Everything below is automatic status. You don't need to do anything with it.</p>
 {% call ui.section("Running now" ~ (" · " ~ now.running|length if now.running else "")) %}<p class="small muted">Automatic status. Nothing to do here.</p>
 {% if now.running %}<div class="card flush">{% for r in now.running %}<div class="list-row"><div class="grow stack"><a href="{{ r.chat_url }}"><strong>{{ r.title }}</strong></a><div class="small muted"><span class="live-dot" aria-hidden="true"></span><span class="visually-hidden">Live: </span>{{ r.runner or "Claude" }} · {{ r.status }}</div>{% if r.claims %}<div class="small muted">Working on: {{ r.claims }}</div>{% endif %}{% if r.progress %}<div class="small">Latest: {{ r.progress }}</div>{% endif %}</div><a class="button" href="{{ r.chat_url }}">Open</a></div>{% endfor %}</div>

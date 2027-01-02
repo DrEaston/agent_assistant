@@ -42,9 +42,11 @@
           const action = button.dataset.decision;
           buttons.forEach(item => item.disabled = true);
           message.textContent = "Recording your decision…";
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 15000);
           try {
             const response = await fetch(controls.dataset.url + action, {
-              method: "POST", mode: "same-origin", redirect: "error",
+              method: "POST", mode: "same-origin", redirect: "error", signal: controller.signal,
               headers: {"X-Research-Binding": controls.dataset.binding}
             });
             if (response.status === 409 || response.status === 403 || response.status === 404) {
@@ -60,6 +62,8 @@
           } catch {
             message.textContent = "No confirmation. Retry the same decision or reload Now.";
             button.disabled = false;
+          } finally {
+            clearTimeout(timeout);
           }
         });
       }
