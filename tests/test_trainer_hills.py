@@ -104,6 +104,17 @@ def summary_of(streams):
 
 
 class GradeTests(unittest.TestCase):
+    def test_route_uses_local_uphill_effort_and_keeps_descents_at_ground_speed(self):
+        series = {"t": list(range(61)), "v": [4] * 61, "d": [4 * i for i in range(61)],
+                  "ll": [[0, i / 10000] for i in range(21)],
+                  "a": [0.2 * min(i, 60 - i) for i in range(61)]}
+        route = runpage.route_map(series, [], easy=3, cs=4, top=5)
+        self.assertEqual([s["step"] for s in route["heat"]], [4])
+        self.assertEqual(route["heat_gap"][0]["step"], runpage.heat_step(4 * 1.15, 3, 4, 5))
+        self.assertEqual(route["heat_gap"][-1]["step"], 4)
+        series["a"] = []
+        self.assertEqual(runpage.route_map(series, [], easy=3, cs=4, top=5)["heat_gap"], [])
+
     def test_turn_past_lap_and_exit_after_final_repeat(self):
         hist, efforts = summary_of(short_repeats(runout=25, exit_last=True))
         self.assertEqual(len(efforts), 6)
@@ -228,6 +239,60 @@ class ReadingTests(unittest.TestCase):
         self.db.add_trainer_imported_workout(external_id=external_id, activity_type="Run", workout_category="run",
                                              title="Hill sprints", started_at=started_at, user_id=self.user)
 
+    def render_run(self, view):
+        return routes.render("trainer_run.html", title="Run", r=view, current=routes.BASE, page_url="x",
+                             checkin_run=None, saved=None, shoe_list=[], feels=routes.shoes.FEELS,
+                             run_session=None, race=None, race_here=False).body.decode()
+
+    def test_explore_uses_corrected_rep_grade_and_cap_on_both_layers(self):
+        self.add("late", "2026-11-20T15:00:00Z")
+        data = short_repeats()
+        speed._keep(self.db, self.user, "late", "2026-11-20", data, 2.8)
+        model = dict(MODEL, cs=4.6, d_prime=200, vmax=7, flats=[(130, 5.65)])
+        with patch.object(speed, "model_at", return_value=model), patch.object(speed, "easy_speed", return_value=2.8):
+            page = runpage.explore(self.db, self.user, "late")
+        rep, samples = page["efforts"][0], page["samples"]
+        for name in ("a", "g", "vg", "v", "x", "hr"):
+            self.assertEqual(len(samples[name]), len(samples["t"]))
+        mid = samples["t"].index(rep["at"] + 12)
+        self.assertTrue(rep["hill"]["capped"])
+        self.assertEqual(samples["g"][mid], rep["grade"])
+        self.assertAlmostEqual(samples["vg"][mid], 5.65, delta=0.05)
+        self.assertGreater(samples["a"][mid], 2)  # the watch is still at the foot of the hill
+        end = samples["t"].index(rep["at"] + rep["seconds"])
+        self.assertEqual(samples["vg"][end+1:780], samples["v"][end+1:780])  # no extra credit on the jog
+        route = page["map"]
+        self.assertEqual(route["key"], runpage.heat_key(2.8, 4.6, 4.6 * runpage.HEAT_TOP))
+        self.assertGreater(max(s["step"] for s in route["heat_gap"]), max(s["step"] for s in route["heat"]))
+        html = self.render_run(page)
+        for label in ('id="ex-terrain"', 'id="ex-gap"', 'data-pace="vg"', "flat eq.", "Capped at best flat pace"):
+            self.assertIn(label, html)
+
+    def test_out_and_back_ascent_and_watch_total_in_both_units(self):
+        self.add("gain", "2026-11-20T15:00:00Z")
+        speed._keep(self.db, self.user, "gain", "2026-11-20", hill_session(reps=2), 2.8)
+        page = runpage.explore(self.db, self.user, "gain", pace_unit="km")
+        self.assertAlmostEqual(page["net_grade_pct"], 0, delta=0.1)
+        self.assertEqual(page["elevation_gain"], "+30 m")
+        self.assertIn("Elevation gain</span><strong>+30 m", self.render_run(page))
+        self.db.connect().execute("UPDATE trainer_imported_workouts SET elevation_gain_meters=95")
+        self.assertEqual(runpage.detail(self.db, self.user, "gain")["elevation_gain"], "+312 ft")
+        self.assertEqual(runpage.detail(self.db, self.user, "gain", pace_unit="km")["elevation_gain"], "+95 m")
+
+    def test_no_terrain_or_toggle_for_treadmill_and_flat_noise(self):
+        flat = short_repeats()
+        flat["altitude"]["data"] = [40 + (i % 2) * 0.5 for i in flat["time"]["data"]]
+        for name, data, gain in (("flat", flat, "+0 ft"), ("indoor", no_altitude(), None)):
+            self.add(name, "2026-11-20T15:00:00Z")
+            speed._keep(self.db, self.user, name, "2026-11-20", data, 2.8)
+            page = runpage.explore(self.db, self.user, name)
+            self.assertEqual(page["elevation_gain"], gain)
+            self.assertFalse(page["adjustable"])
+            html = self.render_run(page)
+            self.assertNotIn('id="ex-terrain"', html)
+            self.assertNotIn('data-pace="vg"', html)
+            self.assertIn('id="ex-line"', html)
+
     def test_refresh_regrades_kept_series_without_fetching(self):
         for source in ("coros", "strava"):
             self.add(source, "2026-11-20T15:00:00Z")
@@ -285,8 +350,10 @@ class ReadingTests(unittest.TestCase):
         speed._keep(self.db, self.user, "hill", "2026-11-20", short_repeats(), 2.8)
         key = runpage.detail(self.db, self.user, "hill")["grade_groups"][0]["key"]
         self.assertTrue(speed.set_group_grade(self.db, self.user, "hill", key, 0))
-        view = runpage.detail(self.db, self.user, "hill")
+        view = runpage.explore(self.db, self.user, "hill")
         self.assertEqual(view["hill_reps"], 0)
+        self.assertEqual(view["samples"]["g"][732], 0)
+        self.assertEqual(view["samples"]["vg"][732], view["samples"]["v"][732])
         self.assertTrue(all(e["detected_grade"] >= 4.5 and "hist" not in e for e in view["efforts"]))
         self.assertTrue(speed.set_group_grade(self.db, self.user, "hill", key, None))
         self.assertEqual(runpage.detail(self.db, self.user, "hill")["hill_reps"], 6)

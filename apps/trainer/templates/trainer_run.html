@@ -138,7 +138,7 @@
         <svg id="ex-graph" viewBox="0 0 600 220" preserveAspectRatio="none" role="img" tabindex="0"
              aria-label="Speed over the run. Use the arrow keys to move along it.">
           {% if r.samples.a %}<path id="ex-terrain" fill="var(--info)" fill-opacity="0.18"></path>{% endif %}
-          <g id="ex-marks"></g>
+          <g id="ex-marks"{% if r.samples.a %} opacity="0.55"{% endif %}></g>
           <line class="trace-cs" id="ex-cs" x1="0" x2="600" y1="0" y2="0"></line>
           {% if r.samples.a and r.map and r.map.key %}
           <defs>
@@ -156,7 +156,9 @@
           <rect class="explore-select" id="ex-select" x="0" y="0" width="0" height="220" visibility="hidden"></rect>
           <line class="explore-cursor" id="ex-cursor" x1="0" x2="0" y1="0" y2="220" visibility="hidden"></line>
         </svg>
-        <figcaption class="chart-axis small muted"><span id="ex-from">0:00</span><span>{% if r.cs %}dashed: threshold pace · {% endif %}{% if r.samples.a %}profile: elevation · {% endif %}shaded: fast stretches</span><span id="ex-to"></span></figcaption>
+        <figcaption class="chart-axis small muted"><span id="ex-from">0:00</span>
+          <span class="center">{% if r.cs %}Threshold (dashed) · {% endif %}{% if r.samples.a %}Elevation<br>{% endif %}Fast stretches (shaded)</span>
+          <span id="ex-to"></span></figcaption>
       </figure>
       <div class="row">
         <button type="button" id="ex-zoom">Zoom in</button>
@@ -300,13 +302,16 @@
   function show(t) {
     const i = Math.min(n - 1, at(t)), cx = xOf(T[i]).toFixed(1);
     cursor.setAttribute("x1", cx); cursor.setAttribute("x2", cx); cursor.setAttribute("visibility", "visible");
-    const miles = S.d[i] != null ? " · " + (S.d[i] / MI).toFixed(2) + " mi" : "";
     const elevation = S.a?.[i], grade = S.g?.[i];
-    const parts = [clock(T[i] - start) + " in" + miles, pace(S[mode][i]) + (mode === "vg" ? " flat eq." : "")];
-    if (S.hr[i]) parts.push("HR " + S.hr[i]);
-    if (elevation != null) parts.push(Math.round(elevation / (D.unit === "ft" ? 0.3048 : 1)) + " " + D.unit);
-    if (grade != null) parts.push((grade > 0 ? "+" : "") + grade.toFixed(1) + "%");
+    const parts = [clock(T[i] - start)];
+    if (S.d[i] != null) parts.push((S.d[i] / MI).toFixed(2) + "\u00a0mi");
+    parts.push(pace(S[mode][i]) + (mode === "vg" ? " flat eq." : ""));
+    const details = [];
+    if (S.hr[i]) details.push("HR\u00a0" + S.hr[i]);
+    if (elevation != null) details.push(Math.round(elevation / (D.unit === "ft" ? 0.3048 : 1)) + "\u00a0" + D.unit);
+    if (grade != null) details.push((grade > 0 ? "+" : "") + grade.toFixed(1) + "%");
     read.textContent = parts.join(" · ");
+    if (details.length) read.append(terrain ? document.createElement("br") : " · ", details.join(" · "));
     if (dot && S.x.length) {
       dot.setAttribute("cx", S.x[i]); dot.setAttribute("cy", S.y[i]); dot.setAttribute("visibility", "visible");
     }

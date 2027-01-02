@@ -181,12 +181,13 @@ def _ascent(heights):
 def _terrain(series, efforts, model):
     """Full-resolution profile and shared map/graph multipliers. Never change the saved watch stream."""
     times, alts = series.get("t") or [], series.get("a") or []
-    if sum(a is not None for a in alts) < 2:
+    if len(alts) != len(times) or sum(a is not None for a in alts) < 2:
         return {}
     heights = list(alts)
     for i in range(1, len(alts) - 1):
-        if None not in alts[i-1:i+2]:
-            heights[i] = statistics.median(alts[i-1:i+2])
+        window = alts[i - 1:i + 2]
+        if None not in window:
+            heights[i] = statistics.median(window)
     gain = _ascent(heights)
     valid = [a for a in heights if a is not None]
     if max(valid) - min(valid) < 1:
@@ -194,12 +195,14 @@ def _terrain(series, efforts, model):
 
     # A confirmed late peak belongs to the sprint. Bring the rise forward to
     # the finish and avoid awarding that same climb again on the recovery.
-    delayed = speed._delayed_grades(efforts, times, series["v"], alts, series.get("ll") or [])
+    delayed = speed._delayed_grades(efforts, times, series.get("v") or [], alts, series.get("ll") or [])
     for k in delayed:
         e = efforts[k]
+        if e.get("detected_grade", e.get("grade")) != delayed[k]:
+            continue
         end = e["at"] + e["seconds"]
         start, finish = bisect_left(times, e["at"]), bisect_left(times, end)
-        stop = min(end + 35, efforts[k+1]["at"] if k+1 < len(efforts) else math.inf)
+        stop = min(end + 35, efforts[k + 1]["at"] if k + 1 < len(efforts) else math.inf)
         peak = max((i for i in range(finish, bisect_right(times, stop)) if heights[i] is not None),
                    key=heights.__getitem__, default=None)
         if peak is None or heights[start] is None:
@@ -212,25 +215,35 @@ def _terrain(series, efforts, model):
     grades = [None] * len(times)
     factors = [1.0] * len(times)
     distances = series.get("d") or []
-    # A centred window avoids deriving slope from single barometer steps or stops.
-    for i, t in enumerate(times):
-        left, right = bisect_left(times, t - 6), bisect_right(times, t + 6) - 1
-        if (right >= len(distances) or None in (heights[i], heights[left], heights[right],
-                                               distances[left], distances[right])):
-            continue
-        metres = distances[right] - distances[left]
-        if metres >= 10:
-            grade = round(100 * (heights[right] - heights[left]) / metres, 1)
-            grades[i] = grade
-            if grade > 0:
-                factors[i] = speed.hill_factor({"grade": grade})
+
+    def local_grades(start, stop):
+        # Keep the centred window inside this stretch so sprint credit doesn't
+        # bleed into the jog on either side, even with a delayed barometer.
+        for i in range(start, stop):
+            left = bisect_left(times, times[i] - 6, start, i)
+            right = bisect_right(times, times[i] + 6, i, stop) - 1
+            if (right >= len(distances) or None in (heights[i], heights[left], heights[right],
+                                                   distances[left], distances[right])):
+                continue
+            metres = distances[right] - distances[left]
+            if metres >= 10:
+                grade = round(100 * (heights[right] - heights[left]) / metres, 1)
+                grades[i] = grade
+                if grade > 0:
+                    factors[i] = speed.hill_factor({"grade": grade})
+
+    previous = 0
     for e in efforts:
         if e.get("grade") is None or e.get("manual"):
             continue
         # Stored grades include watch lag corrections and explicit overrides.
         factor = speed.flat_factor(e, model.get("flats"), model.get("vmax")) if speed.uphill(e) else 1.0
-        for i in range(bisect_left(times, e["at"]), bisect_left(times, e["at"] + e["seconds"])):
+        start, stop = bisect_left(times, e["at"]), bisect_right(times, e["at"] + e["seconds"])
+        local_grades(previous, start)
+        for i in range(start, stop):
             grades[i], factors[i] = e["grade"], factor
+        previous = stop
+    local_grades(previous, len(times))
     return {"a": heights, "g": grades, "factor": factors, "gain": gain, "adjustable": max(factors) > 1}
 
 
